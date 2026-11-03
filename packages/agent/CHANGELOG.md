@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- Reject incomplete compaction, turn-prefix, handoff, and branch summaries instead of using truncated context; omit incomplete display summaries while keeping the completed full summary ([#17499](https://github.com/can1357/oh-my-pi/pull/17499) by [@Xytronix](https://github.com/Xytronix), follow-up by [@H4vC](https://github.com/H4vC)).
+
 - Compaction now keeps its completed summary when the optional display summary fails or is empty; cancellation still cancels compaction ([#16942](https://github.com/can1357/oh-my-pi/pull/16942) by [@Mouriya-Emma](https://github.com/Mouriya-Emma)).
 
 - Malformed DeepSeek chat-template calls receive a recovery notice without retaining broken markup in history.

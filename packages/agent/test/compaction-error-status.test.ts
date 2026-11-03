@@ -9,6 +9,7 @@ import {
 } from "@oh-my-pi/pi-agent-core/compaction";
 import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import * as ai from "@oh-my-pi/pi-ai";
+import * as AIError from "@oh-my-pi/pi-ai/error";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 
 // Pins the fix for the "raw 401 surfaced as Compaction failed:" bug.
@@ -157,5 +158,51 @@ describe("compaction error-status propagation", () => {
 		// upstream regex on `auth_unavailable` is the load-bearing detector.
 		expect(e.status).toBeUndefined();
 		expect(e.message).toContain("auth_unavailable");
+	});
+});
+
+describe("incomplete local summaries", () => {
+	function incompleteReply(content: AssistantMessage["content"]): AssistantMessage {
+		return {
+			...makeAssistantStop(content),
+			stopReason: "length",
+			errorStatus: 401,
+			errorId: AIError.create(AIError.Flag.AuthFailed),
+			errorMessage: "auth_unavailable",
+		};
+	}
+
+	function expectIncompleteError(error: unknown, prefix: string): void {
+		expect(error).toBeInstanceOf(Error);
+		const e = error as Error & { status?: number };
+		expect(e.message).toBe(`${prefix}: model output ended incomplete (stopReason: length)`);
+		expect(e.status).toBeUndefined();
+		expect(AIError.is(AIError.classify(e.message), AIError.Flag.AuthFailed)).toBe(false);
+	}
+
+	test("compact rejects a full summary cut off at the output limit without retrying", async () => {
+		const completeImpl = vi.fn(async () => incompleteReply([{ type: "text", text: "The remaining work is to" }]));
+		const error = await compact(
+			makePreparation({ isSplitTurn: false, turnPrefixMessages: [] }),
+			getAnthropicModel(),
+			"key",
+			undefined,
+			undefined,
+			{ completeImpl },
+		).catch((caught: unknown) => caught);
+
+		expectIncompleteError(error, "Summarization failed");
+		expect(completeImpl).toHaveBeenCalledTimes(1);
+	});
+
+	test("compact rejects a split-turn prefix cut off before answer text", async () => {
+		const error = await compact(makePreparation(), getAnthropicModel(), "key", undefined, undefined, {
+			completeImpl: async (_model, context) =>
+				JSON.stringify(context.messages).includes("MUST summarize prefix for retained suffix:")
+					? incompleteReply([{ type: "thinking", thinking: "Preparing the summary" }])
+					: makeAssistantStop([{ type: "text", text: "Complete history summary." }]),
+		}).catch((caught: unknown) => caught);
+
+		expectIncompleteError(error, "Turn prefix summarization failed");
 	});
 });
