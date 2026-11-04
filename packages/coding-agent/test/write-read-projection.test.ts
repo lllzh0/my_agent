@@ -13,7 +13,11 @@ import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 import { readArchiveEntries, writeArchive } from "@oh-my-pi/pi-utils/ar";
 
-import { cfgReadDefaultLimit } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import {
+	cfgReadDefaultLimit,
+	cfgReadLineNumbers,
+	cfgToolsOutputMaxColumns,
+} from "@oh-my-pi/pi-coding-agent/tools/settings";
 
 function createSession(cwd: string, bridge?: ClientBridge, editMode: "replace" | "hashline" = "replace"): ToolSession {
 	return {
@@ -97,6 +101,53 @@ describe("write tool read projection guard", () => {
 			new WriteTool(createSession(tmpDir)).execute("call-1", { path: filePath, content: partial }),
 		).rejects.toThrow("incomplete read projection");
 		expect(await Bun.file(filePath).text()).toBe(original);
+	});
+
+	it.each(["replace", "hashline"] as const)(
+		"rejects a 769-character column-cut read in %s mode without changing bytes",
+		async editMode => {
+			const filePath = path.join(tmpDir, "wide.txt");
+			const original = `${"x".repeat(769)}\n`;
+			await Bun.write(filePath, original);
+			const before = await Bun.file(filePath).bytes();
+			const session = createSession(tmpDir, undefined, editMode);
+			cfgToolsOutputMaxColumns.set(session.settings, 768);
+			cfgReadLineNumbers.set(session.settings, true);
+			const projection = resultText(
+				await wrapToolWithMetaNotice(new ReadTool(session)).execute("read-wide", { path: filePath }),
+			);
+			expect(projection).toContain("Some lines truncated to 768 chars");
+			expect(projection.length).toBeGreaterThan(original.length);
+			await expect(
+				new WriteTool(session).execute("write-wide", { path: filePath, content: projection }),
+			).rejects.toThrow("incomplete read projection");
+			expect(await Bun.file(filePath).bytes()).toEqual(before);
+		},
+	);
+
+	it("rejects a longer numbered projection with a combined continuation and column-cap notice", async () => {
+		const filePath = path.join(tmpDir, "numbered.txt");
+		const original = `${"x".repeat(769)}\nb\nc\nd\ne\n`;
+		await Bun.write(filePath, original);
+		const session = createSession(tmpDir);
+		cfgReadLineNumbers.set(session.settings, true);
+		cfgToolsOutputMaxColumns.set(session.settings, 768);
+		const projection = resultText(
+			await wrapToolWithMetaNotice(new ReadTool(session)).execute("read-numbered", { path: `${filePath}:1-1` }),
+		);
+		expect(projection).toMatch(/\[Showing lines .*\. Some lines truncated to 768 chars/);
+		await expect(
+			new WriteTool(session).execute("write-numbered", { path: filePath, content: projection }),
+		).rejects.toThrow("incomplete read projection");
+		expect(await Bun.file(filePath).text()).toBe(original);
+	});
+
+	it("preserves ordinary lookalike column notice text verbatim", async () => {
+		const filePath = path.join(tmpDir, "literal.txt");
+		await Bun.write(filePath, "old\n");
+		const content = "Example:\n[Some lines truncated to fit this page]\n";
+		await new WriteTool(createSession(tmpDir)).execute("literal", { path: filePath, content });
+		expect(await Bun.file(filePath).text()).toBe(content);
 	});
 
 	it("rejects the actual bounded ReadTool output without changing the file", async () => {

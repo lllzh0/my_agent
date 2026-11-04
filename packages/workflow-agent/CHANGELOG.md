@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- 拒绝用长行被截断的读取结果覆盖原文件，保留原字节且不生成撤销记录（回移上游 Will Bogusz 的 [7dc946c9](https://github.com/can1357/oh-my-pi/commit/7dc946c9de900d7ad033d2bea11dc04258d6b3a3)、[25b4ab16](https://github.com/can1357/oh-my-pi/commit/25b4ab16460b80b67adb0a72629a0e2815a3d3e7)、[890cb73f](https://github.com/can1357/oh-my-pi/commit/890cb73f46ef7698f0247fc1c2911cd7afb64687)）。
+
 - 源码准备显式使用官方 npm registry、限制下载并发且保留原锁定依赖集合；Windows 集成测试按实测源码加载耗时使用集中的有限等待预算，journal 越界测试使用对应平台目录链接。
 - 编辑审批先比较完整片段再限制预览，覆盖写入显示旧新差异和增删行数；目标在预览后变化时拒绝覆盖，Windows 绝对路径不再被盘符冒号误拦。
 - 命令结果保留日志首尾及末尾错误，显示用时、目录、命令和后台游标；前台执行、后台读取与停止结果共用跨平台展示，明确区分预览截断和日志淘汰。

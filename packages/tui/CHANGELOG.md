@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- Column-cap notices recognize fractional caps and byte units while preserving ordinary lookalike text (backported from upstream [890cb73f](https://github.com/can1357/oh-my-pi/commit/890cb73f46ef7698f0247fc1c2911cd7afb64687) by Will Bogusz; parser matched to snapshot [9eae1640](https://github.com/can1357/oh-my-pi/commit/9eae164065272c1db5ff431b8b877f36aa42f11b)).
+
 - Expanded generic tool results now retain all rows and long text, preserve large JSON and integer IDs, and show metadata-named result keys. Wide-glyph table cells stay inside their column.
 
 - Session selectors expose deletion and cross-project hints only when their host enables those actions; Backspace no longer opens an unavailable deletion dialog.

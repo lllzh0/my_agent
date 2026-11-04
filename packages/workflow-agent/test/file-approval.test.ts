@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { postProcessToolResult } from "@oh-my-pi/pi-coding-agent/tools/output-meta";
 import { changePreview } from "../src/changes/preview";
 import type { Request } from "../src/policy/policy";
 import { formatApproval } from "../src/tui/operation-preview";
@@ -114,6 +115,25 @@ test("CRLF normalization enforces the final one MB write limit before approval",
 		await expect(f.run("write", { path: target, content: "a\n".repeat(400_000) })).rejects.toThrow(/1MB/);
 		expect(f.requests).toEqual([]);
 		expect(await fs.readFile(target, "utf8")).toBe("old\r\n");
+	} finally {
+		await f.close();
+	}
+}, 30_000);
+
+test("column-cut product read cannot overwrite the source or enter the undo journal", async () => {
+	const f = await toolFixture();
+	try {
+		const target = path.join(f.cwd, "wide.txt");
+		const original = `${"x".repeat(769)}\n`;
+		await Bun.write(target, original);
+		const before = await Bun.file(target).bytes();
+		const read = await postProcessToolResult(await f.run("read", { path: target }), "read");
+		const projection = read.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n");
+		expect(projection).toContain("Some lines truncated to 768 chars");
+		await expect(f.run("write", { path: target, content: projection })).rejects.toThrow("incomplete read projection");
+		expect(f.requests.map(request => request.kind)).toEqual(["write"]);
+		expect(await Bun.file(target).bytes()).toEqual(before);
+		expect(f.runtime.journal.list()).toEqual([]);
 	} finally {
 		await f.close();
 	}

@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Whole-file writes reject read output with cut long lines even when numbering makes it longer than the source (backported from upstream [7dc946c9](https://github.com/can1357/oh-my-pi/commit/7dc946c9de900d7ad033d2bea11dc04258d6b3a3), [25b4ab16](https://github.com/can1357/oh-my-pi/commit/25b4ab16460b80b67adb0a72629a0e2815a3d3e7), and [890cb73f](https://github.com/can1357/oh-my-pi/commit/890cb73f46ef7698f0247fc1c2911cd7afb64687) by Will Bogusz).
+
 - Messages queued during compaction recover after delivery failures without losing unrelated queued work or replaying an admitted prompt.
 
 - Whole-file writes retain existing CRLF line endings and UTF-8 BOMs and stop safely when cancelled during convention detection.
