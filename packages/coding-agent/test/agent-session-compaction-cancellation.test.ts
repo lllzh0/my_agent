@@ -11,6 +11,7 @@ import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensi
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { SessionProviderBoundary } from "@oh-my-pi/pi-coding-agent/session/session-provider-boundary";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	ContextNotesTool,
@@ -325,6 +326,76 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 				expect(requests[0]?.match(/COMPACTION_DELIVERY_MARKER/g)).toHaveLength(1);
 				await expectSavedDeliveries(1);
 			});
+		}
+
+		// The cleanup barrier can finish while custom image normalization is still
+		// awaiting work. Cancellation in that second window must invalidate the
+		// original delivery before any queue write or autonomous turn.
+		for (const transition of ["none", "abort", "new-session"] as const) {
+			for (const deliverAs of [undefined, "nextTurn", "aside"] as const) {
+				it(`keeps image delivery ownership after ${transition} during post-compaction normalization (${deliverAs ?? "triggerTurn"})`, async () => {
+					const entered = Promise.withResolvers<void>();
+					const compactGate = Promise.withResolvers<void>();
+					const normalizing = Promise.withResolvers<void>();
+					const normalizeGate = Promise.withResolvers<void>();
+					session = await createSession("park", entered.resolve, compactGate.promise, true);
+					const requests = captureRequests();
+					const compaction = session.compact();
+					await entered.promise;
+					const normalize = SessionProviderBoundary.prototype.normalizeImagesForModel;
+					vi.spyOn(SessionProviderBoundary.prototype, "normalizeImagesForModel").mockImplementationOnce(
+						async function (this: SessionProviderBoundary, images) {
+							normalizing.resolve();
+							await normalizeGate.promise;
+							return normalize.call(this, images);
+						},
+					);
+					const delivery = session.sendCustomMessage(
+						{
+							customType: "compact-image-test",
+							content: [
+								{ type: "text", text: "COMPACTION_DELIVERY_MARKER" },
+								{
+									type: "image",
+									mimeType: "image/png",
+									data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD3sAAAAASUVORK5CYII=",
+								},
+							],
+							display: true,
+						},
+						{ triggerTurn: true, deliverAs },
+					);
+					try {
+						compactGate.resolve();
+						await compaction;
+						await withTimeout(normalizing.promise, 2_000, "Custom image normalization did not start");
+						if (transition === "abort") await session.abort({ reason: USER_INTERRUPT_LABEL });
+						if (transition === "new-session") await session.newSession();
+					} finally {
+						compactGate.resolve();
+						normalizeGate.resolve();
+					}
+					const claimed = await delivery;
+					await session.waitForIdle();
+					if (transition === "none") {
+						expect(claimed).toBe(true);
+						expect(requests).toHaveLength(1);
+						expect(requests[0]).toContain("compacted");
+						expect(requests[0]).not.toContain("first turn");
+						expect(requests[0]?.match(/COMPACTION_DELIVERY_MARKER/g)).toHaveLength(1);
+						expect(requests[0]).toContain('"type":"image"');
+						await expectSavedDeliveries(1);
+					} else {
+						expect(requests).toHaveLength(0);
+						expect(claimed).toBe(false);
+						await session.prompt("successor turn");
+						await session.waitForIdle();
+						expect(requests).toHaveLength(1);
+						expect(requests[0]).not.toContain("COMPACTION_DELIVERY_MARKER");
+						await expectSavedDeliveries(0);
+					}
+				});
+			}
 		}
 
 		for (const transition of ["abort", "new-session", "acknowledge"] as const) {

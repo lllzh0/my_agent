@@ -8722,11 +8722,24 @@ export class AgentSession implements SettingsScope {
 	 *  are expected) must not assume dispatch happened just because this was awaited. */
 	async #promptAgentInitiatedMessage(
 		message: CustomMessage,
-		options?: { acceptTerminalEmptyStop?: boolean },
+		options?: {
+			acceptTerminalEmptyStop?: boolean;
+			deliveryGeneration?: { prompt: number; session: number };
+		},
 	): Promise<boolean> {
 		const inFlightEpoch = this.#beginInFlight();
 		try {
 			if (!(await this.#runUsageAwarePreflightForNextModelCall())) return false;
+			const generation = options?.deliveryGeneration;
+			if (generation) {
+				while (this.isSessionTransitioning) await this.waitForSessionTransition();
+				if (
+					this.#isDisposed ||
+					this.#sessionGeneration !== generation.session ||
+					this.#promptGeneration !== generation.prompt
+				)
+					return false;
+			}
 			const acceptTerminalEmptyStop = options?.acceptTerminalEmptyStop === true;
 			if (acceptTerminalEmptyStop) {
 				this.#resetPromptMaintenanceState();
@@ -8896,14 +8909,16 @@ export class AgentSession implements SettingsScope {
 			options?.triggerTurn || options?.deliverAs === "aside"
 				? this.#maintenance.waitForContextReplacement()
 				: undefined;
-		if (contextReplacement) {
-			const promptGeneration = this.#promptGeneration;
+		const deliveryGeneration = contextReplacement
+			? { prompt: this.#promptGeneration, session: sessionGeneration }
+			: undefined;
+		if (deliveryGeneration) {
 			await contextReplacement;
 			// Transitions abort before changing the session generation. Wait for the
 			// commit/rollback before deciding whether this delivery still belongs here.
 			while (this.isSessionTransitioning) await this.waitForSessionTransition();
 			if (this.#isDisposed || this.#sessionGeneration !== sessionGeneration) return false;
-			if (this.#promptGeneration !== promptGeneration) return false;
+			if (this.#promptGeneration !== deliveryGeneration.prompt) return false;
 		}
 		const normalizedPayload = normalizeCustomMessagePayload<T>(message);
 		const suppressQueueChip = options?.deliverAs === "nextTurn" || options?.deliverAs === "aside";
@@ -8926,6 +8941,17 @@ export class AgentSession implements SettingsScope {
 			timestamp: Date.now(),
 		};
 		const normalizedAppMessage = await this.#normalizeAgentMessageImages(appMessage);
+		if (deliveryGeneration) {
+			// Image processing can outlast the cleanup barrier. Retain the original
+			// delivery's ownership through every await before queueing or dispatch.
+			while (this.isSessionTransitioning) await this.waitForSessionTransition();
+			if (
+				this.#isDisposed ||
+				this.#sessionGeneration !== deliveryGeneration.session ||
+				this.#promptGeneration !== deliveryGeneration.prompt
+			)
+				return false;
+		}
 		if (this.isStreaming) {
 			// Queued into a turn the agent owns: that turn holds the session. Busy only
 			// from another prompt's setup claims nothing (that prompt decides).
@@ -8935,7 +8961,7 @@ export class AgentSession implements SettingsScope {
 				return false;
 			}
 			if (options?.deliverAs === "aside") {
-				if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
+				if (!deliveryGeneration && (await this.#sessionGenerationChanged(sessionGeneration))) return false;
 				// Non-interrupting: the agent loop's step-boundary poll (see the setAsideMessageProvider
 				// registration in the constructor) picks this up without interrupting the current tool
 				// batch. Not an agent-core queue entry, so no drain-retry latch and no idle-queue drain
@@ -8962,6 +8988,7 @@ export class AgentSession implements SettingsScope {
 				}
 				outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage, {
 					acceptTerminalEmptyStop: options.acceptTerminalEmptyStop === true,
+					deliveryGeneration,
 				});
 				return outcome.sessionClaimed;
 			}
@@ -8977,7 +9004,7 @@ export class AgentSession implements SettingsScope {
 		}
 
 		if (options?.deliverAs === "aside") {
-			if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
+			if (!deliveryGeneration && (await this.#sessionGenerationChanged(sessionGeneration))) return false;
 			if (this.#planModeState?.enabled) {
 				// Plan mode stays user-driven: fold into context without an autonomous turn, same as
 				// IrcBridge.deliver()/#resumeStrandedIrcAsides do in plan mode. Routed through the
@@ -9002,6 +9029,7 @@ export class AgentSession implements SettingsScope {
 			}
 			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage, {
 				acceptTerminalEmptyStop: options.acceptTerminalEmptyStop === true,
+				deliveryGeneration,
 			});
 			return outcome.sessionClaimed;
 		}
@@ -9011,7 +9039,7 @@ export class AgentSession implements SettingsScope {
 				this.#queueHiddenNextTurnMessage(normalizedAppMessage, false);
 				return false;
 			}
-			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage);
+			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage, { deliveryGeneration });
 			return outcome.sessionClaimed;
 		}
 
