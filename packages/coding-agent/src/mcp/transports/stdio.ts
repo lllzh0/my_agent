@@ -83,6 +83,7 @@ export interface ResolveStdioSpawnOptions {
 	env: Record<string, string | undefined>;
 	hostHasInheritableConsole?: boolean;
 	platform?: NodeJS.Platform;
+	signal?: AbortSignal;
 }
 
 const DEFAULT_WINDOWS_PATHEXT = [".COM", ".EXE", ".BAT", ".CMD"];
@@ -133,6 +134,7 @@ async function resolveWindowsCommandPath(
 	command: string,
 	cwd: string,
 	env: Record<string, string | undefined>,
+	signal?: AbortSignal,
 ): Promise<string | null> {
 	const extensions = getWindowsPathExt(env);
 	const hasExt = hasExecutableExtension(command, extensions);
@@ -140,6 +142,7 @@ async function resolveWindowsCommandPath(
 
 	if (hasPathSegment(command)) {
 		for (const candidate of candidates) {
+			signal?.throwIfAborted();
 			const resolved = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
 			if (await fileExists(resolved)) return resolved;
 		}
@@ -158,6 +161,7 @@ async function resolveWindowsCommandPath(
 	}
 	for (const dir of searchDirs) {
 		for (const candidate of candidates) {
+			signal?.throwIfAborted();
 			const resolved = path.join(dir, candidate);
 			if (await fileExists(resolved)) return resolved;
 		}
@@ -342,7 +346,7 @@ export async function resolveStdioSpawnCommand(
 	if (options.platform !== "win32") return { cmd: [config.command, ...args], detached: options.platform !== "darwin" };
 
 	const windowsHide = options.hostHasInheritableConsole === undefined ? true : !options.hostHasInheritableConsole;
-	const resolved = await resolveWindowsCommandPath(config.command, options.cwd, options.env);
+	const resolved = await resolveWindowsCommandPath(config.command, options.cwd, options.env, options.signal);
 	const resolvedCommand = resolved ?? config.command;
 	const npmShimCommand = await resolveWindowsNpmShimCommand(resolvedCommand, args, options.cwd, windowsHide);
 	if (npmShimCommand) return npmShimCommand;
@@ -620,6 +624,7 @@ export class StdioTransport implements MCPTransport {
 			env,
 			platform: process.platform,
 			hostHasInheritableConsole: hostHasInheritableConsole(),
+			signal: this.options.signal,
 		});
 		this.options.signal?.throwIfAborted();
 		const detached = process.platform === "win32" ? false : (this.options.detached ?? spawnCommand.detached);

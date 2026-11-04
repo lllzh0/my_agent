@@ -127,6 +127,7 @@ async function initializeConnection(
 	// reject or terminate sessions that receive session traffic before this
 	// notification; POST response streams already carry messages during setup.
 	await transport.notify("notifications/initialized");
+	options?.signal?.throwIfAborted();
 
 	await options?.onInitialized?.();
 
@@ -165,10 +166,17 @@ export async function connectToServer(
 	options?.signal?.throwIfAborted();
 	const timeoutMs = resolveMCPTimeoutMs(config.timeout);
 	const timeoutError = new MCPConnectionTimeoutError(name, timeoutMs);
+	const controller = new AbortController();
+	const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
 	let transport: MCPTransport | undefined;
+	let closePromise: Promise<void> | undefined;
+	const closeTransport = () => {
+		if (transport) closePromise ??= transport.close();
+		return closePromise;
+	};
 
 	const connect = async (): Promise<MCPServerConnection> => {
-		transport = await createTransport(config, options?.signal, options?.stdio);
+		transport = await createTransport(config, signal, options?.stdio);
 		if (options?.onNotification) {
 			transport.onNotification = options.onNotification;
 		}
@@ -179,9 +187,9 @@ export async function connectToServer(
 		transport.onRequest = options?.onRequest ?? defaultRequestHandler;
 
 		try {
-			options?.signal?.throwIfAborted();
+			signal.throwIfAborted();
 			const initResult = await initializeConnection(transport, {
-				signal: options?.signal,
+				signal,
 				async onInitialized() {
 					// Open the optional GET SSE stream only after the initialized
 					// notification makes the session ready for further traffic.
@@ -200,7 +208,7 @@ export async function connectToServer(
 				instructions: initResult.instructions,
 			};
 		} catch (error) {
-			await transport.close();
+			await closeTransport();
 			throw error;
 		}
 	};
@@ -213,11 +221,9 @@ export async function connectToServer(
 		}
 		return await withTimeout(connect(), timeoutMs, timeoutError, options?.signal);
 	} catch (error) {
-		// If the timeout or the signal won while connect() was still pending,
-		// the transport may be alive with an open SSE listener. Close it.
-		if (transport) {
-			await transport.close().catch(() => {});
-		}
+		controller.abort(error);
+		// Pending transport creation observes cancellation before it can spawn.
+		await closeTransport()?.catch(() => {});
 		throw error instanceof LegacySseConnectionTimeoutError ? timeoutError : error;
 	}
 }
