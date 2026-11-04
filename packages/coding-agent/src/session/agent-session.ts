@@ -103,6 +103,7 @@ import {
 	Snowflake,
 	stringProperty,
 	toError,
+	untilAborted,
 	withTimeout,
 	withFileLock,
 } from "@oh-my-pi/pi-utils";
@@ -1352,6 +1353,31 @@ export class AgentSession implements SettingsScope {
 			this.#irc.queueAside(records);
 			return;
 		}
+		// Wait without claiming a turn while manual compaction replaces history and
+		// reconnects persistence. Decide again after any session transition settles.
+		const contextReplacement = this.#maintenance.waitForContextReplacement();
+		if (contextReplacement) {
+			const promptGeneration = this.#promptGeneration;
+			const sessionGeneration = this.#sessionGeneration;
+			void contextReplacement
+				.then(async () => {
+					while (this.isSessionTransitioning) await this.waitForSessionTransition();
+					if (this.#isDisposed || this.#sessionGeneration !== sessionGeneration) return;
+					if (this.#promptGeneration !== promptGeneration) {
+						// Keep already-received IRC as context after an in-session interrupt,
+						// without letting the stranded-aside drain revive the cancelled wake.
+						this.#foldStrandedIrcAsidesIntoContext(records);
+						return;
+					}
+					if (this.#planModeState?.enabled) {
+						this.#foldStrandedIrcAsidesIntoContext(records);
+						return;
+					}
+					this.#wakeForIrc(records);
+				})
+				.catch(error => logger.warn("IRC wake after compaction failed", { error: String(error) }));
+			return;
+		}
 		// Park only a *blocked* follow-up (one a user interrupt is intentionally holding); an
 		// already-resumable follow-up can ride the wake turn normally without reordering.
 		const parkedFollowUps =
@@ -1993,8 +2019,24 @@ export class AgentSession implements SettingsScope {
 				const keepalive = new EventLoopKeepalive();
 				try {
 					this.#schedulePostPromptTask(
-						async () => {
+						async signal => {
 							try {
+								// Do not drain results until compaction has replaced history and
+								// reconnected persistence. Abort must release this task promptly
+								// so compaction's own abort and session changes cannot deadlock.
+								const contextReplacement = this.#maintenance.waitForContextReplacement();
+								if (contextReplacement) {
+									try {
+										await untilAborted(signal, contextReplacement);
+									} catch {
+										this.yieldQueue.cancelIdleFlushScheduling();
+										return;
+									}
+								}
+								if (signal.aborted) {
+									this.yieldQueue.cancelIdleFlushScheduling();
+									return;
+								}
 								await run();
 							} finally {
 								keepalive[Symbol.dispose]();
@@ -8848,8 +8890,21 @@ export class AgentSession implements SettingsScope {
 			| undefined,
 		outcome: PromptDispatchOutcome,
 	): Promise<boolean> {
-		// Captured before the normalization await below — see #sessionGeneration's doc comment.
+		// Captured before the awaits below — see #sessionGeneration's doc comment.
 		const sessionGeneration = this.#sessionGeneration;
+		const contextReplacement =
+			options?.triggerTurn || options?.deliverAs === "aside"
+				? this.#maintenance.waitForContextReplacement()
+				: undefined;
+		if (contextReplacement) {
+			const promptGeneration = this.#promptGeneration;
+			await contextReplacement;
+			// Transitions abort before changing the session generation. Wait for the
+			// commit/rollback before deciding whether this delivery still belongs here.
+			while (this.isSessionTransitioning) await this.waitForSessionTransition();
+			if (this.#isDisposed || this.#sessionGeneration !== sessionGeneration) return false;
+			if (this.#promptGeneration !== promptGeneration) return false;
+		}
 		const normalizedPayload = normalizeCustomMessagePayload<T>(message);
 		const suppressQueueChip = options?.deliverAs === "nextTurn" || options?.deliverAs === "aside";
 		const details =

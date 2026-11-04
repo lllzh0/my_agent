@@ -1966,6 +1966,14 @@ export class SessionMaintenance {
 	}
 
 	/**
+	 * Active manual compaction's history-replacement barrier, if any. Idle
+	 * delivery waits until the new history and persistence subscription are ready.
+	 */
+	waitForContextReplacement(): Promise<void> | undefined {
+		return this.#manualCompactionCleanup;
+	}
+
+	/**
 	 * Park a prompt until manual compaction reconnects the agent or manual handoff
 	 * finishes committing its history. A parked prompt supersedes the interrupted
 	 * turn's synthetic resume after compaction; local commands and failed dispatches

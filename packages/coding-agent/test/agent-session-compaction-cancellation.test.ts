@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { scheduler } from "node:timers/promises";
 import { Agent, CompactionCancelledError } from "@oh-my-pi/pi-agent-core";
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	ContextNotesTool,
@@ -18,7 +21,7 @@ import {
 	type ToolSession,
 } from "@oh-my-pi/pi-coding-agent/tools";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir, withTimeout } from "@oh-my-pi/pi-utils";
 
 import {
 	cfgCompactionAutoContinue,
@@ -31,8 +34,10 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 	let tempDir: TempDir;
 	let authStorage: AuthStorage;
 	let session: AgentSession;
+	let manager: AsyncJobManager | undefined;
 
 	beforeEach(async () => {
+		manager = undefined;
 		tempDir = TempDir.createSync("@pi-compaction-cancellation-");
 		vi.spyOn(globalThis, "fetch").mockRejectedValue(
 			new Error("Network access is forbidden in compaction cancellation tests"),
@@ -43,12 +48,19 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 
 	afterEach(async () => {
 		await session?.dispose();
+		await manager?.dispose();
 		authStorage.close();
 		tempDir.removeSync();
 		vi.restoreAllMocks();
 	});
 
-	async function createSession(mode: HookMode, entered?: () => void, gate?: Promise<void>): Promise<AgentSession> {
+	async function createSession(
+		mode: HookMode,
+		entered?: () => void,
+		gate?: Promise<void>,
+		persist = false,
+		asyncJobManager?: AsyncJobManager,
+	): Promise<AgentSession> {
 		const runtime = new ExtensionRuntime();
 		const extension = await loadExtensionFromFactory(
 			pi => {
@@ -72,7 +84,9 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			runtime,
 			"compaction-cancellation-source",
 		);
-		const sessionManager = SessionManager.inMemory(tempDir.path());
+		const sessionManager = persist
+			? SessionManager.create(tempDir.path(), tempDir.path())
+			: SessionManager.inMemory(tempDir.path());
 		const modelRegistry = new ModelRegistry(authStorage);
 		const extensionRunner = new ExtensionRunner([extension], runtime, tempDir.path(), sessionManager, modelRegistry);
 		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -100,6 +114,7 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			: [];
 		const agent = new Agent({
 			initialState: { model, systemPrompt: ["Test"], tools, messages: [] },
+			convertToLlm,
 		});
 
 		sessionManager.appendMessage({ role: "user", content: "first turn", timestamp: Date.now() });
@@ -130,6 +145,7 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 			builtInToolNames: tools.map(tool => tool.name),
 			modelRegistry,
 			extensionRunner,
+			...(asyncJobManager ? { agentId: "Main", asyncJobManager } : {}),
 		});
 	}
 
@@ -204,6 +220,206 @@ describe.each([false, true])("AgentSession compaction cancellation source (exper
 		await promptPromise;
 		expect(agentPrompt).toHaveBeenCalledTimes(1);
 	});
+
+	if (!experimental) {
+		function captureRequests(): string[] {
+			const model = createMockModel({ handler: () => ({ content: ["acknowledged"] }) });
+			const requests: string[] = [];
+			session.agent.streamFn = (activeModel, context, options) => {
+				requests.push(JSON.stringify(context));
+				return model.stream(activeModel, context, options);
+			};
+			session.agent.getApiKey = () => "test-key";
+			return requests;
+		}
+
+		async function enqueueResult(): Promise<void> {
+			if (!manager) throw new Error("Expected an owner-scoped job manager");
+			const queued = Promise.withResolvers<{ receipt: Promise<void> }>();
+			const enqueue = session.yieldQueue.enqueueWithReceipt.bind(session.yieldQueue);
+			vi.spyOn(session.yieldQueue, "enqueueWithReceipt").mockImplementation((kind, entry) => {
+				const receipt = enqueue(kind, entry);
+				queued.resolve({ receipt });
+				return receipt;
+			});
+			manager.register("bash", "compact-owned-result", async () => "COMPACTION_DELIVERY_MARKER", {
+				id: "compact-owned-result",
+				ownerId: "Main",
+			});
+			const { receipt } = await withTimeout(queued.promise, 2_000, "Result did not reach the yield queue");
+			await receipt;
+		}
+
+		async function expectSavedDeliveries(count: number): Promise<void> {
+			await session.flushToDisk();
+			const file = session.sessionManager.getSessionFile();
+			if (!file) throw new Error("Expected a persisted session");
+			const reopened = await SessionManager.open(file);
+			try {
+				expect(
+					reopened
+						.getBranch()
+						.filter(
+							entry =>
+								entry.type === "custom_message" &&
+								JSON.stringify(entry.content).includes("COMPACTION_DELIVERY_MARKER"),
+						),
+				).toHaveLength(count);
+			} finally {
+				await reopened.close();
+			}
+		}
+
+		function deliverCustom(deliverAs?: "aside"): Promise<boolean> {
+			return session.sendCustomMessage(
+				{ customType: "compact-test", content: "COMPACTION_DELIVERY_MARKER", display: true },
+				{ triggerTurn: true, deliverAs },
+			);
+		}
+
+		function deliverIrc(): void {
+			session.deliverIrcMessage({
+				id: "irc-during-compact",
+				from: "peer",
+				to: "Main",
+				body: "COMPACTION_DELIVERY_MARKER",
+				ts: Date.now(),
+			});
+		}
+
+		// Regression: an early turn reads old history and loses its message_end while
+		// compaction has disconnected persistence. Each route must wait for reconnect.
+		for (const route of ["async-result", "custom-turn", "custom-aside", "irc"] as const) {
+			it(`delivers ${route} once on the saved compacted context`, async () => {
+				const entered = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				manager = route === "async-result" ? new AsyncJobManager({}) : undefined;
+				session = await createSession("park", entered.resolve, gate.promise, true, manager);
+				const requests = captureRequests();
+				const compaction = session.compact();
+				await entered.promise;
+				const delivery =
+					route === "async-result"
+						? enqueueResult()
+						: route === "irc"
+							? deliverIrc()
+							: deliverCustom(route === "custom-aside" ? "aside" : undefined);
+				let delivered = false;
+				void Promise.resolve(delivery).then(() => {
+					delivered = true;
+				});
+				try {
+					// Let the real 1 ms idle-flush timer and any immediate dispatch run.
+					await scheduler.wait(10);
+					expect(requests).toHaveLength(0);
+					if (route !== "irc") expect(delivered).toBe(false);
+				} finally {
+					gate.resolve();
+					await compaction;
+				}
+				await withTimeout(Promise.resolve(delivery), 2_000, "Delivery did not resume after compaction");
+				await session.waitForIdle();
+				expect(requests).toHaveLength(1);
+				expect(requests[0]).toContain("compacted");
+				expect(requests[0]).not.toContain("first turn");
+				expect(requests[0]?.match(/COMPACTION_DELIVERY_MARKER/g)).toHaveLength(1);
+				await expectSavedDeliveries(1);
+			});
+		}
+
+		for (const transition of ["abort", "new-session", "acknowledge"] as const) {
+			it(`settles an owned async receipt without replay after ${transition} during manual compaction`, async () => {
+				const entered = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				manager = new AsyncJobManager({});
+				session = await createSession("park", entered.resolve, gate.promise, false, manager);
+				const requests = captureRequests();
+				const compaction = session.compact();
+				const cancellation = transition === "acknowledge" ? compaction : cancellationFrom(compaction);
+				await entered.promise;
+				const queued = Promise.withResolvers<{ settlement: Promise<string> }>();
+				const enqueue = session.yieldQueue.enqueueWithReceipt.bind(session.yieldQueue);
+				vi.spyOn(session.yieldQueue, "enqueueWithReceipt").mockImplementation((kind, entry) => {
+					const receipt = enqueue(kind, entry);
+					queued.resolve({
+						settlement: receipt.then(
+							() => "delivered",
+							() => "discarded",
+						),
+					});
+					return receipt;
+				});
+				manager.register("bash", "compact-owned-result", async () => "COMPACTION_DELIVERY_MARKER", {
+					id: "compact-owned-result",
+					ownerId: "Main",
+				});
+				const { settlement } = await withTimeout(queued.promise, 2_000, "Result did not reach the yield queue");
+				try {
+					await scheduler.wait(10);
+				} finally {
+					if (transition === "acknowledge") {
+						manager.acknowledgeDeliveries(["compact-owned-result"]);
+						gate.resolve();
+					} else {
+						const change =
+							transition === "abort" ? session.abort({ reason: USER_INTERRUPT_LABEL }) : session.newSession();
+						gate.resolve();
+						await change;
+					}
+				}
+				await cancellation;
+				await withTimeout(session.settleAsyncWork(), 2_000, "Cancelled delivery did not settle");
+				expect(await settlement).toBe(transition === "abort" ? "delivered" : "discarded");
+				expect(requests).toHaveLength(0);
+				await session.prompt("successor turn");
+				await session.waitForIdle();
+				expect(requests).toHaveLength(1);
+				if (transition === "abort") {
+					expect(requests[0]?.match(/COMPACTION_DELIVERY_MARKER/g)).toHaveLength(1);
+				} else {
+					expect(requests[0]).not.toContain("COMPACTION_DELIVERY_MARKER");
+				}
+			});
+		}
+
+		for (const transition of ["abort", "new-session"] as const) {
+			for (const route of ["custom-turn", "custom-aside", "irc"] as const) {
+				it(`does not start a stale ${route} dispatch after ${transition} cancels manual compaction`, async () => {
+					const entered = Promise.withResolvers<void>();
+					const gate = Promise.withResolvers<void>();
+					session = await createSession("park", entered.resolve, gate.promise, true);
+					const requests = captureRequests();
+					const cancellation = cancellationFrom(session.compact());
+					await entered.promise;
+					const delivery =
+						route === "irc" ? deliverIrc() : deliverCustom(route === "custom-aside" ? "aside" : undefined);
+					try {
+						await scheduler.wait(10);
+					} finally {
+						const change =
+							transition === "abort" ? session.abort({ reason: USER_INTERRUPT_LABEL }) : session.newSession();
+						gate.resolve();
+						await change;
+					}
+					await cancellation;
+					await delivery;
+					await session.waitForIdle();
+					expect(requests).toHaveLength(0);
+					await session.prompt("successor turn");
+					await session.waitForIdle();
+					expect(requests).toHaveLength(1);
+					// An in-session IRC interrupt remains context for the next deliberate
+					// prompt; all other cancelled deliveries must be dropped.
+					if (route === "irc" && transition === "abort") {
+						expect(requests[0]?.match(/COMPACTION_DELIVERY_MARKER/g)).toHaveLength(1);
+					} else {
+						expect(requests[0]).not.toContain("COMPACTION_DELIVERY_MARKER");
+					}
+					await expectSavedDeliveries(route === "irc" && transition === "abort" ? 1 : 0);
+				});
+			}
+		}
+	}
 
 	it("resumes the interrupted turn when compaction rejects after the entry is appended", async () => {
 		// The entry lands, then post-append bookkeeping in #commitCompactionEntry

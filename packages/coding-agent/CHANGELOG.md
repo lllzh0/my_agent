@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Background results and turn-triggering messages arriving during manual `/compact` wait for the saved compacted context without replaying cancelled wakes (backported from upstream [#17599](https://github.com/can1357/oh-my-pi/issues/17599), [9551c060](https://github.com/can1357/oh-my-pi/commit/9551c060ed9b645572b8efb8a54e8cec7561a9df)).
+
 - Prompts rejected before dispatch because a model or API key is missing return their original text and images to the editor for retry (backported from upstream [#17828](https://github.com/can1357/oh-my-pi/issues/17828)).
 
 - Cancelled or timed-out MCP connections stop pending subprocess creation and initialization and clean up the transport once (backported from upstream [#17512](https://github.com/can1357/oh-my-pi/pull/17512) by [@jchanghong](https://github.com/jchanghong), with its follow-up).
