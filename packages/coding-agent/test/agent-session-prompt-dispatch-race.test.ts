@@ -14,9 +14,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Agent } from "@oh-my-pi/pi-agent-core";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import type { PromptTemplate } from "@oh-my-pi/pi-coding-agent/config/prompt-templates";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
@@ -25,6 +27,7 @@ import type { RpcPromptResultFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/r
 import { AgentSession, PromptDroppedError } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { DroppedPrompt } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { assistantMsg } from "./utilities";
 
@@ -56,21 +59,26 @@ describe("AgentSession concurrent prompt dispatch", () => {
 		sessionDir = undefined;
 	});
 
-	function createSession(sessionManager = SessionManager.inMemory(), extensionRunner?: ExtensionRunner) {
+	function createSession(
+		sessionManager = SessionManager.inMemory(),
+		extensionRunner?: ExtensionRunner,
+		options: { withoutModel?: boolean; promptTemplates?: PromptTemplate[] } = {},
+	) {
 		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
 		if (!model) throw new Error("Expected claude-sonnet-4-5 model to exist");
 
+		const mock = createMockModel({
+			responses: [{ content: ["First done"] }, { content: ["Second done"] }, { content: ["Third done"] }],
+		});
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: {
-				model,
+				model: options.withoutModel ? undefined : model,
 				systemPrompt: ["Test"],
 				tools: [],
 				messages: sessionManager.buildSessionContext().messages,
 			},
-			streamFn: createMockModel({
-				responses: [{ content: ["First done"] }, { content: ["Second done"] }, { content: ["Third done"] }],
-			}).stream,
+			streamFn: mock.stream,
 		});
 
 		session = new AgentSession({
@@ -79,8 +87,64 @@ describe("AgentSession concurrent prompt dispatch", () => {
 			settings: Settings.isolated({ "compaction.enabled": false }),
 			modelRegistry,
 			extensionRunner,
+			promptTemplates: options.promptTemplates,
 		});
+		return mock;
 	}
+
+	it.each(["model", "API key"] as const)(
+		"returns the original text and images exactly once when the %s is missing before dispatch",
+		async missing => {
+			const mock = createSession(SessionManager.inMemory(), undefined, {
+				withoutModel: missing === "model",
+				promptTemplates: [{ name: "draft", description: "", content: "Expanded: $@", source: "(test)" }],
+			});
+			if (missing === "API key") vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue(undefined);
+			const dropped: DroppedPrompt[] = [];
+			session.setPromptDropped(prompt => dropped.push(prompt));
+			const image: ImageContent = {
+				type: "image",
+				mimeType: "image/png",
+				data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+			};
+
+			await expect(session.prompt("/draft original draft\n[Image #1]  ", { images: [image] })).rejects.toThrow(
+				missing === "model" ? "No model selected" : "No API key found",
+			);
+			await session.waitForIdle();
+
+			expect(dropped).toEqual([{ text: "/draft original draft\n[Image #1]  ", images: [image] }]);
+			expect(mock.calls).toEqual([]);
+			expect(session.messages).toEqual([]);
+			expect(session.sessionManager.getEntries()).toEqual([]);
+		},
+	);
+
+	it("does not restore input after successful dispatch", async () => {
+		const mock = createSession();
+		const dropped: DroppedPrompt[] = [];
+		session.setPromptDropped(prompt => dropped.push(prompt));
+
+		await session.prompt("delivered draft");
+		await session.waitForIdle();
+
+		expect(mock.calls).toHaveLength(1);
+		expect(session.messages.some(message => message.role === "assistant")).toBe(true);
+		expect(dropped).toEqual([]);
+	});
+
+	it("does not return a rejected synthetic prompt to the user editor", async () => {
+		const mock = createSession();
+		vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue(undefined);
+		const dropped: DroppedPrompt[] = [];
+		session.setPromptDropped(prompt => dropped.push(prompt));
+
+		await expect(session.prompt("automatic instruction", { synthetic: true })).rejects.toThrow("No API key found");
+		await session.waitForIdle();
+
+		expect(mock.calls).toEqual([]);
+		expect(dropped).toEqual([]);
+	});
 
 	it.each(["navigateTree", "branch", "fork", "branchFromBtw"] as const)(
 		"drops an admitted custom prompt when %s replaces its branch before dispatch",

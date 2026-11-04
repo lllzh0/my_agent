@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Prompts rejected before dispatch because a model or API key is missing return their original text and images to the editor for retry (backported from upstream [#17828](https://github.com/can1357/oh-my-pi/issues/17828)).
+
 - Cancelled or timed-out MCP connections stop pending subprocess creation and initialization and clean up the transport once (backported from upstream [#17512](https://github.com/can1357/oh-my-pi/pull/17512) by [@jchanghong](https://github.com/jchanghong), with its follow-up).
 
 - Whole-file writes reject read output with cut long lines even when numbering makes it longer than the source (backported from upstream [7dc946c9](https://github.com/can1357/oh-my-pi/commit/7dc946c9de900d7ad033d2bea11dc04258d6b3a3), [25b4ab16](https://github.com/can1357/oh-my-pi/commit/25b4ab16460b80b67adb0a72629a0e2815a3d3e7), and [890cb73f](https://github.com/can1357/oh-my-pi/commit/890cb73f46ef7698f0247fc1c2911cd7afb64687) by Will Bogusz).

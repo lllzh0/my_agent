@@ -560,6 +560,9 @@ class AgentStartPolicyChangedError extends Error {
 	}
 }
 
+/** A missing model or credential rejects a prompt before it reaches the agent. */
+class PromptPreflightError extends Error {}
+
 /**
  * Rejection from {@link AgentSession.prompt} with `throwOnDrop: true` when the
  * prompt was dropped before reaching the agent (an abort, session transition,
@@ -7553,7 +7556,10 @@ export class AgentSession implements SettingsScope {
 			});
 		} catch (error) {
 			turnError = error;
-			if (error instanceof AgentStartPolicyChangedError && message.role === "user") {
+			if (
+				(error instanceof AgentStartPolicyChangedError || error instanceof PromptPreflightError) &&
+				message.role === "user"
+			) {
 				this.#promptDropped?.({ text: typedText, images: options?.images });
 			}
 			throw error;
@@ -7910,7 +7916,7 @@ export class AgentSession implements SettingsScope {
 
 			// Validate model
 			if (!this.model) {
-				throw new Error(
+				throw new PromptPreflightError(
 					"No model selected.\n\n" +
 						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}\n\n` +
 						"Then use /model to select a model.",
@@ -7920,7 +7926,7 @@ export class AgentSession implements SettingsScope {
 			// Validate API key
 			const apiKey = await this.#modelRegistry.getApiKey(this.model, this.sessionId);
 			if (!apiKey) {
-				throw new Error(
+				throw new PromptPreflightError(
 					`No API key found for ${this.model.provider}.\n\n` +
 						`Use /login, set an API key environment variable, or create ${getAgentDbPath()}`,
 				);
