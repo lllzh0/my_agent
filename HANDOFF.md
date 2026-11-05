@@ -1,12 +1,12 @@
 # My Agent 当前开发交接
 
-更新：2026-10-29。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
+更新：2026-11-05。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
 
 ## 当前基线与本轮范围
 
-Mac 路径回归、终端交接与临时工具授权已按用户要求保存在本地提交 `eae675cc32`，未推送。本轮在此基础上实现用户批准的 skill/MCP 临时授权；本轮新改动没有提交或推送授权，状态以 Git 为准。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
+Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技能/MCP 临时授权保存在 `08e90726d8`。本轮在此基础上完成用户批准的六组 OMP 稳定性回移，源码提交 `8c8cbedeec` 至 `3b5ee4b815` 已合入本地主线，版本和锁定依赖保持不变。用户授权本地合并、测试和提交，未推送。详见[本轮验收](docs/verification/upstream-reliability-2026-11-04.md)。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
 
-用户明确本批为进程交接、旧会话保存、MCP/作业清理和启动失败恢复。已实现共享 IPC、空闲门禁、准备取消、保存/清理/激活和失败回退，并以 env.local 的 OpenCode Go / DeepSeek V4.1 Flash max 在单一 Windows 终端完成开源任务与 A/B/A 交接。启动版冷恢复基线单列，不混算。[当前交付](docs/workflow-agent-delivery.md)、[批次 2](docs/verification/batch2-preset-management-2026-10-29.md)、[批次 3 实现与边界](docs/verification/batch3-terminal-handoff-2026-10-29.md)。
+此前进程交接批次已实现共享 IPC、空闲门禁、准备取消、保存/清理/激活和失败回退，并以当时授权的 env.local / OpenCode Go / DeepSeek V4.1 Flash max 在单一 Windows 终端完成开源任务与 A/B/A 交接。启动版冷恢复基线单列，不混算。本轮稳定性验收全部使用本机受控服务，没有读取真实凭据文件或调用付费模型。[当前交付](docs/workflow-agent-delivery.md)、[批次 2](docs/verification/batch2-preset-management-2026-10-29.md)、[批次 3 实现与边界](docs/verification/batch3-terminal-handoff-2026-10-29.md)。
 
 ## 已完成的产品能力
 
@@ -14,6 +14,7 @@ Mac 路径回归、终端交接与临时工具授权已按用户要求保存在�
 - 墨线 TUI、草稿保持、菜单审批退让；停止时收回排队输入，避免取消后自动续发。
 - 创建/覆盖/替换审批共用差异预览，绑定旧文件版本；命令前台/后台/停止共用状态、日志首尾和游标展示。
 - 文件写入、审批和撤销保留 CRLF/LF 与 BOM；完整摘要不因可选短摘要失败丢弃；压缩队列按消息归属恢复，保留新输入和掉落技能。
+- 本轮稳定性：拒绝输出截断的主摘要/交接，保护长行读取投影不覆盖源文件；MCP 取消/超时阻止延迟进程启动；发送前缺模型或密钥时恢复草稿；手动压缩期间结果等待落盘接回，图片异步处理后仍检查原归属；额度恢复等待计入休眠时间，普通错误保留原重试方式。
 - 命名预设启动、清单检查与资源/模型/MCP/聊天/撤销隔离；A→退出→B→退出→恢复 A 已有实际请求和 macOS 终端证据。
 - 临时工具授权：`request_tool` 提交具体调用，人工选择单次或当前运行；`/tools` 查看/启用/撤销。运行期授权跨同进程新对话保留，退出或预设交接清空；原操作审批和目录/联网/计划限制保持。后台任务仅凭关联 ID 收尾，停止不返回其它任务信息。[本轮验证](docs/verification/temporary-tools-2026-10-29.md)。
 - 临时技能/MCP：已登记技能用 `$名称` 申请单次加载或当前运行授权，`/skills` 管理；`/mcp temporary` 对已配置服务的具体工具授权。三类共用审批队列，技能正文冻结、读取范围可撤销，MCP 工具权限与原操作审批分别检查，不修改预设。[用法](docs/workflow-agent-presets.md#临时使用-skill-和-mcp)、[验收](docs/verification/temporary-resources-2026-10-29.md)。
@@ -23,9 +24,10 @@ Mac 路径回归、终端交接与临时工具授权已按用户要求保存在�
 
 ## 已有验收记录
 
-- [临时技能与 MCP 授权](docs/verification/temporary-resources-2026-10-29.md)：本轮产品全量 **498 pass / 16 skip / 0 fail**，真实 Mac 隔离/终端组合 **17 pass / 0 fail**；SDK 技能回归 65 pass，两包静态检查和独立复审通过。本机受控模型/MCP，未做本轮 Windows、真实付费服务或人工接受；新改动未提交、未推送。
+- [六组稳定性回移](docs/verification/upstream-reliability-2026-11-04.md)：合并后主目录开启 Mac 隔离/TUI 的完整产品验收 **507 pass / 8 skip / 0 fail**；隔离目录普通全量 **499 pass / 16 skip / 0 fail**；工具库完整并行 **873 pass / 13 skip / 0 fail**，会话组合 **388 pass / 0 fail**。各组有重叠，不相加。五包静态/类型检查及整批独立复核通过；主目录视图重建、native 18.10.3 和源码路径已核对，官方产品 check 通过。并行 JSON 性能比值曾失败，后续 A/B 均通过，原因仍未确定，未改解析器或阈值。未做 Windows、真实远端、硬件休眠或人工接受；未推送。
+- [临时技能与 MCP 授权](docs/verification/temporary-resources-2026-10-29.md)：当时产品全量 **498 pass / 16 skip / 0 fail**，真实 Mac 隔离/终端组合 **17 pass / 0 fail**；SDK 技能回归 65 pass，两包静态检查和独立复审通过。本机受控模型/MCP，未做当时批次的 Windows、真实付费服务或人工接受；实现现已保存在 `08e90726d8`，原验收文件中的 Git 状态是当时记录。
 - [临时工具授权](docs/verification/temporary-tools-2026-10-29.md)：最新产品全量 **445 pass / 16 skip / 0 fail**，真实 macOS 隔离/终端专项 **15 pass / 0 fail**，静态检查和独立审查通过。localhost 模拟服务验收；未做 Windows 实机或真实付费服务验收，原 Mac 改动继续保留。
-- [最新稳定性回移](docs/verification/upstream-stability-2026-10-28.md)：macOS 产品 359 pass / 16 skip；真实沙箱/终端专项另行 10 pass。不同分组有重叠，不累加为总数。
+- [上一批稳定性回移](docs/verification/upstream-stability-2026-10-28.md)：macOS 产品 359 pass / 16 skip；真实沙箱/终端专项另行 10 pass。不同分组有重叠，不累加为总数。
 - [macOS 与预设验收](docs/verification/mac-preset-2026-10-28.md)：实际请求、A/B/A 冷恢复、审批拒绝/返回、命令展开与后台停止。
 - [Windows 原验收](docs/verification/windows-2026-10-28.md)：真实命令隔离和最小 OpenCode Go / DeepSeek V4.1 Flash max 链路；第二轮模型约 272 秒，不代表延迟合格。
 - [真实代码任务](docs/workflow-agent-real-code-acceptance.md)：辅助式完成小型开源修复，另做只读核验；不等同于用户整体接受。
@@ -40,8 +42,9 @@ Mac 路径回归、终端交接与临时工具授权已按用户要求保存在�
 1. 定位 Windows 原生 `.acl-init.lock` 拒绝访问：管理员终端的 `acl recover` 同样失败，尚未确定原因，真实隔离复验未通过。Mac 新准备参数的新目录/空缓存复验已通过。
 2. 补完整 Windows 回归，其既有全量在旧 30 秒用例预算处中断。Mac 新管理/交接实机已新增本轮证据；源清理/目标激活后的真实故障、较大历史准备成本和长期运行仍单列边界。
 3. Windows 隔离 stdio MCP：当前启动前拒绝，使用 HTTP MCP；显式 full 可直接启动但没有隔离。alpha 的匿名令牌 loopback 边界保留。
-4. 真实 Tavily、复杂研究任务、长期/断网/限流行为和六项任务的用户验收。已完成的模型连通和代码样例不再作为全新待办。
+4. 真实 Tavily、复杂研究任务、长期/断网/限流行为和已有研究任务的用户验收。已完成的模型连通和代码样例不再作为全新待办。
 5. GUI 和独立分发待后续阶段；复用现有运行时、权限、会话和预设接口。
+6. 若完整并行工具库再次出现 JSON 扫描耗时比值异常，保留环境和时序做受控对照。本轮没有证明具体原因，也没有通过降低阈值或跳过用例处理。
 
 ## 开发约束
 
