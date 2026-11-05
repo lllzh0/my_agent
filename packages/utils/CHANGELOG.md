@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added abortable wall-clock deadline waits that count system sleep (backported from upstream [f9d4e5f6](https://github.com/can1357/oh-my-pi/commit/f9d4e5f676a15e11a289baa12794199211a4fcfd) by [@zhiland](https://github.com/zhiland), with [fde9963](https://github.com/can1357/oh-my-pi/commit/fde99632f8ad97bb81b3bfacb72348add5a77e79) by [@H4vC](https://github.com/H4vC)).
+
 ### Fixed
 
 - Absolute config-root overrides work when Windows home and product data are on different drives.
