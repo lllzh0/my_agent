@@ -14,11 +14,10 @@ function mockMonotonicScheduler(elapsedForWait: (delayMs: number) => number = de
 	return { elapsed: () => now - startedAt, wait };
 }
 
-afterEach(() => {
-	vi.restoreAllMocks();
-});
-
 describe("sleepLong", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
 	it("waits until the requested monotonic deadline", async () => {
 		const clock = mockMonotonicScheduler();
 
@@ -71,43 +70,58 @@ describe("sleepUntil", () => {
 	it("finishes a quota deadline after suspend within one second of active runtime", async () => {
 		let wall = 10_000;
 		let activeMs = 0;
-		vi.spyOn(Date, "now").mockImplementation(() => wall);
-		vi.spyOn(scheduler, "wait").mockImplementation(async delayMs => {
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => wall);
+		const wait = vi.spyOn(scheduler, "wait").mockImplementation(async delayMs => {
 			activeMs += delayMs;
 			wall += 220 * 60_000;
 		});
 
-		await sleepUntil(10_000 + 120 * 60_000);
+		try {
+			await sleepUntil(10_000 + 120 * 60_000);
 
-		expect(activeMs).toBeLessThanOrEqual(1_000);
-		expect(Date.now()).toBeGreaterThanOrEqual(7_210_000);
+			expect(activeMs).toBeLessThanOrEqual(1_000);
+			expect(Date.now()).toBeGreaterThanOrEqual(7_210_000);
+		} finally {
+			wait.mockRestore();
+			clock.mockRestore();
+		}
 	});
 
 	it("waits through early wakes and backward clock corrections until the deadline", async () => {
 		let wall = 10_000;
 		let firstWake = true;
-		vi.spyOn(Date, "now").mockImplementation(() => wall);
-		vi.spyOn(scheduler, "wait").mockImplementation(async delayMs => {
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => wall);
+		const wait = vi.spyOn(scheduler, "wait").mockImplementation(async delayMs => {
 			wall += firstWake ? -2_000 : Math.max(1, delayMs / 2);
 			firstWake = false;
 		});
 
-		await sleepUntil(12_000);
+		try {
+			await sleepUntil(12_000);
 
-		expect(wall).toBeGreaterThanOrEqual(12_000);
-		expect(wall).toBeLessThan(12_001);
+			expect(wall).toBeGreaterThanOrEqual(12_000);
+			expect(wall).toBeLessThan(12_001);
+		} finally {
+			wait.mockRestore();
+			clock.mockRestore();
+		}
 	});
 
 	it("keeps cancellation when the deadline expires during an active wait", async () => {
 		let wall = 10_000;
 		const controller = new AbortController();
-		vi.spyOn(Date, "now").mockImplementation(() => wall);
-		vi.spyOn(scheduler, "wait").mockImplementation(async () => {
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => wall);
+		const wait = vi.spyOn(scheduler, "wait").mockImplementation(async () => {
 			wall = 20_000;
 			controller.abort(new Error("cancelled at reset"));
 		});
 
-		await expect(sleepUntil(12_000, controller.signal)).rejects.toThrow("cancelled at reset");
+		try {
+			await expect(sleepUntil(12_000, controller.signal)).rejects.toThrow("cancelled at reset");
+		} finally {
+			wait.mockRestore();
+			clock.mockRestore();
+		}
 	});
 
 	it("rejects a pre-aborted expired deadline without starting a timer", async () => {
@@ -115,7 +129,11 @@ describe("sleepUntil", () => {
 		controller.abort(new Error("cancelled before reset"));
 		const wait = vi.spyOn(scheduler, "wait");
 
-		await expect(sleepUntil(Date.now() - 1, controller.signal)).rejects.toThrow("cancelled before reset");
-		expect(wait).not.toHaveBeenCalled();
+		try {
+			await expect(sleepUntil(Date.now() - 1, controller.signal)).rejects.toThrow("cancelled before reset");
+			expect(wait).not.toHaveBeenCalled();
+		} finally {
+			wait.mockRestore();
+		}
 	});
 });
