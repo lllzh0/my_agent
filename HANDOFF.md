@@ -1,10 +1,12 @@
 # My Agent 当前开发交接
 
-更新：2026-11-05。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
+更新：2026-11-08。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
 
 ## 当前基线与本轮范围
 
-Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技能/MCP 临时授权保存在 `08e90726d8`。本轮在此基础上完成用户批准的六组 OMP 稳定性回移，源码提交 `8c8cbedeec` 至 `3b5ee4b815` 已合入本地主线，版本和锁定依赖保持不变。用户授权本地合并、测试和提交，未推送。详见[本轮验收](docs/verification/upstream-reliability-2026-11-04.md)。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
+2026-11-08 批次：审查前沿（上游 2026-11-02）之后的七项 OMP 稳定性回移已合入本地主线，源码提交 `7a17120b1d` 至 `ea6db69b4f`、文档 `c5b163d294`，版本和锁定依赖保持不变；上游快照固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`）并新增 `upstream` remote。本地合并、测试和提交已完成，未推送。隔离 worktree 产品全量 499 pass / 16 skip / 0 fail，定向 897 pass / 0 fail，各组红绿证据见[本批验收](docs/verification/upstream-stability-2026-11-08.md)。
+
+Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技能/MCP 临时授权保存在 `08e90726d8`。此前一轮完成用户批准的六组 OMP 稳定性回移，源码提交 `8c8cbedeec` 至 `3b5ee4b815` 已合入本地主线，版本和锁定依赖保持不变。详见[该轮验收](docs/verification/upstream-reliability-2026-11-04.md)。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
 
 此前进程交接批次已实现共享 IPC、空闲门禁、准备取消、保存/清理/激活和失败回退，并以当时授权的 env.local / OpenCode Go / DeepSeek V4.1 Flash max 在单一 Windows 终端完成开源任务与 A/B/A 交接。启动版冷恢复基线单列，不混算。本轮稳定性验收全部使用本机受控服务，没有读取真实凭据文件或调用付费模型。[当前交付](docs/workflow-agent-delivery.md)、[批次 2](docs/verification/batch2-preset-management-2026-10-29.md)、[批次 3 实现与边界](docs/verification/batch3-terminal-handoff-2026-10-29.md)。
 
