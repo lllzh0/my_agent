@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- A bare argument typed after an MCP prompt command (`/server:prompt value`) now fills the prompt's first free declared argument instead of being dropped, and a name already given as `key=value` is skipped rather than swallowing a positional ([#18473](https://github.com/can1357/oh-my-pi/pull/18473) by [@tatus9](https://github.com/tatus9))
+
+## [18.18.1] - 2026-11-08
+
 - Usage-limit retries count system sleep and retry notifications toward the quota-reset wait (backported from upstream [f9d4e5f6](https://github.com/can1357/oh-my-pi/commit/f9d4e5f676a15e11a289baa12794199211a4fcfd) by [@zhiland](https://github.com/zhiland), with [fde9963](https://github.com/can1357/oh-my-pi/commit/fde99632f8ad97bb81b3bfacb72348add5a77e79) by [@H4vC](https://github.com/H4vC)).
 
 - Background results and turn-triggering messages arriving during manual `/compact` wait for the saved compacted context without replaying cancelled wakes (backported from upstream [#17599](https://github.com/can1357/oh-my-pi/issues/17599), [9551c060](https://github.com/can1357/oh-my-pi/commit/9551c060ed9b645572b8efb8a54e8cec7561a9df)).
