@@ -12,6 +12,7 @@
  *    configured headers are attached only when the hop targets the configured
  *    origin. Method-changing redirects of non-GET requests are refused.
  */
+import { resolveExtraCa, withExtraCaInit } from "@oh-my-pi/pi-utils";
 
 /** Header buckets for one MCP HTTP request. */
 interface MCPHeaderSources {
@@ -108,8 +109,10 @@ export async function mcpFetch(
 	originLocked: boolean,
 	sameOriginOnly = false,
 ): Promise<Response> {
+	const extraCa = resolveExtraCa();
 	if (!originLocked && !sameOriginOnly) {
-		return fetch(url, { ...init, headers: mergeMCPHeaders(sources), timeout: false });
+		const options = { ...init, headers: mergeMCPHeaders(sources), timeout: false };
+		return fetch(url, extraCa ? withExtraCaInit(options, extraCa) : options);
 	}
 
 	const configuredOrigin = new URL(url).origin;
@@ -118,7 +121,8 @@ export async function mcpFetch(
 		const attachConfigured = new URL(currentUrl).origin === configuredOrigin;
 		if (sameOriginOnly && !attachConfigured) throw new Error("MCP redirect crossed the configured origin");
 		const headers = mergeMCPHeaders(attachConfigured ? sources : { generated: sources.generated });
-		const response = await fetch(currentUrl, { ...init, headers, redirect: "manual", timeout: false });
+		const options: RequestInit & { timeout: false } = { ...init, headers, redirect: "manual", timeout: false };
+		const response = await fetch(currentUrl, extraCa ? withExtraCaInit(options, extraCa) : options);
 		if (!REDIRECT_STATUSES[response.status]) return response;
 
 		const location = response.headers.get("Location");
