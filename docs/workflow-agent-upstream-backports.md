@@ -1,5 +1,19 @@
 # OMP 上游稳定性修复移植
 
+## 2026-11-08 批次：审查前沿后的七项
+
+上游快照已固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`），并新增 `upstream` remote；审查前沿为 2026-11-02（`d76367ee`，输入恢复）。本批在其后按产品稳定性区域过滤 845 个 commit、深审 25 个候选后回移七项，保持 OMP 18.10.3、Bun 1.3.14 与现有依赖，未整体升级。开发分支 `codex/upstream-stability-20261108`。
+
+- 持久化抛错 getter：`2900bf5a6c 3403177cb9` → 回移组 1。工具 result details 挂抛错访问器（firecrawl-js SearchData）不再锁死 session 磁盘写入；重试退化为纯 JSON 行走，失败保留首个错误。
+- 自动标题三合一：`d532c8c6f8 20e595f4ce 84cc11402c` → 回移组 2。无可标题文本的请求（brief 附件、纯代码、问候语）经确定性预过滤拒绝后武装延迟重标题；运行中标题请求保留重试；就绪延迟可越过运行请求存活。
+- 孤儿子进程超时：`f18113471c` → 回移组 3。根进程已退出时 attachTimeout 不再跳过 deadline，孤儿握住管道的读取仍会截止；随附上游 ptree-timeout 套件的 Linux 门禁用例。
+- 429/402 token-cap 否决：`f5c15583f8` → 回移组 4。限流状态否决 overflow 文本匹配（classifyText 与 isContextOverflow 文本臂），一次限流不再跳过重试/走链并触发无效压缩。上游 AgentSession 级回归依赖本地不存在的 `retry.rateLimitWalksChain`，未引入；否决契约由 overflow-utils 用例覆盖。
+- MCP CA bundle：`51d9123be5` → 回移组 5。MCP HTTP/SSE fetch 应用共享按请求 CA bundle；适配本地 `sameOriginOnly` 守卫。
+- MCP prompt 位置参数：`896c9f7fea` → 回移组 6。`/server:prompt value` 的位置 token 按声明顺序填充参数，跳过 key=value 已占用名，null 原型累积。
+- print-mode 信号退出：`5461dee652` → 回移组 7。dispose 在有界 drain 后再摘除事件转发（工具在 drain 内收尾仍可达订阅者），信号清理在 dispose 后汇合串行 stdout 尾部；本地缺 `#ircWakeHoldListeners.clear()` 行，按本地形态搬移，未引入 cost-gate/hindsight notice 来源。
+
+深审判 C 未回移：transitions 集群、skills rediscovery host、idle-recap journal、continue 快捷键、eval 快照持久化（前置链缺失）；MCP 按 session 作用域（30 文件 764 行落在本地修改重灾区，单 agent 收益小）；edit cost-gate（本地无该子系统）；Responses API replay 三连（产品走 chat completions 通道不经过）。红绿证据与验证边界见 [本批验收](verification/upstream-stability-2026-11-08.md)。
+
 ## 2026-10-28—29 追加：用户批准的 1/2/3
 
 固定上游快照 `413d278a87a69b453efabf8d1fedb9940385e8c6`，保持 OMP 18.10.3、Bun 1.3.14 与现有依赖，未整体升级。当前工作区为 `main`；本批代码和验收记录已保存为提交，当前同步状态以 Git 为准。下方 2026-10-21 的分支、保存点和测试数量均为历史记录。
