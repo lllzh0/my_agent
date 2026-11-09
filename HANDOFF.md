@@ -1,10 +1,12 @@
 # My Agent 当前开发交接
 
-更新：2026-11-08。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
+更新：2026-11-09。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
 
 ## 当前基线与本轮范围
 
-2026-11-08 批次：审查前沿（上游 2026-11-02）之后的七项 OMP 稳定性回移已合入本地主线，源码提交 `7a17120b1d` 至 `ea6db69b4f`、文档 `c5b163d294`，版本和锁定依赖保持不变；上游快照固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`）并新增 `upstream` remote。本地合并、测试和提交已完成，未推送。隔离 worktree 产品全量 499 pass / 16 skip / 0 fail，定向 897 pass / 0 fail，各组红绿证据见[本批验收](docs/verification/upstream-stability-2026-11-08.md)。
+当前基线 `1e93374b83` 与 origin/main 一致。2026-11-08 批次：审查前沿（上游 2026-11-02）之后的七项 OMP 稳定性回移已合入本地主线，源码提交 `7a17120b1d` 至 `ea6db69b4f`、文档 `c5b163d294`，版本和锁定依赖保持不变；上游快照固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`）并新增 `upstream` remote。本地合并、测试和提交已完成，未推送。隔离 worktree 产品全量 499 pass / 16 skip / 0 fail，定向 897 pass / 0 fail，各组红绿证据见[本批验收](docs/verification/upstream-stability-2026-11-08.md)。
+
+本地工作区另有 2026-10-30 的未提交改动：Windows 隔离 helper 的 Low 完整性标签修复（`.acl-init.lock` 拒绝访问）与 PowerShell 工作目录回退、`/trace` 实际传输计时及对应回归/文档，以及未跟踪的 GUI demo/design 草稿。该批改动此前已在当时基线的 Windows 实机专项验证（[Windows 验收](docs/verification/windows-isolation-2026-10-30.md)、[长等待定位](docs/verification/long-wait-2026-10-30.md)），当前仍未提交、未推送，也未在 11-08 基线上重跑 Windows 回归。
 
 Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技能/MCP 临时授权保存在 `08e90726d8`。此前一轮完成用户批准的六组 OMP 稳定性回移，源码提交 `8c8cbedeec` 至 `3b5ee4b815` 已合入本地主线，版本和锁定依赖保持不变。详见[该轮验收](docs/verification/upstream-reliability-2026-11-04.md)。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
 
@@ -27,6 +29,7 @@ Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技
 ## 已有验收记录
 
 - [六组稳定性回移](docs/verification/upstream-reliability-2026-11-04.md)：合并后主目录开启 Mac 隔离/TUI 的完整产品验收 **507 pass / 8 skip / 0 fail**；隔离目录普通全量 **499 pass / 16 skip / 0 fail**；工具库完整并行 **873 pass / 13 skip / 0 fail**，会话组合 **388 pass / 0 fail**。各组有重叠，不相加。五包静态/类型检查及整批独立复核通过；主目录视图重建、native 18.10.3 和源码路径已核对，官方产品 check 通过。并行 JSON 性能比值曾失败，后续 A/B 均通过，原因仍未确定，未改解析器或阈值。未做 Windows、真实远端、硬件休眠或人工接受；未推送。
+- [Windows 锁文件与工作目录修复](docs/verification/windows-isolation-2026-10-30.md)：Low helper 标签单文件改为 Medium 后原路径正常恢复成功；真实隔离专项 1 pass / 30 断言，进程/初始化取消/结果展示 11 pass，产品 check 通过。完整 Windows 回归、新临时资源的 Windows 实机及 Mac 本轮复验未运行。
 - [临时技能与 MCP 授权](docs/verification/temporary-resources-2026-10-29.md)：当时产品全量 **498 pass / 16 skip / 0 fail**，真实 Mac 隔离/终端组合 **17 pass / 0 fail**；SDK 技能回归 65 pass，两包静态检查和独立复审通过。本机受控模型/MCP，未做当时批次的 Windows、真实付费服务或人工接受；实现现已保存在 `08e90726d8`，原验收文件中的 Git 状态是当时记录。
 - [临时工具授权](docs/verification/temporary-tools-2026-10-29.md)：最新产品全量 **445 pass / 16 skip / 0 fail**，真实 macOS 隔离/终端专项 **15 pass / 0 fail**，静态检查和独立审查通过。localhost 模拟服务验收；未做 Windows 实机或真实付费服务验收，原 Mac 改动继续保留。
 - [上一批稳定性回移](docs/verification/upstream-stability-2026-10-28.md)：macOS 产品 359 pass / 16 skip；真实沙箱/终端专项另行 10 pass。不同分组有重叠，不累加为总数。
@@ -41,12 +44,11 @@ Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技
 
 ## 仍须处理
 
-1. 定位 Windows 原生 `.acl-init.lock` 拒绝访问：管理员终端的 `acl recover` 同样失败，尚未确定原因，真实隔离复验未通过。Mac 新准备参数的新目录/空缓存复验已通过。
-2. 补完整 Windows 回归，其既有全量在旧 30 秒用例预算处中断。Mac 新管理/交接实机已新增本轮证据；源清理/目标激活后的真实故障、较大历史准备成本和长期运行仍单列边界。
-3. Windows 隔离 stdio MCP：当前启动前拒绝，使用 HTTP MCP；显式 full 可直接启动但没有隔离。alpha 的匿名令牌 loopback 边界保留。
-4. 真实 Tavily、复杂研究任务、长期/断网/限流行为和已有研究任务的用户验收。已完成的模型连通和代码样例不再作为全新待办。
-5. GUI 和独立分发待后续阶段；复用现有运行时、权限、会话和预设接口。
-6. 若完整并行工具库再次出现 JSON 扫描耗时比值异常，保留环境和时序做受控对照。本轮没有证明具体原因，也没有通过降低阈值或跳过用例处理。
+1. 提交并复核本机 10-30 改动（Windows helper Low 标签与 PowerShell 工作目录、`/trace` 传输计时；仍未提交、未推送），并在 `1e93374b83` 新基线上补完整 Windows 回归：既有全量在旧 30 秒用例预算处中断；依赖重装后仍需检查 Low 标签继承，新临时资源也需 Windows 实机验收。源清理/目标激活后的真实故障、较大历史准备成本和长期运行仍单列边界。
+2. Windows 隔离 stdio MCP：当前启动前拒绝，使用 HTTP MCP；显式 full 可直接启动但没有隔离。alpha 的匿名令牌 loopback 边界保留。
+3. 真实 Tavily、复杂研究任务、长期/断网/限流行为和已有研究任务的用户验收。已完成的模型连通和代码样例不再作为全新待办。
+4. GUI 和独立分发待后续阶段；复用现有运行时、权限、会话和预设接口。
+5. 若完整并行工具库再次出现 JSON 扫描耗时比值异常，保留环境和时序做受控对照。本轮没有证明具体原因，也没有通过降低阈值或跳过用例处理。
 
 ## 开发约束
 

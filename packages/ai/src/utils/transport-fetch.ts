@@ -1,14 +1,16 @@
 import { resolveExtraCa, withExtraCaInit } from "@oh-my-pi/pi-utils";
 import { coworkFetch } from "../providers/cowork-fetch";
 import { withInferenceUserAgent } from "../providers/inference-headers";
-import type { Api, FetchImpl, Model } from "../types";
+import type { Api, FetchImpl, Model, TransportEvent } from "../types";
 import { getProxyForProvider, withProxyInit } from "./proxy";
 import { createFetchRequestDebugSession, isRequestDebugEnabled } from "./request-debug";
 
 /** Stamped on a fetch already built by {@link transportFetch}. */
 const TRANSPORT_FETCH = Symbol("omp.transportFetch");
+const TRANSPORT_OBSERVER = Symbol("omp.transportObserver");
 
-type TransportFetch = FetchImpl & { [TRANSPORT_FETCH]?: true };
+type TransportObserver = (event: TransportEvent) => void | Promise<void>;
+type TransportFetch = FetchImpl & { [TRANSPORT_FETCH]?: true; [TRANSPORT_OBSERVER]?: TransportObserver };
 
 /**
  * The one fetch every inference request goes through. Per call it applies, in
@@ -44,7 +46,47 @@ export function transportFetch(model: Model<Api>, fetchImpl: FetchImpl | undefin
 }
 
 /** Options-bag form of {@link transportFetch}; returns `options` untouched when its fetch is already built. */
-export function withTransportFetch<T extends { fetch?: FetchImpl }>(model: Model<Api>, options: T): T {
-	const fetch = transportFetch(model, options.fetch);
+export function withTransportFetch<T extends { fetch?: FetchImpl; onTransportEvent?: TransportObserver }>(
+	model: Model<Api>,
+	options: T,
+): T {
+	const base = transportFetch(model, options.fetch);
+	const fetch = options.onTransportEvent ? observeTransport(base, options.onTransportEvent) : base;
 	return fetch === options.fetch ? options : { ...options, fetch };
+}
+
+function observeTransport(base: FetchImpl, observer: TransportObserver): FetchImpl {
+	if ((base as TransportFetch)[TRANSPORT_OBSERVER] === observer) return base;
+	let sequence = 0;
+	const emit = (event: TransportEvent) => {
+		try {
+			const result = observer(event);
+			if (result) void result.catch(() => {});
+		} catch {
+			/* Diagnostics never interrupt inference. */
+		}
+	};
+	const fetch: TransportFetch = async (input, init) => {
+		const id = ++sequence;
+		const start = performance.now();
+		emit({ type: "request", id, timestamp: Date.now() });
+		try {
+			const response = await base(input, init);
+			emit({
+				type: "response",
+				id,
+				timestamp: Date.now(),
+				durationMs: performance.now() - start,
+				status: response.status,
+			});
+			return response;
+		} catch (error) {
+			emit({ type: "error", id, timestamp: Date.now(), durationMs: performance.now() - start });
+			throw error;
+		}
+	};
+	if (base.preconnect) fetch.preconnect = base.preconnect;
+	fetch[TRANSPORT_FETCH] = true;
+	fetch[TRANSPORT_OBSERVER] = observer;
+	return fetch;
 }

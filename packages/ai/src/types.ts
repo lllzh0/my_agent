@@ -476,6 +476,13 @@ export type OpenAIResponseInclude =
 	| "reasoning.encrypted_content"
 	| "message.output_text.logprobs";
 
+/** HTTP lifecycle metadata only; never includes URLs, headers, payloads or response bodies. */
+export type TransportEvent = { id: number; timestamp: number } & (
+	| { type: "request" }
+	| { type: "response"; status: number; durationMs: number }
+	| { type: "error"; durationMs: number }
+);
+
 export interface StreamOptions {
 	temperature?: number;
 	topP?: number;
@@ -708,6 +715,8 @@ export interface StreamOptions {
 	 * retain empty-response retries by default.
 	 */
 	acceptEmptyResponse?: boolean;
+	/** Metadata-only observation of actual HTTP attempts, including transport retries. Observer failures are ignored. */
+	onTransportEvent?: (event: TransportEvent) => void | Promise<void>;
 	/**
 	 * Optional `fetch` implementation override. Providers route every HTTP
 	 * request — direct calls, SDK clients, and retry helpers — through this

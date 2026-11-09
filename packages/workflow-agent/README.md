@@ -18,7 +18,7 @@
 
 ## 在当前工作区启动
 
-新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-28 已通过真实命令隔离及 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链；10-29 复验遇到原生 `.acl-init.lock` 拒绝访问，管理员终端的恢复命令同样失败，当前隔离验收未闭合。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。下述 macOS 环境是此前验收基线。
+新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 
 此前完整验收环境：Bun 1.3.14、macOS arm64、OMP 18.10.3。完成对应平台的源码准备后运行：
 
@@ -196,6 +196,8 @@ manual 模式首次连接需要批准，实际工具调用按完整参数另行�
 若配置损坏且存在最近有效备份，可运行 `bun run agent restore-config`，同样传入原来的 `--home`。损坏原件会单独保留。
 
 ## 本地诊断
+
+排查模型长等待时，可先手动 `/trace on`，再用 `/trace list` 看当前阶段和实际传输次数，或 `/trace show ID` 查看 `timings` / `transportAttempts`。计时区分正文就绪、实际 HTTP 尝试、响应头与首个 SSE 事件；没有观察到的时间点保持缺失。最终 HTTP 200 不代表前面没有连接失败或重试，首个 SSE 事件也不等于首字输出。轨迹仍默认关闭，不新增请求头或原始响应流记录；具体对照与边界见[长等待验收](../../docs/verification/long-wait-2026-10-30.md)。
 
 ```sh
 bun run agent diagnose

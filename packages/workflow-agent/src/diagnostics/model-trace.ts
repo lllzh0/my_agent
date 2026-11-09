@@ -8,7 +8,22 @@ import { traceSnapshot, type TraceSnapshot } from "./trace-data";
 const MAX_RECORDS = 100;
 const MAX_RECORD_BYTES = 256 * 1024;
 const MAX_PENDING = 32;
+const MAX_TRANSPORT_ATTEMPTS = 32;
 const TRACE_FILE = /^[0-9a-f-]{36}\.json$/;
+
+export interface ModelTraceTimings {
+	payloadReadyMs?: number;
+	responseHeadersMs?: number;
+	firstSseEventMs?: number;
+}
+export interface ModelTraceAttempt {
+	id: number;
+	startedMs: number;
+	responseMs?: number;
+	status?: number;
+	errorMs?: number;
+	cancelledMs?: number;
+}
 
 export interface ModelTraceRecord {
 	version: 1;
@@ -23,6 +38,10 @@ export interface ModelTraceRecord {
 	status: string;
 	requests: TraceSnapshot[];
 	httpStatuses: number[];
+	/** Milliseconds from this trace's start. Missing fields mean unobserved, not zero. */
+	timings?: ModelTraceTimings;
+	/** Actual fetch attempts; providers that bypass fetch do not populate this list. */
+	transportAttempts?: ModelTraceAttempt[];
 	response?: unknown;
 	truncated: boolean;
 	notes: string[];
@@ -77,6 +96,8 @@ export class ModelTraces {
 			return stream(model, context, options);
 		}
 		const current = this.#current();
+		const timings: ModelTraceTimings = {};
+		const attempts: ModelTraceAttempt[] = [];
 		const record: ModelTraceRecord = {
 			version: 1,
 			id: Bun.randomUUIDv7(),
@@ -88,8 +109,12 @@ export class ModelTraces {
 			status: "running",
 			requests: [],
 			httpStatuses: [],
+			timings,
+			transportAttempts: attempts,
 			truncated: false,
-			notes: ["正文来自供应商发送前的 onPayload 接口；后续协议转换、传输重试和原始响应流不在记录范围内。"],
+			notes: [
+				"正文来自供应商发送前的 onPayload 接口；后续协议转换不保证完整。传输仅记录尝试时间与状态，不保存请求头或原始响应流。",
+			],
 		};
 		const pending: PendingTrace = {
 			record,
@@ -117,6 +142,14 @@ export class ModelTraces {
 			record.status = message?.stopReason ?? (options?.signal?.aborted ? "aborted" : "error");
 			record.endedAt = Date.now();
 			record.durationMs = Math.max(0, record.endedAt - record.startedAt);
+			const activeAttempt = attempts.at(-1);
+			if (
+				record.status === "aborted" &&
+				activeAttempt &&
+				activeAttempt.responseMs === undefined &&
+				activeAttempt.errorMs === undefined
+			)
+				activeAttempt.cancelledMs = record.durationMs;
 			if (!record.requests.length) record.notes.push("此调用没有经过请求正文捕获接口，未用聊天记录补造请求。");
 			this.#active.delete(record.id);
 			this.#enqueue(pending);
@@ -127,6 +160,7 @@ export class ModelTraces {
 				onPayload: async (payload, requestModel, signal) => {
 					const replacement = await options?.onPayload?.(payload, requestModel, signal);
 					if (this.#live(pending)) {
+						timings.payloadReadyMs ??= Math.max(0, Date.now() - record.startedAt);
 						if (record.requests.length < 2) {
 							const snapshot = traceSnapshot(replacement === undefined ? payload : replacement);
 							record.requests.push(snapshot);
@@ -140,8 +174,39 @@ export class ModelTraces {
 					return replacement;
 				},
 				onResponse: async (response, responseModel, signal) => {
-					if (this.#live(pending) && record.httpStatuses.length < 16) record.httpStatuses.push(response.status);
+					if (this.#live(pending)) {
+						timings.responseHeadersMs ??= Math.max(0, Date.now() - record.startedAt);
+						if (record.httpStatuses.length < 16) record.httpStatuses.push(response.status);
+						this.#enqueue(pending);
+					}
 					await options?.onResponse?.(response, responseModel, signal);
+				},
+				onSseEvent: (event, responseModel) => {
+					if (this.#live(pending) && timings.firstSseEventMs === undefined) {
+						timings.firstSseEventMs = Math.max(0, Date.now() - record.startedAt);
+						this.#enqueue(pending);
+					}
+					options?.onSseEvent?.(event, responseModel);
+				},
+				onTransportEvent: event => {
+					if (this.#live(pending)) {
+						const elapsed = Math.max(0, event.timestamp - record.startedAt);
+						if (event.type === "request") {
+							if (attempts.length < MAX_TRANSPORT_ATTEMPTS) attempts.push({ id: event.id, startedMs: elapsed });
+							else if (!record.notes.includes("传输尝试超过 32 次，后续尝试已省略。")) {
+								record.truncated = true;
+								record.notes.push("传输尝试超过 32 次，后续尝试已省略。");
+							}
+						}
+						const attempt = attempts.find(item => item.id === event.id);
+						if (attempt && event.type === "response") {
+							attempt.responseMs = elapsed;
+							attempt.status = event.status;
+						}
+						if (attempt && event.type === "error") attempt.errorMs = elapsed;
+						this.#enqueue(pending);
+					}
+					return options?.onTransportEvent?.(event);
 				},
 			});
 			// Observe the final value without consuming, buffering or replacing the event iterator.

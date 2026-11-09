@@ -8,7 +8,20 @@ const notice =
 	"本地正文记录默认关闭，开启后可能保存提示词、代码、聊天和工具内容。每会话保留最近 100 条、每条最多 256 KiB；省略和未捕获内容会注明。开关仅本进程有效。记录主对话及会话旁问，不含独立审查、权限审核器或子代理；正文为供应商发送前的请求对象，后续协议转换与传输重试不保证完整。";
 
 function summary(record: ModelTraceRecord): string {
-	return `${record.id} · ${record.source === "main" ? "主请求" : "旁路请求"} · ${record.model.provider}/${record.model.id} · ${record.status} · ${record.durationMs ?? "?"}ms${record.truncated ? " · 有省略" : ""}`;
+	const attempt = record.transportAttempts?.at(-1);
+	let phase = "";
+	if (record.status === "running" && record.timings) {
+		if (record.timings.payloadReadyMs === undefined) phase = "准备请求";
+		else if (attempt?.errorMs !== undefined) phase = "等待重试";
+		else if (attempt && attempt.responseMs === undefined) phase = "等待响应头";
+		else if (attempt?.status !== undefined && attempt.status >= 400) phase = "处理 HTTP 错误";
+		else if (record.timings.responseHeadersMs === undefined) phase = "等待供应商响应";
+		else if (record.timings.firstSseEventMs === undefined) phase = "等待流首事件";
+		else phase = "已收到流事件";
+	}
+	const duration =
+		record.durationMs ?? (record.status === "running" ? Math.max(0, Date.now() - record.startedAt) : "?");
+	return `${record.id} · ${record.source === "main" ? "主请求" : "旁路请求"} · ${record.model.provider}/${record.model.id} · ${record.status} · ${duration}ms${record.transportAttempts?.length ? ` · 传输 ${record.transportAttempts.length} 次` : ""}${phase ? ` · ${phase}` : ""}${record.truncated ? " · 有省略" : ""}`;
 }
 
 export async function traceFromCommand(state: RunState, ctx: ExtensionContext, args = ""): Promise<void> {
