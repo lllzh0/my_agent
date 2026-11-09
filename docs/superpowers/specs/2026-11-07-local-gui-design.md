@@ -194,7 +194,7 @@ flowchart LR
 
 浏览器验收使用受控模型/MCP 和新浏览器配置目录，不读取真实凭据。真实 API、实际代码任务、Mac 实机、Windows 实机、人工接受、桌面打包和发布各自记录，不互相替代。
 
-当前 Windows 隔离仍有 `.acl-init.lock` 旧问题，GUI 不绕过；Windows 浏览器界面通过不等于 Windows 执行隔离已通过。开发先以 Mac 为现场验证平台，保留共享实现与跨平台检查。
+Windows 隔离的 `.acl-init.lock` 拒绝访问问题已于 2026-10-30 定位并修复（helper 继承 Low 完整性标签，仅将该文件改为 Medium），但 GUI 仍不绕过隔离；Windows 浏览器界面通过不等于 Windows 执行隔离已通过。开发先以 Mac 为现场验证平台，保留共享实现与跨平台检查。
 
 ## 7. 风险、回退与下一步
 
