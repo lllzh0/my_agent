@@ -5,12 +5,52 @@ import * as path from "node:path";
 import { Process } from "@oh-my-pi/pi-natives";
 import { Supervisor } from "../src/processes/supervisor";
 import { Policy, canonicalPath } from "../src/policy/policy";
-import { quoteCommand } from "../src/processes/shell";
+import { commandInvocation, quoteCommand } from "../src/processes/shell";
+import { executionEnvironment } from "../src/processes/environment";
 import { StdioTransport } from "@oh-my-pi/pi-coding-agent/mcp/transports/stdio";
 import { getBaseConfigRoot } from "@oh-my-pi/pi-utils/dirs";
 
 // Tests the real Windows shell/lifecycle. This deliberately uses a harness backend,
 // not the OS isolation backend; real isolation has a separate opt-in acceptance.
+test.skipIf(process.platform !== "win32")(
+	"PowerShell relative writes use the process workspace when its initial location differs",
+	async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "agent-windows-location-"));
+		const cwd = path.join(root, "工作区 ' [literal]");
+		const other = path.join(root, "other");
+		await fs.mkdir(cwd);
+		await fs.mkdir(other);
+		try {
+			const expected = cwd.replaceAll("'", "''");
+			const invocation = commandInvocation(
+				`if ((Get-Location).ProviderPath -ne '${expected}') { throw 'WORKSPACE_MISMATCH' }; Set-Content -LiteralPath relative.txt -Value 'WORKSPACE_ONLY'; Write-Output (Get-Location).ProviderPath`,
+			);
+			const script = invocation.argv.length - 1;
+			invocation.argv[script] =
+				`Set-Location -LiteralPath '${other.replaceAll("'", "''")}'; ${invocation.argv[script]}`;
+			const child = Bun.spawn(invocation.argv, {
+				cwd,
+				env: executionEnvironment(root),
+				stdout: "pipe",
+				stderr: "pipe",
+				windowsHide: true,
+			});
+			const [code, stdout, stderr] = await Promise.all([
+				child.exited,
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+			]);
+			expect(code, stderr).toBe(0);
+			expect(stdout.trim()).toBe(cwd);
+			expect(await Bun.file(path.join(cwd, "relative.txt")).text()).toContain("WORKSPACE_ONLY");
+			expect(await Bun.file(path.join(other, "relative.txt")).exists()).toBe(false);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	},
+	30_000,
+);
+
 test.skipIf(process.platform !== "win32")(
 	"PowerShell preserves Unicode, literal argv and native nonzero exits",
 	async () => {

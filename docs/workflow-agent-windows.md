@@ -1,8 +1,8 @@
 # 原生 Windows：启动与命令隔离
 
-更新：2026-10-29。Windows x64 已接入 OMP 18.10.3 组件、PowerShell、进程树取消、诊断及恢复。HTTP MCP 可用；本地 stdio MCP 仅显式 full 可直接执行，普通隔离权限拒绝。Windows arm64 的包选择路径已接入，尚未实机验证。Linux/WSL 不属于本批。
+更新：2026-10-30。Windows x64 已接入 OMP 18.10.3 组件、PowerShell、进程树取消、诊断及恢复。HTTP MCP 可用；本地 stdio MCP 仅显式 full 可直接执行，普通隔离权限拒绝。Windows arm64 的包选择路径已接入，尚未实机验证。Linux/WSL 不属于本批。
 
-当前验收阻塞：本机 10-29 的真实隔离初始化在 `.acl-init.lock` 返回拒绝访问，用户在管理员 PowerShell 执行原生 `acl recover` 同样失败。10-28 的通过记录保留为历史证据，不能据此认定当前机器隔离仍可用；见 [本轮诊断](verification/batch1-cross-platform-2026-10-29.md)。产品仍拒绝执行，不自动转为 full。
+本机 10-29 的 `.acl-init.lock` 拒绝访问已定位并修复：helper 继承了工作目录的 Low 完整性标签，仅将该文件改为 Medium 后正常恢复成功；同时修复 PowerShell 在私有祖先目录下回退到 `C:\` 的问题。10-30 原产品路径真实隔离专项通过，完整 Windows 产品回归仍待补齐，见 [最新验收与边界](verification/windows-isolation-2026-10-30.md)。
 
 ## 准备
 
@@ -30,6 +30,8 @@ bun run agent doctor
 
 Windows 专用依赖精确固定为 `@anthropic-ai/sandbox-runtime@0.0.81`（别名 `@my-agent/windows-sandbox`）；macOS 继续使用原 0.0.50。系统安装和卸载会影响同机使用该上游沙箱的其他应用，应由机器使用者管理。卸载及残留 ACL 清理方式见 [上游 Windows 文档](https://github.com/anthropics/sandbox-runtime#windows-alpha)。
 
+若管理员执行 `acl recover` 仍在 `.acl-init.lock` 报拒绝访问，先检查 helper 的完整性标签；仓库目录继承 Low 时，管理员身份也不能使 Low 进程写入 Medium 状态文件。本次仅修正单个 helper 为 Medium，操作及证据见上述验收记录；不应降低锁文件/状态库保护或递归重置目录 ACL。标签不由 Git 保存，重装依赖后可能需要重新检查。
+
 真实服务仍由用户在自己的终端设置环境变量：
 
 ```powershell
@@ -41,6 +43,7 @@ bun run agent --cwd E:\your-project
 ## 命令和边界
 
 - 产品 `bash` 工具名保持兼容，在 Windows 实际使用系统 Windows PowerShell，无 profile、非交互、UTF-8 输出，保留外部程序退出码；系统提示词说明实际平台。
+- 命令开始前将 PowerShell 位置对齐到真实进程工作目录；私有祖先目录导致规范化拒绝时，使用仅指向工作区的临时 `MyAgentWorkspace:` 盘符，原生程序仍在真实目录运行。回退时可用 `(Get-Location).ProviderPath` 取得真实路径，不开放祖先目录读取权限。
 - **Windows 普通权限暂不支持本地 stdio MCP**：本机 0.0.81 的隔离 stdin 实测为空，产品在启动前明确拒绝，不自动关闭隔离。可使用 HTTP MCP；只有用户显式选择 full 时，才直接运行本地 MCP 并由 SDK 解析程序、PATH/PATHEXT 和 `.cmd` 参数。full 路径不提供隔离。
 - 使用原生稳定进程句柄清理子进程树；不向 Windows 发送负 PID 的 Unix 进程组信号。取消不撤销已经发生的副作用。
 - 沙箱使用独立账户、受限令牌、NTFS ACL 和 WFP。工作区与显式目录获得所需权限；产品状态、凭据和执行配置受限。当前 Bun 所在的 bin 目录作为只读工具目录提供，其他装在个人目录的工具需要显式 readRoots。
@@ -68,4 +71,4 @@ bun test packages/workflow-agent/test/windows-sandbox.test.ts
 Remove-Item Env:\MY_AGENT_WINDOWS_SANDBOX_TEST
 ```
 
-该验收检查工作区写入、受保护文件、越界写入、Git 元数据及网络拒绝；只证明这些具体行为。此前通过记录见 [10-28 验收](verification/windows-2026-10-28.md)，当前失败及待处理项见 [10-29 复验](verification/batch1-cross-platform-2026-10-29.md)。
+该验收检查工作区及原生程序目录、工作区写入、受保护文件、越界写入、Git 元数据及网络拒绝；只证明这些具体行为。最新结果见 [10-30 验收](verification/windows-isolation-2026-10-30.md)；[10-28 通过](verification/windows-2026-10-28.md)及 [10-29 失败](verification/batch1-cross-platform-2026-10-29.md)保留为历史证据。

@@ -58,10 +58,17 @@ test.skipIf(process.platform !== "win32" || process.env.MY_AGENT_WINDOWS_SANDBOX
 		try {
 			expect(await (await fetch(`http://127.0.0.1:${server.port}`)).text()).toBe("HOST_NETWORK_OK");
 			const allowed = await run(
-				"Set-Content -LiteralPath allowed.txt -Value '隔离写入'; Get-Content -LiteralPath allowed.txt",
+				"Write-Output ('WORKSPACE_CWD=' + (Get-Location).ProviderPath); Set-Content -LiteralPath allowed.txt -Encoding UTF8 -Value '隔离写入'; Get-Content -LiteralPath allowed.txt",
 			);
 			expect(allowed.status, allowed.log).toBe("succeeded");
+			expect(allowed.log).toContain(`WORKSPACE_CWD=${cwd}`);
 			expect(allowed.log).toContain("隔离写入");
+			expect(await Bun.file(path.join(cwd, "allowed.txt")).text()).toContain("隔离写入");
+			const nativeCwd = await run(
+				quoteCommand([process.execPath, "--no-env-file", "-e", "console.log(process.cwd())"]),
+			);
+			expect(nativeCwd.status, nativeCwd.log).toBe("succeeded");
+			expect(nativeCwd.log.trim()).toBe(cwd);
 			for (const file of [
 				path.join(cwd, ".env"),
 				path.join(cwd, "env.local"),

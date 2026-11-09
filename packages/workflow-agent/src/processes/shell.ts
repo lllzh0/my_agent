@@ -25,8 +25,10 @@ export function productShell(): { exe: string; args: string[] } {
 
 /** Executable shell program, not a model prompt. Preserve UTF-8 and native exit codes. */
 export function commandScript(command: string): string {
+	// PowerShell can start at C:\ when an ancestor of the native cwd is unreadable.
+	// A drive rooted at the workspace avoids reading those ancestors to normalize it.
 	return process.platform === "win32"
-		? `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; try { & {\n${command}\n}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } catch { [Console]::Error.WriteLine($_); exit 1 }`
+		? `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; try { $myAgentWorkingDirectory=[Environment]::CurrentDirectory; try { Set-Location -LiteralPath $myAgentWorkingDirectory } catch [System.UnauthorizedAccessException] { New-PSDrive -Name MyAgentWorkspace -PSProvider FileSystem -Root $myAgentWorkingDirectory | Out-Null; Set-Location -LiteralPath 'MyAgentWorkspace:\\' }; & {\n${command}\n}; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } catch { [Console]::Error.WriteLine($_); exit 1 }`
 		: command;
 }
 

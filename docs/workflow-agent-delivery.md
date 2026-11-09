@@ -1,6 +1,6 @@
 # 当前源码交付与验证
 
-更新：2026-10-29。My Agent 0.2.0，基于 OMP 18.10.3 / Bun 1.3.14。当前交付形式为源码入口，使用同版本官方原生组件；不需要编译 Rust，不提供独立安装器。
+更新：2026-10-30。My Agent 0.2.0，基于 OMP 18.10.3 / Bun 1.3.14。当前交付形式为源码入口，使用同版本官方原生组件；不需要编译 Rust，不提供独立安装器。
 
 ## 准备与启动
 
@@ -25,11 +25,11 @@ Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](wor
 | --- | --- |
 | 编辑审批、命令结果、输入与恢复 | 已实现；[共享 UI 记录](verification/approval-command-ui-2026-10-28.md)、[macOS 终端验收](verification/mac-preset-2026-10-28.md) |
 | 文件格式、撤销、摘要及压缩队列 | 已回移并审查；Mac 产品 359 pass / 16 skip / 0 fail，见 [稳定性验收](verification/upstream-stability-2026-10-28.md) |
-| Windows 最新回归与准备 | 专项 99 pass、宿主筛选 7 pass；空缓存完整 prepare、离线启动和 check 通过；真实隔离初始化仍失败，见 [批次 1 验证](verification/batch1-cross-platform-2026-10-29.md) |
+| Windows 最新回归与准备 | 10-30 单文件完整性标签及 PowerShell 目录修复，原路径真实隔离 1 pass / 30 断言，进程/取消/命令结果 11 pass，产品 check 通过；见 [最新验收](verification/windows-isolation-2026-10-30.md)。原专项 99 pass、宿主筛选 7 pass 及空缓存 prepare 见 [批次 1](verification/batch1-cross-platform-2026-10-29.md)，不与本轮累加 |
 | 预设管理与终端交接 | 已实现草稿、资源、默认绑定及空闲交接/取消/失败回退；Windows 真实模型 A/B/A 通过，未激活目标写入暂存；[使用方式](workflow-agent-presets.md)、[批次 3 证据](verification/batch3-terminal-handoff-2026-10-29.md) |
 | Mac 管理交接补验（临时工具授权前） | 路径夹具修正、实际 PTY 管理/交接、权限重置、MCP 关闭、新源码/空缓存准备及同文件冷恢复通过；该轮全量396 pass / 16 skip / 0 fail，真实沙箱/终端另行14 pass；[Mac 验收](verification/mac-preset-handoff-2026-10-29.md)。本机受控模型，不代表真实服务或人工接受 |
-| 临时工具授权 | 单次/当前运行期人工授权，保留原策略和操作审批，支持管理/撤销和关联任务收尾；最新全量445 pass / 16 skip / 0 fail，真实 Mac 隔离/终端15 pass，静态检查及独立审查通过；[用法](workflow-agent-presets.md#临时使用预设未启用的工具)、[验收与环境边界](verification/temporary-tools-2026-10-29.md)。本地提交与同步状态以 Git 为准；未推送或做 Windows 实机验证 |
-| 临时技能与 MCP 授权 | `$名称` 单次加载、`/skills` 管理，`/mcp temporary` 按具体工具授权；本轮全量498 pass / 16 skip / 0 fail，真实 Mac 隔离/终端17 pass，SDK 技能回归65 pass，静态检查和独立复审通过；[用法](workflow-agent-presets.md#临时使用-skill-和-mcp)、[验收](verification/temporary-resources-2026-10-29.md)。本轮改动未提交、未推送，未做 Windows 实机或真实付费服务验收 |
+| 临时工具授权 | 单次/当前运行期人工授权，保留原策略和操作审批，支持管理/撤销和关联任务收尾；Mac 该轮全量445 pass / 16 skip / 0 fail，真实 Mac 隔离/终端15 pass，静态检查及独立审查通过；[用法](workflow-agent-presets.md#临时使用预设未启用的工具)、[验收与环境边界](verification/temporary-tools-2026-10-29.md)。已提交为 `eae675cc32` 并同步主线，该功能 Windows 实机仍待验收 |
+| 临时技能与 MCP 授权 | `$名称` 单次加载、`/skills` 管理，`/mcp temporary` 按具体工具授权；Mac 该轮全量498 pass / 16 skip / 0 fail，真实 Mac 隔离/终端17 pass，SDK 技能回归65 pass，静态检查和独立复审通过；[用法](workflow-agent-presets.md#临时使用-skill-和-mcp)、[验收](verification/temporary-resources-2026-10-29.md)。已提交为 `08e90726d8` 并同步主线，该功能 Windows 实机或真实付费服务仍待验收 |
 | 真实模型 | Windows 新增 10 次 Go / DeepSeek V4.1 Flash max 请求，开源源码修复独立检查 45/45，A/B/A 冷恢复及请求隔离通过；[本轮验收](verification/preset-real-agent-2026-10-29.md)。历史最小命令链及 Mac 代码任务仍见 [Windows 记录](verification/windows-2026-10-28.md)、[代码任务](workflow-agent-real-code-acceptance.md) |
 | 研究服务 | 内置 Tavily 路径及 HTTP MCP 已实现；Exa 曾有真实来源链验证，Tavily 真实账号/研究质量仍待验收 |
 
@@ -37,7 +37,6 @@ Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](wor
 
 ## 下一步
 
-- 先修复本机 Windows 原生初始化的锁文件拒绝访问，重跑真实隔离验收；详见批次 1 记录。
 - 补完整 Windows 回归；既有全量在旧 30 秒用例预算处失败并中断，不能以定向通过代替全量；大历史与长期行为另验。Mac 本轮新管理/交接与新目录准备见上述独立记录。
 - Windows 本地 MCP 隔离能力修复、其余硬件架构验收。
 - 六项真实任务的用户试用、Tavily 与长期/断网/限流验证，见 [任务验收](workflow-agent-acceptance.md)。
