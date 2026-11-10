@@ -1,5 +1,7 @@
 # 合并 2026-11-08 回移后的 Windows 复验
 
+此页是 11-09 历史复验。11-10 GUI 已提交至 `76c897b722` 基线，本地领先 GitHub 5 个提交；源码准备、GUI 锁文件及 Windows 失败的后续分类见 [最新交付基线](gui-delivery-baseline-2026-11-10.md)。下文“未跑 prepare/未跑全量/领先 2 个提交”只描述当时状态。
+
 日期：2026-11-09，Windows x64 / Bun 1.3.14 / OMP 18.10.3，原生沙箱依赖 `@anthropic-ai/sandbox-runtime@0.0.81`（alpha）。基线 `1e93374b83`（origin/main），其上本地提交 `0d60a5b0a6`（Windows 隔离/PowerShell 工作目录修复）、`25bc9f886e`（`/trace` 传输计时）。本轮使用 `env.local` 中用户授权的 OpenCode Go 密钥发起 2 次真实模型请求；未读取其它凭据、未提交密钥、未推送。
 
 ## 目的

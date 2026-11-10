@@ -19,8 +19,11 @@ export function nativeTarget(platform: NodeJS.Platform = process.platform, arch 
 }
 
 export function nativeTar(): string {
-	const command = process.platform === "win32" ? Bun.which("tar.exe") : "/usr/bin/tar";
-	if (!command) throw new Error("找不到系统 tar.exe；Windows 10 1803+ 提供该工具，请检查 PATH。");
+	const command =
+		process.platform === "win32"
+			? Bun.which(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"))
+			: "/usr/bin/tar";
+	if (!command) throw new Error("找不到 Windows 系统目录中的 tar.exe；请检查系统归档工具是否已安装。");
 	return command;
 }
 

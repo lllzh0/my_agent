@@ -126,6 +126,8 @@ test("mode changes revoke in-flight review instead of granting permissions to a 
 test("cancelling an ignored review signal stops authorization without a prompt or write", async () => {
 	const f = await fixture();
 	const pendingReview = Promise.withResolvers<{ decision: "allow"; risk: "low"; reason: string }>();
+	const reviewStarted = Promise.withResolvers<void>();
+	const controller = new AbortController();
 	try {
 		let prompts = 0;
 		f.policy.setApprover(async () => {
@@ -133,10 +135,14 @@ test("cancelling an ignored review signal stops authorization without a prompt o
 			return "once";
 		});
 		f.policy.setApprovalMode("auto");
-		f.policy.setReviewer(() => pendingReview.promise);
-		await expect(
-			f.policy.authorize({ tool: "bash", kind: "execute", target: "bun test" }, AbortSignal.timeout(20)),
-		).rejects.toThrow();
+		f.policy.setReviewer(() => {
+			reviewStarted.resolve();
+			return pendingReview.promise;
+		});
+		const pending = f.policy.authorize({ tool: "bash", kind: "execute", target: "bun test" }, controller.signal);
+		await reviewStarted.promise;
+		controller.abort(new Error("review cancelled"));
+		await expect(pending).rejects.toThrow(/cancelled/);
 		expect(prompts).toBe(0);
 	} finally {
 		pendingReview.resolve({ decision: "allow", risk: "low", reason: "cleanup" });

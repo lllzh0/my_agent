@@ -1,10 +1,10 @@
 # My Agent · OMP 入口
 
-面向编程与资料研究的产品入口，使用当前 fork 内的 OMP SDK 和终端界面。当前版本是 **0.2.0、本地源码试用版**。已提供显式资源、受控工具、研究来源、后台任务、直接文本恢复、MCP 与预设终端交接；本地浏览器 GUI 首版已实现（源码未提交），详见下方 GUI 说明。
+面向编程与资料研究的产品入口，使用当前 fork 内的 OMP SDK 和终端界面。当前版本是 **0.2.0、本地源码试用版**。已提供显式资源、受控工具、研究来源、后台任务、直接文本恢复、MCP 与预设终端交接；本地浏览器 GUI 首版已实现并提交到本地主线，详见下方 GUI 说明。
 
 本地 `main` 保持单 agent；多角色协作保留在独立分支，当前源码未发布。
 
-2026-11-09 增量：新增 `--gui` 本地浏览器工作台与独立 `workflow-web` 前端包、GUI 协议包和宿主 worker；提供流式聊天/停止、会话历史与只读预览、审批问答、项目任务与人工验收、按会话草稿、侧聊、轨迹和运行时管理。服务只监听 `127.0.0.1`，票据只用于换取内存凭证，浏览器不接触模型密钥；权限档位与命令沙箱/MCP 联动。Windows 协议级 E2E 与 headless 浏览器走查（发送消息、1440/1024/768 响应式、明暗模式）已通过，证据见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md)；真实浏览器人工试用、受控真实模型审批和 Windows 隔离实机证据仍待补齐。
+2026-11-09/10 增量：新增 `--gui` 本地浏览器工作台与独立 `workflow-web` 前端包、GUI 协议包和宿主 worker；提供流式聊天/停止、会话历史与只读预览、审批问答、项目任务与人工验收、按会话草稿、侧聊、轨迹和运行时管理。服务只监听 `127.0.0.1`，票据换取短期会话凭证（浏览器用 sessionStorage 支持刷新），浏览器不接触模型密钥；权限档位与命令沙箱/MCP 联动。快速套件、headless 浏览器走查及真实模型审批批准/拒绝有记录，见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md)；人工试用、Windows GUI 隔离全流程与 Mac GUI 实机仍待验收。项目任务目前关联整个会话，尚未支持按不连续聊天轮次聚合阅读。
 
 2026-10-28 增量：编辑审批使用共享差异预览，命令结果显示状态和日志首尾；命名预设使用独立会话及 SDK 目录，资源清单在启动时冻结。启动版历史证据见 [验证记录](../../docs/verification/batches-1-3-2026-10-28.md)。
 
@@ -20,7 +20,7 @@
 
 ## 在当前工作区启动
 
-本地浏览器 GUI（首版，源码未提交）：运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，页面用其换取内存凭证后从 URL 移除）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前验收证据和未验证项见 [本地 GUI 验证](../../docs/verification/local-gui-2026-11-09.md)，E2E 可运行 `bun run gui:e2e`。
+本地浏览器 GUI（首版）：首次或更新源码后先运行 `bun run agent:prepare`，冻结安装依赖并生成工作台，再运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，兑换后从 URL 移除；会话凭证按浏览器标签页保存，支持刷新）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前证据和边界见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md) 与 [交付基线](../../docs/verification/gui-delivery-baseline-2026-11-10.md)，E2E 可运行 `bun run gui:e2e`。
 
 新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 
@@ -37,7 +37,7 @@ bun run agent --demo
 
 需要回到原界面时运行 `bun run agent --ui classic`；离线验证可加 `--demo`。墨线布局面向普通 ANSI 终端，Tern 原生界面继续使用原生布局；Windows 已通过工具驱动的 ConPTY 离线交互，Tern 尚未实测。
 
-新 clone 的源码先运行 `bun run agent:prepare`。它从官方 npm registry 按锁文件安装产品和工具视图生成器的基础依赖、生成视图、下载并校验同版本官方原生组件，不执行依赖安装脚本；保留锁定依赖集合，网络并发限制为 8。需要访问 npm registry；macOS arm64 是原有验收平台，Windows 的准备、隔离和验证范围见上方说明。这是使用预编译组件的源码启动流程，没有编译 Rust。此包依赖同仓库 workspace，不能直接当作独立 npm 包安装。
+新 clone 的源码先运行 `bun run agent:prepare`。它从官方 npm registry 按锁文件安装产品、GUI workspace 和工具视图生成器的依赖，生成视图并构建 GUI，再下载、校验同版本官方原生组件，不执行依赖安装脚本；保留锁定依赖集合，网络并发限制为 8。Windows 固定使用系统 tar，避免 Git Bash 的 GNU tar 误解析盘符。需要访问 npm registry；macOS arm64 是原有验收平台，最新 GUI 准备的实机证据在 Windows，Mac 尚待补验。这是使用预编译组件的源码启动流程，没有编译 Rust。此包依赖同仓库 workspace，不能直接当作独立 npm 包安装。
 
 启动后等到“输入已就绪”再输入命令或粘贴问题。初始化期间的按键会被忽略，已积压的粘贴与按键片段会清理；若持续输入超过 2 秒未停止，启动会退出并提示重试。
 

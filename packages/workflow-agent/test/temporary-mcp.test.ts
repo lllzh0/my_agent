@@ -13,6 +13,8 @@ import type { RunState } from "../src/runtime/state";
 
 function remote() {
 	const calls: { name: string; arguments: unknown }[] = [];
+	const slowStarted = Promise.withResolvers<void>();
+	const slowRelease = Promise.withResolvers<void>();
 	let connections = 0;
 	let closed = 0;
 	let tools: MCPToolDefinition[] = ["read_record", "update_record"].map(name => ({
@@ -47,7 +49,10 @@ function remote() {
 			if (body.method === "tools/call") {
 				calls.push(body.params!);
 				const args = body.params?.arguments;
-				if (args && typeof args === "object" && "value" in args && args.value === "slow") await Bun.sleep(200);
+				if (args && typeof args === "object" && "value" in args && args.value === "slow") {
+					slowStarted.resolve();
+					await slowRelease.promise;
+				}
 				result = { content: [{ type: "text", text: "LOCAL_OK" }] };
 			}
 			return Response.json(
@@ -59,6 +64,7 @@ function remote() {
 	return {
 		url: `http://127.0.0.1:${server.port}/mcp`,
 		calls,
+		slowStarted: slowStarted.promise,
 		get connections() {
 			return connections;
 		},
@@ -69,6 +75,7 @@ function remote() {
 			tools = next;
 		},
 		stop() {
+			slowRelease.resolve();
 			server.stop(true);
 		},
 	};
@@ -361,9 +368,11 @@ test("rebind retains Host run scope but starts a cold session connection and can
 		await f.temporary.call("fixture", "read_record", { value: "second" }, "read again");
 		expect(f.requests).toHaveLength(count);
 		expect(f.server.connections).toBe(2);
-		await expect(
-			f.temporary.call("fixture", "read_record", { value: "slow" }, "cancel", AbortSignal.timeout(30)),
-		).rejects.toThrow();
+		const controller = new AbortController();
+		const pending = f.temporary.call("fixture", "read_record", { value: "slow" }, "cancel", controller.signal);
+		await f.server.slowStarted;
+		controller.abort(new Error("cancel in-flight call"));
+		await expect(pending).rejects.toThrow();
 		expect(f.server.calls).toHaveLength(3);
 		expect(f.server.closed).toBe(2);
 	} finally {

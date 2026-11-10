@@ -109,12 +109,12 @@ test("approval completed after entering plan mode is rejected without creating a
 
 test("journal restores pre-existing user edits, removes new file, and refuses changed targets", async () => {
 	const root = await mkdtemp(join(tmpdir(), "agent-changes-"));
+	const journal = new ChangeJournal(join(root, "state"), join(root, "work"));
 	try {
 		const workspace = join(root, "work");
 		await mkdir(workspace);
 		const file = join(workspace, "file.txt");
 		await writeFile(file, "user edits");
-		const journal = new ChangeJournal(join(root, "state"), workspace);
 		await journal.capture("turn-1", file, () => writeFile(file, "agent edits"));
 		const id = journal.list()[0].id;
 		await writeFile(file, "new user edits");
@@ -128,6 +128,7 @@ test("journal restores pre-existing user edits, removes new file, and refuses ch
 		await journal.restore(journal.list().at(-1)!.id);
 		await assert.rejects(readFile(fresh));
 	} finally {
+		await journal.close();
 		await rm(root, { recursive: true, force: true });
 	}
 });
@@ -150,6 +151,7 @@ test("workflow persists progress but refuses complete without evidence", async (
 
 test("batch restore checks every file before writing and combines consecutive edits to one file", async () => {
 	const root = await mkdtemp(join(tmpdir(), "agent-batch-"));
+	const journal = new ChangeJournal(join(root, "state"), join(root, "work"));
 	try {
 		const workspace = join(root, "work");
 		await mkdir(workspace);
@@ -157,7 +159,6 @@ test("batch restore checks every file before writing and combines consecutive ed
 		const b = join(workspace, "b.txt");
 		await writeFile(a, "original-a");
 		await writeFile(b, "original-b");
-		const journal = new ChangeJournal(join(root, "state"), workspace);
 		await journal.capture("turn", a, () => writeFile(a, "a-1"));
 		await journal.capture("turn", a, () => writeFile(a, "a-2"));
 		await journal.capture("turn", b, () => writeFile(b, "b-1"));
@@ -170,6 +171,7 @@ test("batch restore checks every file before writing and combines consecutive ed
 		assert.equal(await readFile(a, "utf8"), "original-a");
 		assert.equal(await readFile(b, "utf8"), "original-b");
 	} finally {
+		await journal.close();
 		await rm(root, { recursive: true, force: true });
 	}
 });
