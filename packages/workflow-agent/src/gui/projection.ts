@@ -1,7 +1,9 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { operatorTitleText } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { SessionInfo } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import type { JobSummary, SessionSummary, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
 import type { Job } from "../processes/supervisor";
+import { redact } from "../storage";
 
 /** Keep one transcript entry readable without shipping unbounded tool output to the browser. */
 export const MAX_ENTRY_CHARS = 8_000;
@@ -70,7 +72,10 @@ interface ToolOutcome {
  * Thinking blocks and provider payloads never cross; tool calls are paired with
  * their results by `toolCallId` so the browser shows one card per call.
  */
-export function transcriptEntriesFromMessages(messages: readonly AgentMessage[]): TranscriptEntry[] {
+export function transcriptEntriesFromMessages(
+	messages: readonly AgentMessage[],
+	searchText = false,
+): TranscriptEntry[] {
 	const outcomes = new Map<string, ToolOutcome>();
 	for (const raw of messages) {
 		const message = readable(raw);
@@ -87,10 +92,28 @@ export function transcriptEntriesFromMessages(messages: readonly AgentMessage[])
 		const message = readable(raw);
 		const messageAt = at(message);
 		const base = `${index}`;
+		if (raw.role === "custom") {
+			const text = operatorTitleText(raw);
+			if (text) {
+				const id = `${base}:skill`;
+				entries.push(
+					searchText
+						? { id, role: "user", text: String(redact(text)), at: messageAt }
+						: entry(id, "user", text, messageAt),
+				);
+				continue;
+			}
+		}
+		if (searchText && ((message.role !== "assistant" && message.role !== "user") || message.synthetic === true))
+			continue;
 		if (message.role === "user") {
 			const text = textOfContent(message.content).trim();
 			if (!text) continue;
-			entries.push(entry(`${base}:user`, message.synthetic === true ? "notice" : "user", text, messageAt));
+			entries.push(
+				searchText
+					? { id: `${base}:user`, role: "user", text: String(redact(text)), at: messageAt }
+					: entry(`${base}:user`, message.synthetic === true ? "notice" : "user", text, messageAt),
+			);
 			continue;
 		}
 		if (message.role === "developer") {
@@ -103,8 +126,17 @@ export function transcriptEntriesFromMessages(messages: readonly AgentMessage[])
 			let blockIndex = 0;
 			for (const block of blocks) {
 				if (block?.type === "text" && typeof block.text === "string" && block.text.trim())
-					entries.push(entry(`${base}:text:${blockIndex}`, "assistant", block.text, messageAt));
-				else if (block?.type === "toolCall" && typeof block.name === "string") {
+					entries.push(
+						searchText
+							? {
+									id: `${base}:text:${blockIndex}`,
+									role: "assistant",
+									text: String(redact(block.text)),
+									at: messageAt,
+								}
+							: entry(`${base}:text:${blockIndex}`, "assistant", block.text, messageAt),
+					);
+				else if (!searchText && block?.type === "toolCall" && typeof block.name === "string") {
 					const id = (block as { id?: unknown }).id;
 					const outcome = typeof id === "string" ? outcomes.get(id) : undefined;
 					entries.push(
@@ -118,7 +150,12 @@ export function transcriptEntriesFromMessages(messages: readonly AgentMessage[])
 				}
 				blockIndex++;
 			}
-			if (message.stopReason === "error" && typeof message.errorMessage === "string" && message.errorMessage.trim())
+			if (
+				!searchText &&
+				message.stopReason === "error" &&
+				typeof message.errorMessage === "string" &&
+				message.errorMessage.trim()
+			)
 				entries.push(entry(`${base}:error`, "notice", message.errorMessage, messageAt, { error: true }));
 			continue;
 		}
@@ -151,6 +188,7 @@ export function sessionSummaries(
 		title: info.title?.trim() || info.firstMessage.slice(0, 120) || "未命名会话",
 		updatedAt: info.modified.getTime(),
 		active: info.id === activeSessionId,
+		outcome: info.status,
 	}));
 }
 

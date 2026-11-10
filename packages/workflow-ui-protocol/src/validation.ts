@@ -204,6 +204,19 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "workspace");
 			requireSession(input, "");
 			optionalString(input, "cursor", "", MAX_ID_CHARS);
+			if (input.match !== undefined) {
+				if (input.cursor !== undefined || !isObject(input.match))
+					fail("bad_field", "match", "历史定位与分页只能使用一种");
+				requireOnlyKeys(input.match, ["entryId", "revision", "query"], "match");
+				optionalString(input.match, "entryId", "match", MAX_ID_CHARS);
+				requireString(input.match, "revision", "match", MAX_ID_CHARS);
+				requireString(input.match, "query", "match", 200);
+			}
+			break;
+		case "sessions.search":
+			requireTarget(input, "workspace");
+			requireString(input, "query", "", 200);
+			optionalString(input, "cursor", "", MAX_ID_CHARS);
 			break;
 		case "sessions.activate":
 			requireTarget(input, "workspace");

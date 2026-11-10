@@ -174,8 +174,8 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 	}
 }
 
-function sameSession(left: SessionKey, right: SessionKey): boolean {
-	return left.presetId === right.presetId && left.sessionId === right.sessionId;
+export function sameSession(left: SessionKey | undefined, right: SessionKey | undefined): boolean {
+	return !!left && !!right && left.presetId === right.presetId && left.sessionId === right.sessionId;
 }
 
 export interface CommandContext {

@@ -49,7 +49,10 @@ export interface SessionSummary {
 	title: string;
 	updatedAt: number;
 	active: boolean;
+	outcome?: SessionOutcome;
 }
+
+export type SessionOutcome = "complete" | "interrupted" | "aborted" | "error" | "pending" | "unknown";
 
 export interface PresetSummary {
 	id: string;
@@ -63,6 +66,7 @@ export interface ResourceSummary {
 	enabled: boolean;
 	temporary: boolean;
 	label: string;
+	description?: string;
 }
 
 export interface JobSummary {
@@ -95,6 +99,31 @@ export interface TranscriptPage {
 	session: SessionKey;
 	cursor: string | null;
 	entries: TranscriptEntry[];
+	newerCursor?: string;
+	focus?: { entryId: string; start: number; end: number };
+}
+
+export interface TranscriptMatch {
+	entryId?: string;
+	revision: string;
+	query: string;
+}
+
+export interface SessionSearchHit {
+	session: SessionKey;
+	role?: "user" | "assistant";
+	title: string;
+	entryId?: string;
+	revision: string;
+	snippet: string;
+	matchStart: number;
+	matchEnd: number;
+}
+
+export interface SessionSearchPage {
+	hits: SessionSearchHit[];
+	cursor?: string;
+	unreadable: number;
 }
 
 export interface InteractionOption {
@@ -144,6 +173,7 @@ export interface RuntimeSnapshot {
 	permissions: ApprovalMode;
 	jobs: JobSummary[];
 	goal?: GoalSnapshot;
+	outcome?: SessionOutcome;
 }
 
 export interface ProjectTaskSnapshot {
@@ -166,6 +196,7 @@ export interface ProjectWaitingWire {
 }
 
 export interface ProjectTaskWire extends ProjectTaskSnapshot {
+	number?: number;
 	description?: string;
 	acceptance: string[];
 	evidence: ProjectEvidenceWire[];
@@ -295,7 +326,8 @@ export interface GuiCommandMeta {
 export type GuiCommand = GuiCommandMeta &
 	(
 		| { type: "sessions.list"; target: WorkspaceScope }
-		| { type: "sessions.read"; target: WorkspaceScope; session: SessionKey; cursor?: string }
+		| { type: "sessions.read"; target: WorkspaceScope; session: SessionKey; cursor?: string; match?: TranscriptMatch }
+		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string }
 		| { type: "sessions.new"; target: WorkspaceScope }
 		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }
 		| { type: "resources.read"; target: WorkspaceScope }

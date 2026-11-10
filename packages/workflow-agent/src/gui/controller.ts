@@ -15,6 +15,9 @@ import type {
 	RuntimeScope,
 	RuntimeStatus,
 	SessionKey,
+	SessionOutcome,
+	SessionSearchPage,
+	TranscriptMatch,
 	SessionSummary,
 	SideChatReplyWire,
 	TraceCompareWire,
@@ -35,7 +38,8 @@ export interface WorkspacePort {
 	tracesEnabled(): boolean;
 	newSession(): Promise<void>;
 	activateSession(key: SessionKey): Promise<void>;
-	readSession(key: SessionKey, cursor?: string): Promise<TranscriptPage>;
+	readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch): Promise<TranscriptPage>;
+	searchSessions(query: string, cursor?: string): Promise<SessionSearchPage>;
 	selectPreset(presetId: string): Promise<void>;
 	jobs(): JobSummary[];
 	jobOutput(jobId: string, cursor?: number): { text: string; cursor: number; truncated: boolean };
@@ -57,6 +61,7 @@ export interface WorkspacePort {
 export interface RuntimePort {
 	scope(): RuntimeScope;
 	status(): RuntimeStatus;
+	outcome?(): SessionOutcome | undefined;
 	model(): ModelSelection | undefined;
 	plan(): boolean;
 	permissions(): ApprovalMode;
@@ -136,6 +141,7 @@ export class GuiController {
 							scope: runtime.scope(),
 							session: { presetId: runtime.scope().presetId, sessionId: runtime.scope().sessionId },
 							status: runtime.status(),
+							outcome: runtime.outcome?.(),
 							...(runtime.model() ? { model: runtime.model() } : {}),
 							plan: runtime.plan(),
 							permissions: runtime.permissions(),
@@ -203,7 +209,9 @@ export class GuiController {
 			case "sessions.list":
 				return { sessions: await workspace.sessions() };
 			case "sessions.read":
-				return { page: await workspace.readSession(command.session, command.cursor) };
+				return { page: await workspace.readSession(command.session, command.cursor, command.match) };
+			case "sessions.search":
+				return { search: await workspace.searchSessions(command.query, command.cursor) };
 			case "sessions.new":
 				await workspace.newSession();
 				return undefined;

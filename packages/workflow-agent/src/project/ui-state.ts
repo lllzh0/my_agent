@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils";
 import { canonicalPath } from "../policy/policy";
@@ -110,6 +111,7 @@ export class UiStateStore {
 	}
 
 	async save(update: UiStateUpdate, expectedRevision: number): Promise<WorkspaceUiState> {
+		await mkdir(this.#dir, { recursive: true });
 		return withFileLock(this.#file, async () => {
 			const current = await this.#readFile();
 			if (current.revision !== expectedRevision)

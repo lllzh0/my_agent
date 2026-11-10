@@ -26,6 +26,7 @@ export interface ProjectWaiting {
 }
 
 export interface ProjectTask {
+	number?: number;
 	/** Stable across stage/links/updates; never derived from array position. */
 	id: string;
 	title: string;

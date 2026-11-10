@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils";
 import { canonicalPath } from "../policy/policy";
@@ -76,6 +77,7 @@ export function applyProjectCommand(
 	switch (command.type) {
 		case "create": {
 			const task: ProjectTask = {
+				number: snapshot.tasks.reduce((max, item) => Math.max(max, item.number ?? 0), 0) + 1,
 				id: `task-${Bun.randomUUIDv7()}`,
 				title: requireText(command.title, "任务标题"),
 				...(command.description?.trim() ? { description: command.description.trim() } : {}),
@@ -175,6 +177,8 @@ function parseTask(value: unknown, index: number): ProjectTask {
 		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务记录无效`);
 	if (typeof task.focus !== "boolean" || typeof task.createdAt !== "number" || typeof task.updatedAt !== "number")
 		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务字段无效`);
+	if (task.number !== undefined && (!Number.isSafeInteger(task.number) || task.number < 1))
+		throw new ProjectStorageError("corrupt", `任务 ${index + 1} 的编号无效`);
 	return task as ProjectTask;
 }
 
@@ -189,6 +193,18 @@ function parseSnapshot(value: unknown): ProjectSnapshot {
 	if (typeof record.revision !== "number" || !Array.isArray(record.tasks))
 		throw new ProjectStorageError("invalid", "项目文件缺少 revision 或 tasks");
 	const tasks = record.tasks.map((task, index) => parseTask(task, index));
+	const numbers = new Set<number>();
+	for (const { number } of tasks) {
+		if (number === undefined) continue;
+		if (numbers.has(number)) throw new ProjectStorageError("corrupt", "项目任务编号重复");
+		numbers.add(number);
+	}
+	let next = 1;
+	for (const task of tasks) {
+		if (task.number !== undefined) continue;
+		while (numbers.has(next)) next++;
+		task.number = next++;
+	}
 	return { ...(record as ProjectSnapshot), tasks };
 }
 
@@ -241,6 +257,7 @@ export class ProjectStore {
 
 	/** Applies a user command under the file lock; a stale revision never overwrites another page. */
 	async apply(command: ProjectCommand, expectedRevision: number): Promise<ProjectSnapshot> {
+		await mkdir(this.#dir, { recursive: true });
 		return withFileLock(this.#file(), async () => {
 			const current = await this.#readFile();
 			if (current.revision !== expectedRevision)

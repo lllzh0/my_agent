@@ -26,6 +26,8 @@ import {
 	type GuiSnapshot,
 } from "@my-agent/workflow-ui-protocol";
 
+import { defaultConfig, saveConfig } from "../src/config/config";
+
 const repo = path.resolve(import.meta.dir, "../../..");
 const launcher = path.join(repo, "packages/workflow-agent/src/launcher.ts");
 const stepTimeout = Number(process.env.MY_AGENT_E2E_TIMEOUT ?? 240_000);
@@ -354,6 +356,172 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		evidence.steps.push({ name: "浏览器: 发送消息并收到回复", ok: true, detail: reply.slice(0, 60) });
 		pass("浏览器: 发送消息并收到回复", reply.slice(0, 60));
 
+		await cdp.waitFor(
+			`document.querySelector(".session.active .session-badge.status-idle") !== null`,
+			15_000,
+			"活动会话状态徽标",
+		);
+		pass("浏览器: 会话状态徽标");
+
+		await cdp.evaluate(`document.querySelector("[data-task-view='']")?.click()`);
+		await cdp.waitFor(`document.querySelector("[data-action=link]") !== null`, 15_000, "打开关联任务面板");
+		await cdp.evaluate(`document.querySelector("[data-action=link]")?.click()`);
+		await cdp.waitFor(
+			`document.querySelector(".chat [data-task-view]")?.textContent.includes("T1")`,
+			15_000,
+			"聊天顶部显示关联任务 T1",
+		);
+		await cdp.evaluate(
+			`document.querySelector("#close-panel")?.click(); document.querySelector(".chat [data-task-view]")?.click();`,
+		);
+		await cdp.waitFor(
+			`document.querySelector(".project-panel [data-task-session]") !== null`,
+			15_000,
+			"打开关联任务",
+		);
+		await cdp.evaluate(`document.querySelector(".project-panel [data-task-session]")?.click()`);
+		await cdp.waitFor(
+			`document.querySelector(".preview-overlay .session-tasks button")?.textContent.includes("T1")`,
+			15_000,
+			"从任务返回只读会话",
+		);
+		await cdp.evaluate(`document.querySelector("#close-preview")?.click()`);
+		pass("浏览器: 任务与会话双向导航");
+
+		await cdp.evaluate(`(() => {
+			const search = document.querySelector("#session-search");
+			search.focus();
+			search.value = "确认收到";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+		})()`);
+		await cdp.waitFor(
+			`document.querySelector("[data-search-hit] mark")?.textContent === "确认收到"`,
+			15_000,
+			"搜索已保存会话正文",
+		);
+		await cdp.evaluate(`window.activeBeforeLocate = document.querySelector(".session.active")?.dataset.session;
+			document.querySelector("[data-search-hit]")?.click()`);
+		await cdp.waitFor(
+			`(() => {
+			const mark = document.querySelector(".preview-transcript mark");
+			const view = document.querySelector(".preview-transcript")?.getBoundingClientRect();
+			const rect = mark?.getBoundingClientRect();
+			return mark?.textContent === "确认收到" && view && rect && rect.top >= view.top && rect.bottom <= view.bottom
+				&& window.activeBeforeLocate === document.querySelector(".session.active")?.dataset.session;
+		})()`,
+			15_000,
+			"搜索滚到正文命中词并保留执行会话",
+		);
+		await cdp.evaluate(`document.querySelector("#close-preview")?.click()`);
+		pass("浏览器: 正文搜索定位且不激活会话");
+
+		await cdp.evaluate(`(() => {
+			const original = WebSocket.prototype.send;
+			let release;
+			window.navActivationSent = false;
+			WebSocket.prototype.send = function(data) {
+				const frame = JSON.parse(data);
+				if (frame.command?.type === "sessions.activate") window.navActivationSent = true;
+				if (frame.command?.type === "ui.save" && !release) {
+					release = () => original.call(this, data);
+					window.releaseNavDraft = release;
+					return;
+				}
+				return original.call(this, data);
+			};
+			window.restoreNavSend = () => { WebSocket.prototype.send = original; };
+			const draft = document.querySelector("#draft");
+			draft.value = "搜索时保留这份草稿";
+			draft.dispatchEvent(new Event("input", { bubbles: true }));
+			document.querySelector(".session:not(.active)")?.click();
+		})()`);
+		await cdp.waitFor(`typeof window.releaseNavDraft === "function"`, 15_000, "暂缓会话切换前的草稿保存");
+		await cdp.evaluate(`(() => {
+			const search = document.querySelector("#session-search");
+			search.value = "确认收到";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			window.releaseNavDraft();
+		})()`);
+		await cdp.waitFor(
+			`document.querySelector("[data-search-hit] mark")?.textContent === "确认收到"`,
+			15_000,
+			"新搜索没有被迟到的会话切换覆盖",
+		);
+		if (await cdp.evaluate<boolean>(`window.navActivationSent`)) throw new Error("旧会话切换仍被发送");
+		await cdp.evaluate(`window.restoreNavSend(); document.querySelector("#close-search")?.click()`);
+		pass("浏览器: 草稿保存期间的新搜索取消旧会话切换");
+
+		await cdp.evaluate(`(() => {
+			const draft = document.querySelector("#draft");
+			draft.focus();
+			draft.value = "$bro";
+			draft.setSelectionRange(4, 4);
+			draft.dispatchEvent(new Event("input", { bubbles: true }));
+		})()`);
+		await cdp.waitFor(
+			`(() => {
+			const description = document.querySelector("#skill-list button > span");
+			return description && getComputedStyle(description).webkitLineClamp === "2"
+				&& description.scrollHeight > description.clientHeight;
+		})()`,
+			15_000,
+			"技能简介两行截断",
+		);
+		await cdp.evaluate(`document.querySelector("#skill-summary")?.click()`);
+		await cdp.waitFor(
+			`document.querySelector("#skill-description[open] p")?.textContent.length >= 1000`,
+			15_000,
+			"完整技能说明",
+		);
+		const beforeSkill = await cdp.evaluate<number>(`document.querySelectorAll(".entry.role-assistant").length`);
+		await cdp.evaluate(`document.querySelector("#draft")?.dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Enter", bubbles: true, cancelable: true,
+		}))`);
+		await cdp.waitFor(
+			`document.querySelector("#draft")?.value === "$browser-skill "
+			&& document.querySelectorAll(".entry.role-assistant").length === ${beforeSkill}`,
+			15_000,
+			"Enter 只补全",
+		);
+		await cdp.evaluate(`document.querySelector("#composer")?.requestSubmit()`);
+		await cdp.waitFor(
+			`document.querySelectorAll(".entry.role-assistant").length > ${beforeSkill}`,
+			15_000,
+			"第二次提交执行技能",
+		);
+		pass("浏览器: 技能摘要、完整说明、键盘补全和实际调用");
+
+		const beforeGated = await cdp.evaluate<number>(`document.querySelectorAll(".entry.role-assistant").length`);
+		await cdp.evaluate(`(() => {
+			const draft = document.querySelector("#draft");
+			draft.value = "$browser-gated 审批用例";
+			draft.setSelectionRange(draft.value.length, draft.value.length);
+			draft.dispatchEvent(new Event("input", { bubbles: true }));
+			document.querySelector("#composer")?.requestSubmit();
+		})()`);
+		const waitingSkill = `document.querySelector(".interaction h3")?.textContent.includes("browser-gated")
+			&& document.querySelector(".session.active .status-approval") !== null && document.title.includes("1 等待处理")`;
+		await cdp.waitFor(waitingSkill, 15_000, "技能临时审批、会话徽标和标签页计数");
+		await cdp.evaluate(`document.querySelector(".interaction [data-decision=deny]")?.click()`);
+		await cdp.waitFor(
+			`!document.title.includes("等待处理") && document.querySelector(".notice-error") !== null
+			&& document.querySelector("#draft")?.value === "$browser-gated 审批用例"
+			&& document.querySelectorAll(".entry.role-assistant").length === ${beforeGated}`,
+			15_000,
+			"拒绝保留草稿",
+		);
+		await cdp.evaluate(`document.querySelector("#composer")?.requestSubmit()`);
+		await cdp.waitFor(waitingSkill, 15_000, "重新请求一次性技能授权");
+		await cdp.evaluate(`document.querySelector(".interaction [data-decision=once]")?.click()`);
+		await cdp.waitFor(
+			`!document.title.includes("等待处理")
+			&& document.querySelectorAll(".entry.role-assistant").length > ${beforeGated}
+			&& Array.from(document.querySelectorAll(".entry.role-user")).some(entry => entry.textContent.includes("$browser-gated 审批用例"))`,
+			15_000,
+			"单次授权后执行并显示用户调用文字",
+		);
+		pass("浏览器: 真实技能审批、徽标和标签页计数");
+
 		for (const width of [1440, 1024, 768]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
 				width,
@@ -370,6 +538,9 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			else pass(`浏览器: ${width}px 无横向溢出`);
 		}
 
+		await cdp.call("Emulation.setEmulatedMedia", {
+			features: [{ name: "prefers-color-scheme", value: "light" }],
+		});
 		const lightBackground = await cdp.evaluate<string>(`getComputedStyle(document.body).backgroundColor`);
 		await cdp.call("Emulation.setEmulatedMedia", {
 			features: [{ name: "prefers-color-scheme", value: "dark" }],
@@ -412,6 +583,19 @@ async function startInstance(): Promise<{
 	const workspace = path.join(root, "workspace");
 	const log = path.join(root, "gui.log");
 	await fs.mkdir(workspace, { recursive: true });
+	const skill = path.join(workspace, "browser-skill", "SKILL.md");
+	await fs.mkdir(path.dirname(skill), { recursive: true });
+	await Bun.write(
+		skill,
+		`---\nname: browser-skill\ndescription: "${"ThisSkillDescriptionMustWrapInTheBrowser".repeat(30)}"\n---\nConfirm the request in one sentence.\n`,
+	);
+	const gated = path.join(workspace, "browser-gated", "SKILL.md");
+	await fs.mkdir(path.dirname(gated), { recursive: true });
+	await Bun.write(gated, "---\nname: browser-gated\ndescription: Requires approval.\n---\nConfirm the request.\n");
+	const config = defaultConfig();
+	config.resources.skills = [skill, gated];
+	config.resources.disabled = ["skill:browser-gated"];
+	await saveConfig(home, config);
 	await Bun.write(log, "");
 	const bun = toPosix(process.execPath);
 	const script = `exec '${bun}' --no-env-file '${toPosix(launcher)}' --gui --demo --home '${toPosix(home)}' --cwd '${toPosix(workspace)}' > '${toPosix(log)}' 2>&1`;

@@ -173,3 +173,31 @@ test("job summaries normalize timestamps and drop null exit codes", () => {
 	expect(summaries[1]).toMatchObject({ id: "job-2", startedAt: 0 });
 	expect(summaries[1] && "exitCode" in summaries[1]).toBe(false);
 });
+
+test("skill prompts show and search the authored command without exposing the expanded body", () => {
+	const input = messages([
+		{
+			role: "custom",
+			customType: "skill-prompt",
+			content: "PRIVATE_SKILL_BODY",
+			attribution: "user",
+			details: { prompt: "$browser-skill 帮我梳理接口" },
+			timestamp: 1,
+		},
+		{
+			role: "custom",
+			customType: "skill-prompt",
+			content: "PRIVATE_AUTOLOAD_BODY",
+			attribution: "agent",
+			details: { prompt: "PRIVATE_AUTOLOAD_COMMAND" },
+			timestamp: 2,
+		},
+	]);
+	for (const searchText of [false, true]) {
+		const result = transcriptEntriesFromMessages(input, searchText);
+		expect(result.filter(entry => entry.role === "user").map(entry => entry.text)).toEqual([
+			"$browser-skill 帮我梳理接口",
+		]);
+		expect(JSON.stringify(result)).not.toContain("PRIVATE_");
+	}
+});

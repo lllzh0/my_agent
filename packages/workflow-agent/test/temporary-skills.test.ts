@@ -350,3 +350,27 @@ test("light mode exposes no candidates, and fresh access has no prior run skill"
 		await f.close();
 	}
 });
+
+test("abandoning a prepared invocation releases only its own one-shot package access", async () => {
+	const f = await fixture();
+	try {
+		f.access.setApprover(async () => "once");
+		const abandoned = await f.skills.prepareInvocation("reviewer", "", "未发出的请求");
+		await f.policy.resolvePath(f.file, "read");
+		abandoned.releaseOnce?.();
+		await expect(f.policy.resolvePath(f.file, "read")).rejects.toThrow();
+
+		const older = await f.skills.prepareInvocation("reviewer", "", "旧请求");
+		const newer = await f.skills.prepareInvocation("reviewer", "", "新请求");
+		older.releaseOnce?.();
+		expect(await f.policy.resolvePath(f.file, "read")).toBe(f.file);
+		newer.releaseOnce?.();
+
+		f.access.setApprover(async () => "run");
+		const retained = await f.skills.prepareInvocation("reviewer", "", "本次运行");
+		retained.releaseOnce?.();
+		expect(await f.policy.resolvePath(f.file, "read")).toBe(f.file);
+	} finally {
+		await f.close();
+	}
+});

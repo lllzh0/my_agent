@@ -7,6 +7,8 @@
  */
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
+import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type {
 	CommandResult,
 	GoalSnapshot,
@@ -21,6 +23,8 @@ import type {
 	RuntimeSnapshot,
 	RuntimeStatus,
 	SessionKey,
+	SessionOutcome,
+	TranscriptMatch,
 	SessionSummary,
 	SideChatReplyWire,
 	TraceCompareWire,
@@ -37,11 +41,14 @@ import { SideChatService, type SideChatSession } from "./sidechat";
 import { TraceService } from "./trace";
 import { listPresets } from "../presets/store";
 import { ProductActions } from "../control/actions";
-import { classifyProductInput } from "../control/input";
+import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
 import { applyApprovalMode } from "../control/permissions";
 import { openHost, type Host } from "../runtime/host";
+import { redact } from "../storage";
+import type { PreparedSkill } from "../skills/temporary";
 import { GuiController, type RuntimePort, type WorkspacePort } from "./controller";
 import { listSessions, readTranscriptPage, resolveSessionFile, type SessionRoot } from "./history";
+import { SessionSearch } from "./search";
 import { InteractionBroker, type InteractionRequest } from "./interaction-broker";
 import { jobSummaries, transcriptEntriesFromMessages } from "./projection";
 import {
@@ -96,6 +103,7 @@ function projectWire(snapshot: ProjectSnapshot): ProjectSnapshotWire {
 		updatedAt: snapshot.updatedAt,
 		tasks: snapshot.tasks.map(task => ({
 			id: task.id,
+			number: task.number,
 			title: task.title,
 			...(task.description === undefined ? {} : { description: task.description }),
 			stage: task.stage,
@@ -215,6 +223,7 @@ class WorkerRuntime implements RuntimePort {
 	readonly #host: Host;
 	readonly #scope: () => RuntimeScope;
 	readonly #actions: ProductActions;
+	#skillPreparation?: AbortController;
 	readonly #sidechat: SideChatService;
 	readonly #channel: WorkerChannel;
 	#changed: () => void = () => {};
@@ -246,6 +255,21 @@ class WorkerRuntime implements RuntimePort {
 		return this.#host.session.isStreaming ? "running" : "idle";
 	}
 
+	outcome(): SessionOutcome | undefined {
+		const message = this.#host.session.messages.findLast(item => item.role === "assistant");
+		if (message?.role !== "assistant") return;
+		switch (message.stopReason) {
+			case "error":
+				return "error";
+			case "aborted":
+				return "aborted";
+			case "length":
+				return "interrupted";
+			default:
+				return "complete";
+		}
+	}
+
 	model(): ModelSelection | undefined {
 		const choice = this.#host.state.models?.current();
 		return choice ? { provider: choice.provider, id: choice.id } : undefined;
@@ -274,6 +298,7 @@ class WorkerRuntime implements RuntimePort {
 	}
 
 	async submit(text: string): Promise<{ admitted: boolean; error?: string }> {
+		if (this.#skillPreparation) return { admitted: false, error: "正在准备技能，请等本次操作完成。" };
 		const decision = classifyProductInput(
 			{ text, source: "interactive" },
 			{
@@ -294,8 +319,57 @@ class WorkerRuntime implements RuntimePort {
 					admitted: false,
 					error: `命令 /${decision.command.name} 只在终端可用；输入已保留，未发送模型请求。`,
 				};
-			case "skill":
-				return { admitted: false, error: "技能调用暂时只支持终端；输入已保留，未发送模型请求。" };
+			case "skill": {
+				const state = this.#host.state;
+				const origin = this.scope();
+				const preparation = new AbortController();
+				this.#skillPreparation = preparation;
+				let prepared: PreparedSkill | undefined;
+				let accepted = false;
+				try {
+					assertSurfaceAccepting(state);
+					state.sessions?.assertIdle();
+					const access = state.skillAccess;
+					const { name, args } = decision.skill;
+					const selected = state.resources.skills.find(item => item.name === name);
+					if (!selected)
+						prepared = await access?.prepareInvocation(name, args, "用户手动调用已登记技能", preparation.signal);
+					const skill = selected ?? prepared?.skill;
+					if (!skill) throw new Error("技能未启用");
+					const built = await buildSkillPromptMessage(skill, { args, prompt: decision.text }, "user");
+					preparation.signal.throwIfAborted();
+					if (this.scope().generation !== origin.generation) throw new Error("会话已切换，请重新调用技能");
+					assertSurfaceAccepting(state);
+					state.sessions?.assertIdle();
+					if (!selected && !access?.effectiveSkills().some(item => item.filePath === skill.filePath))
+						throw new Error("技能授权已失效，请重新调用");
+					if (decision.userTask) state.policy.setUserTask(decision.userTask);
+					const admission = this.#host.session.promptCustomMessage(
+						{
+							customType: SKILL_PROMPT_MESSAGE_TYPE,
+							content: built.message,
+							display: true,
+							details: built.details,
+							attribution: "user",
+						},
+						{
+							queueChipText: decision.text,
+							onPromptAdmitted: () => {
+								accepted = true;
+								if (this.#skillPreparation === preparation) this.#skillPreparation = undefined;
+							},
+						},
+					);
+					const admitted = await admission;
+					accepted ||= admitted;
+					return { admitted };
+				} catch (error) {
+					return { admitted: false, error: error instanceof Error ? error.message : String(error) };
+				} finally {
+					if (!accepted) prepared?.releaseOnce?.();
+					if (this.#skillPreparation === preparation) this.#skillPreparation = undefined;
+				}
+			}
 			case "prompt":
 				if (decision.userTask) this.#host.state.policy.setUserTask(decision.userTask);
 				return this.#actions.submit({ text: decision.text, source: "gui" });
@@ -303,6 +377,7 @@ class WorkerRuntime implements RuntimePort {
 	}
 
 	async stop(): Promise<void> {
+		this.#skillPreparation?.abort(new Error("技能调用已取消"));
 		await this.#actions.stop();
 	}
 
@@ -367,6 +442,7 @@ class WorkerWorkspace implements WorkspacePort {
 	readonly #interactions: WorkerInteractions;
 	readonly #onActivated: () => void;
 	readonly #traceService: TraceService;
+	readonly #search = new SessionSearch();
 	#storesReady?: Promise<{ project: ProjectStore; ui: UiStateStore }>;
 	#generation = 0;
 	#changed: () => void = () => {};
@@ -411,10 +487,14 @@ class WorkerWorkspace implements WorkspacePort {
 		};
 	}
 
-	#root(): SessionRoot {
+	#root(presetId = this.#presetId()): SessionRoot {
+		const { home, cwd, sessionDirectory } = this.#host.state;
 		return {
-			sessionDir: this.#host.state.sessionDirectory ?? path.join(this.#host.state.home, "sessions"),
+			sessionDir:
+				(presetId === this.#presetId() ? sessionDirectory : undefined) ??
+				(presetId === "legacy" ? path.join(home, "sessions") : path.join(home, "presets", presetId, "sessions")),
 			blobRoots: [],
+			scope: { home, cwd, presetId },
 		};
 	}
 
@@ -431,20 +511,15 @@ class WorkerWorkspace implements WorkspacePort {
 	 * absent for a blank session, in which case the runtime event clears it.
 	 */
 	async #emitTranscriptReplace(): Promise<void> {
-		try {
-			const page = await readTranscriptPage({
-				root: this.#root(),
-				key: { presetId: this.#presetId(), sessionId: this.#host.state.sessionId },
-			});
-			this.#channel.event(this.scope(), "transcript.replace", page);
-		} catch {
-			this.#channel.event(this.scope(), "transcript.replace", {
-				v: 1,
-				session: { presetId: this.#presetId(), sessionId: this.#host.state.sessionId },
-				cursor: null,
-				entries: [],
-			});
-		}
+		const scope = this.scope();
+		const session = { presetId: scope.presetId, sessionId: scope.sessionId };
+		const page = await readTranscriptPage({ root: this.#root(), key: session }).catch(() => ({
+			v: 1 as const,
+			session,
+			cursor: null,
+			entries: [],
+		}));
+		if (this.#generation === scope.generation) this.#channel.event(scope, "transcript.replace", page);
 	}
 
 	cwd(): string {
@@ -475,6 +550,31 @@ class WorkerWorkspace implements WorkspacePort {
 			const name = entry.name ?? path.basename(entry.path, path.extname(entry.path));
 			summaries.push({ kind: "skill", key: name, enabled: entry.selected, temporary: false, label: name });
 		}
+		const state = this.#host.state;
+		const skills = new Map(
+			(state.skillAccess?.list() ?? [])
+				.filter(item => !item.error && !item.hidden)
+				.map(item => [item.name, { description: item.description, temporary: item.temporary }]),
+		);
+		for (const skill of state.resources.skills) {
+			if (!skill.hide) skills.set(skill.name, { description: skill.description, temporary: false });
+		}
+		for (const [name, skill] of skills) {
+			const previous = summaries.find(item => item.kind === "skill" && item.key === name);
+			if (previous) {
+				previous.description = String(redact(skill.description)).slice(0, 12_000);
+				previous.temporary = skill.temporary;
+			} else {
+				summaries.push({
+					kind: "skill",
+					key: name,
+					label: name,
+					enabled: false,
+					temporary: skill.temporary,
+					description: String(redact(skill.description)).slice(0, 12_000),
+				});
+			}
+		}
 		return summaries;
 	}
 
@@ -499,13 +599,30 @@ class WorkerWorkspace implements WorkspacePort {
 		this.#changed();
 	}
 
-	readSession(key: SessionKey, cursor?: string) {
-		if (key.presetId !== this.#presetId()) throw new Error("会话不属于当前预设；请使用终端交接切换预设");
-		return readTranscriptPage({
-			root: this.#root(),
-			key: { presetId: this.#presetId(), sessionId: key.sessionId },
+	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch) {
+		if (
+			key.presetId !== this.#presetId() &&
+			!(await listPresets(this.#host.state.home)).some(
+				preset => preset.id === key.presetId && preset.status !== "invalid",
+			)
+		)
+			throw new Error("会话不属于有效预设");
+		return readTranscriptPage({ root: this.#root(key.presetId), key, cursor, match });
+	}
+
+	async searchSessions(query: string, cursor?: string) {
+		const activePreset = this.#presetId();
+		const presets = (await listPresets(this.#host.state.home)).filter(preset => preset.status !== "invalid");
+		const ids = new Set([activePreset, ...presets.map(preset => preset.id)]);
+		return this.#search.search(
+			[...ids].map(presetId => ({
+				presetId,
+				root: this.#root(presetId),
+				activeSessionId: presetId === activePreset ? this.#host.state.sessionId : undefined,
+			})),
+			query,
 			cursor,
-		});
+		);
 	}
 
 	async selectPreset(): Promise<void> {
@@ -732,6 +849,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		scope: workspace.scope(),
 		session: { presetId: presetId(), sessionId: host.state.sessionId },
 		status: runtime.status(),
+		outcome: runtime.outcome(),
 		...(runtime.model() ? { model: runtime.model() } : {}),
 		plan: runtime.plan(),
 		permissions: runtime.permissions(),
@@ -863,7 +981,8 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				if (
 					message.command.type === "permissions.set" ||
 					message.command.type === "mode.setPlan" ||
-					message.command.type === "chat.stop"
+					message.command.type === "chat.stop" ||
+					message.command.type === "chat.submit"
 				)
 					emitRuntime();
 				if (

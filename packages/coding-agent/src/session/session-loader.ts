@@ -659,16 +659,24 @@ export function resolveBlobRefsInEntriesSync(entries: FileEntry[], blobStore: Bl
  * provider-context builder which drops them. Does NOT create a writer or take
  * the session lock — safe to call against a file another session is writing.
  */
-export async function loadSessionMessagesReadOnly(filePath: string): Promise<AgentMessage[]> {
+export async function loadSessionMessagesReadOnly(
+	filePath: string,
+	options: { hydrateImages?: boolean; collapseCompactedHistory?: boolean } = {},
+): Promise<AgentMessage[]> {
 	const entries = await loadEntriesFromFile(filePath);
 	if (entries.length === 0) return [];
 	migrateToCurrentVersion(entries);
 	for (const entry of entries) repairTruncatedSnapcompactFrames(entry);
-	const blobs = new BlobStore(getBlobsDir());
 	const sessionEntries = entries.filter((e): e is SessionEntry => e.type !== "session");
+	const collapseCompactedHistory = options.collapseCompactedHistory ?? true;
+	// Text-only readers can inspect another preset without touching its image store.
+	if (options.hydrateImages === false)
+		return buildSessionContext(sessionEntries, undefined, undefined, { transcript: true, collapseCompactedHistory })
+			.messages;
+	const blobs = new BlobStore(getBlobsDir());
 	const { messages } = buildSessionContext(sessionEntries, undefined, undefined, {
 		transcript: true,
-		collapseCompactedHistory: true,
+		collapseCompactedHistory,
 		resolveFrameData: data => lazyImageDataSync(blobs, data),
 	});
 	// A collapsed summary carries the remote-compaction replacement history for

@@ -29,6 +29,12 @@ interface RegisteredSkill {
 	skill?: Skill;
 }
 
+export interface PreparedSkill {
+	skill: Skill;
+	/** Discard this invocation's single-use grant if no model turn accepted it. */
+	releaseOnce?: () => void;
+}
+
 interface SkillSnapshot {
 	skill: Skill;
 	hash: string;
@@ -136,11 +142,15 @@ export class TemporarySkills {
 	}
 
 	async prepare(name: string, args: string, reason: string, signal?: AbortSignal): Promise<Skill> {
+		return (await this.prepareInvocation(name, args, reason, signal)).skill;
+	}
+
+	async prepareInvocation(name: string, args: string, reason: string, signal?: AbortSignal): Promise<PreparedSkill> {
 		this.#assertAvailable();
 		if (typeof args !== "string" || typeof reason !== "string") throw new Error("技能申请需要文本参数和理由。");
 		signal?.throwIfAborted();
 		const baseline = this.#baseline(name);
-		if (baseline) return { ...baseline };
+		if (baseline) return { skill: { ...baseline } };
 		const entry = this.#candidate(name);
 		const operationSignal = AbortSignal.any([
 			this.#invalidated.signal,
@@ -191,10 +201,20 @@ export class TemporarySkills {
 			if (current.fingerprint !== snapshot.fingerprint) throw new Error("技能正文或路径已变化，请重新申请。");
 			if (decision !== "once" && !this.#access.has("skill", name, snapshot.fingerprint))
 				throw new Error("技能授权已失效，请重新申请。");
-			if (decision === "once") this.#once.set(name, { ...snapshot, signal: this.#access.signal });
+			const once = decision === "once" ? { ...snapshot, signal: this.#access.signal } : undefined;
+			if (once) this.#once.set(name, once);
 			else this.#run.set(name, snapshot);
 			this.syncReadRoots();
-			return { ...snapshot.skill };
+			return {
+				skill: { ...snapshot.skill },
+				releaseOnce: once
+					? () => {
+							if (this.#once.get(name) !== once) return;
+							this.#once.delete(name);
+							this.syncReadRoots();
+						}
+					: undefined,
+			};
 		} catch (error) {
 			if (decision === "run" && this.#access.has("skill", name, snapshot.fingerprint))
 				this.#access.revoke("skill", name);

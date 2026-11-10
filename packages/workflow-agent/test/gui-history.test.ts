@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { Message } from "@oh-my-pi/pi-ai";
 import { listSessions, readTranscriptPage } from "../src/gui/history";
+import { SessionSearch } from "../src/gui/search";
 
 interface SeededSession {
 	rootDir: string;
@@ -128,6 +129,63 @@ test("unknown sessions are rejected before any read", async () => {
 				key: { presetId: "default", sessionId: "missing-session" },
 			}),
 		).rejects.toThrow("会话不存在");
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
+test("literal body search opens the saved hit without clipping a match near the end of a long message", async () => {
+	const seeded = await seedSession(() => [
+		userMessage("标题中没有关键词", 1),
+		assistantMessage(`${"前文".repeat(4_500)} [needle.*] 结尾`, 2),
+	]);
+	try {
+		const root = { sessionDir: seeded.sessionDir, blobRoots: [] };
+		const query = "[NEEDLE.*]";
+		const results = await new SessionSearch().search([{ root, presetId: "default" }], query);
+		expect(results.hits).toHaveLength(1);
+		const hit = results.hits[0]!;
+		expect(hit.snippet.slice(hit.matchStart, hit.matchEnd)).toBe("[needle.*]");
+		const page = await readTranscriptPage({
+			root,
+			key: hit.session,
+			match: { entryId: hit.entryId!, revision: hit.revision, query },
+		});
+		expect(page.entries.find(entry => entry.id === hit.entryId)?.text).toContain("[needle.*]");
+		await fs.appendFile(seeded.file, "\n");
+		await expect(
+			readTranscriptPage({
+				root,
+				key: hit.session,
+				match: { entryId: hit.entryId!, revision: hit.revision, query },
+			}),
+		).rejects.toThrow("重新搜索");
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
+test("search across presets requires both workspace and manifest ownership", async () => {
+	const seeded = await seedSession(() => [userMessage("共享标题", 1), assistantMessage("私有正文", 2)]);
+	try {
+		const cwd = await fs.realpath(path.join(seeded.rootDir, "workspace"));
+		const scope = { home: seeded.rootDir, cwd, presetId: "chat" };
+		const root = { sessionDir: seeded.sessionDir, blobRoots: [], scope };
+		const sessionState = path.join(seeded.rootDir, "state", seeded.sessionId);
+		await fs.mkdir(sessionState, { recursive: true });
+		const manifest = path.join(sessionState, "manifest.json");
+		const search = new SessionSearch();
+		const searchBody = () => search.search([{ root, presetId: "chat" }], "私有正文");
+		await fs.writeFile(manifest, JSON.stringify({ cwd, sessionId: seeded.sessionId, preset: { id: "bare" } }));
+		expect((await searchBody()).hits).toEqual([]);
+		await fs.writeFile(manifest, JSON.stringify({ cwd, sessionId: seeded.sessionId, preset: { id: "chat" } }));
+		const result = await searchBody();
+		expect(result.hits[0]?.session).toEqual({ presetId: "chat", sessionId: seeded.sessionId });
+		await fs.writeFile(
+			manifest,
+			JSON.stringify({ cwd: seeded.rootDir, sessionId: seeded.sessionId, preset: { id: "chat" } }),
+		);
+		expect((await searchBody()).hits).toEqual([]);
 	} finally {
 		await cleanup(seeded);
 	}

@@ -170,3 +170,39 @@ test("canonical workspace paths share one project directory", async () => {
 		await fs.rm(root, { recursive: true, force: true });
 	}
 });
+
+test("legacy task records get stable numbers and new tasks continue that sequence", async () => {
+	const { root, store, workspace } = await fixture();
+	try {
+		await fs.mkdir(store.dir, { recursive: true });
+		await fs.writeFile(
+			path.join(store.dir, "project.json"),
+			JSON.stringify({
+				schemaVersion: 1,
+				projectId: store.projectId,
+				workspace,
+				revision: 1,
+				updatedAt: 1,
+				tasks: [
+					{
+						id: "legacy-id",
+						title: "旧任务",
+						stage: "queued",
+						focus: false,
+						acceptance: [],
+						evidence: [],
+						sessions: [],
+						createdAt: 1,
+						updatedAt: 1,
+						revision: 1,
+					},
+				],
+			}),
+		);
+		expect((await store.read()).tasks[0]).toMatchObject({ id: "legacy-id", number: 1 });
+		await created(store, "新任务");
+		expect((await store.read()).tasks.map(task => task.number)).toEqual([1, 2]);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});

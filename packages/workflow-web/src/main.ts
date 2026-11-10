@@ -6,6 +6,9 @@ import type {
 	ProjectApplyCommandWire,
 	ProjectTaskWire,
 	SessionKey,
+	SessionSearchHit,
+	SessionSearchPage,
+	TranscriptMatch,
 	SideChatReplyWire,
 	TraceCompareWire,
 	TraceDetailWire,
@@ -27,6 +30,7 @@ import {
 	projectProgress,
 	projectReadCommand,
 	readSessionCommand,
+	sameSession,
 	selectModelCommand,
 	setPermissionsCommand,
 	setPlanCommand,
@@ -36,6 +40,7 @@ import {
 	uiSaveCommand,
 	type WorkbenchState,
 } from "./state";
+import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 
 type PanelId = "project" | "sidechat" | "trace" | "runtime";
 
@@ -54,7 +59,7 @@ let state: WorkbenchState = initialState();
 let socket: WebSocket | undefined;
 let token = "";
 let draft = "";
-let submitPending: { commandId: string; text: string } | undefined;
+let submitPending: { commandId: string; text: string; key: DraftKeyWire | undefined } | undefined;
 let readerCommand: string | undefined;
 let reconnectAttempts = 0;
 let commandSeq = 0;
@@ -76,8 +81,23 @@ let uiReader: string | undefined;
 let composing = false;
 let renderPending = false;
 let previewSession: SessionKey | undefined;
-let previewEntries: TranscriptEntry[] = [];
-let previewCommand: string | undefined;
+let previewPage: TranscriptPage | undefined;
+let previewTitle: string | undefined;
+let navigationVersion = 0;
+let selectedTask: string | undefined;
+let searchQuery = "";
+let searchOpen = false;
+let searchResult: SessionSearchPage | undefined;
+let searchError: string | undefined;
+let searchLoading = false;
+let searchVersion = 0;
+let searchTimer: Timer | undefined;
+let searchRequest: { id: string; more: boolean } | undefined;
+let skillIndex = 0;
+let skillCursor = 0;
+let skillHidden = false;
+let skillExpanded = false;
+let previewCommand: { id: string; direction?: "older" | "newer" } | undefined;
 const pendingResults = new Map<string, (result: CommandResult) => void>();
 
 function nextCommandId(): string {
@@ -160,6 +180,11 @@ function connect(): void {
 			return;
 		}
 		state = { ...state, status: "closed" };
+		submitPending = undefined;
+		previewCommand = undefined;
+		searchRequest = undefined;
+		if (searchLoading) searchError = "连接已断开，请重新搜索";
+		searchLoading = false;
 		render();
 		scheduleReconnect();
 	};
@@ -257,35 +282,64 @@ function handleResult(result: CommandResult): void {
 		render();
 		return;
 	}
+	if (searchRequest && result.commandId === searchRequest.id) {
+		const { more } = searchRequest;
+		searchRequest = undefined;
+		searchLoading = false;
+		const page = result.ok ? (result.data as { search?: SessionSearchPage } | undefined)?.search : undefined;
+		if (page) searchResult = { ...page, hits: more ? [...(searchResult?.hits ?? []), ...page.hits] : page.hits };
+		else searchError = result.message ?? "搜索失败，请重试";
+		render();
+		return;
+	}
 	if (readerCommand && result.commandId === readerCommand) {
 		readerCommand = undefined;
 		if (result.ok) {
 			const page = (result.data as { page?: TranscriptPage } | undefined)?.page;
-			if (page) state = { ...state, session: page.session, transcript: page.entries };
+			if (page && sameSession(state.session, page.session) && !state.transcript.length)
+				state = { ...state, transcript: page.entries };
 		} else {
 			pushNotice("error", result.message ?? "读取历史失败");
 		}
 		render();
 		return;
 	}
-	if (previewCommand && result.commandId === previewCommand) {
+	if (previewCommand && result.commandId === previewCommand.id) {
+		const { direction } = previewCommand;
 		previewCommand = undefined;
-		if (result.ok) {
-			const page = (result.data as { page?: TranscriptPage } | undefined)?.page;
-			if (page) {
-				// Read-only: the running session keeps the composer and scope.
+		const page = result.ok ? (result.data as { page?: TranscriptPage } | undefined)?.page : undefined;
+		if (page) {
+			const current = previewPage;
+			const oldTop = appRoot.querySelector(".preview-transcript")?.scrollTop ?? 0;
+			const anchor = appRoot.querySelector(".preview-transcript")?.scrollHeight ?? 0;
+			if (direction && current && sameSession(page.session, current.session)) {
+				previewPage =
+					direction === "older"
+						? { ...current, cursor: page.cursor, entries: [...page.entries, ...current.entries] }
+						: { ...current, newerCursor: page.newerCursor, entries: [...current.entries, ...page.entries] };
+			} else {
 				previewSession = page.session;
-				previewEntries = page.entries;
+				previewPage = page;
+				closeSearch();
 			}
+			render();
+			const scroller = appRoot.querySelector(".preview-transcript");
+			if (direction === "older" && scroller) scroller.scrollTop = oldTop + scroller.scrollHeight - anchor;
+			if (page.focus) appRoot.querySelector(".preview-transcript mark")?.scrollIntoView({ block: "center" });
+			else if (!direction) appRoot.querySelector<HTMLButtonElement>("#close-preview")?.focus();
 		} else {
-			pushNotice("error", result.message ?? "读取会话预览失败");
+			if (searchOpen) searchError = result.message ?? "读取会话预览失败";
+			else pushNotice("error", result.message ?? "读取会话预览失败");
+			render();
 		}
-		render();
 		return;
 	}
+	// A superseded read must not reopen a preview or replace current errors.
+	if (result.commandId.startsWith("navigation-")) return;
 	if (submitPending && result.commandId === submitPending.commandId) {
-		const text = submitPending.text;
+		const { text, key } = submitPending;
 		submitPending = undefined;
+		if (!sameSession(key, draftKey)) return;
 		if (result.ok) {
 			// Only clear the box when the user has not typed something newer while
 			// the turn was being admitted.
@@ -299,8 +353,6 @@ function handleResult(result: CommandResult): void {
 				if (clear) send(clear);
 			}
 		} else {
-			if (draft !== text) pushNotice("error", result.message ?? "消息未被接纳；当前输入已保留");
-			draft = text;
 			pushNotice("error", result.message ?? "消息未被接纳，草稿已保留");
 		}
 		render();
@@ -351,6 +403,7 @@ function syncDraftFromServer(): void {
 		draftDirty = false;
 		draftStatus = "idle";
 		draft = stored ?? "";
+		skillHidden = true;
 		return;
 	}
 	if (!draftDirty) {
@@ -411,13 +464,14 @@ function hydrateTranscript(): void {
 }
 
 function submit(): void {
+	if (submitPending) return;
 	const text = draft;
 	const command = submitCommand(state, text, context());
 	if (!command) {
 		if (!text.trim()) pushNotice("warning", "草稿为空。");
 		return;
 	}
-	submitPending = { commandId: command.commandId, text };
+	submitPending = { commandId: command.commandId, text, key: draftKey };
 	send(command);
 }
 
@@ -442,7 +496,13 @@ function render(): void {
 		? transcriptBefore.scrollTop + transcriptBefore.clientHeight >= transcriptBefore.scrollHeight - 24
 		: true;
 	const scrollTop = transcriptBefore?.scrollTop ?? 0;
-	const focused = document.activeElement === appRoot.querySelector("#draft");
+	const focusedId = appRoot.contains(document.activeElement) ? document.activeElement?.id : undefined;
+	const focused = focusedId === "draft";
+	const searchSelection =
+		focusedId === "session-search" ? (document.activeElement as HTMLInputElement).selectionStart : null;
+	const previewTop = appRoot.querySelector(".preview-transcript")?.scrollTop;
+	const searchTop = appRoot.querySelector(".session-search-panel")?.scrollTop;
+	const skillTop = appRoot.querySelector("#skill-list")?.scrollTop;
 	const selection = focused
 		? {
 				start: (document.activeElement as HTMLTextAreaElement).selectionStart,
@@ -455,6 +515,20 @@ function render(): void {
 	if (transcriptAfter) {
 		transcriptAfter.scrollTop = wasAtBottom ? transcriptAfter.scrollHeight : scrollTop;
 	}
+	const preview = appRoot.querySelector(".preview-transcript");
+	if (preview && previewTop !== undefined) preview.scrollTop = previewTop;
+	const searchPanel = appRoot.querySelector(".session-search-panel");
+	if (searchPanel && searchTop !== undefined) searchPanel.scrollTop = searchTop;
+	const skillList = appRoot.querySelector("#skill-list");
+	if (skillList && skillTop !== undefined) skillList.scrollTop = skillTop;
+	if (focusedId && !focused) {
+		const element = document.getElementById(focusedId);
+		element?.focus({ preventScroll: true });
+		if (element instanceof HTMLInputElement && searchSelection !== null)
+			element.setSelectionRange(searchSelection, searchSelection);
+	}
+	document.title =
+		state.status === "open" && state.pending.length ? `(${state.pending.length} 等待处理) My Agent` : "My Agent";
 	const draftElement = appRoot.querySelector<HTMLTextAreaElement>("#draft");
 	if (draftElement) {
 		draftElement.value = draft;
@@ -470,6 +544,10 @@ function shell(): string {
 	const runtime = state.runtime;
 	const running = isRunning(state);
 	const progress = projectProgress(state.project);
+	const sessions =
+		runtime && !state.sessions.some(item => sameSession(item.key, runtime.session))
+			? [{ key: runtime.session, title: "新会话", updatedAt: 0, active: true }, ...state.sessions]
+			: state.sessions;
 	const interactions = state.pending.map(renderInteraction).join("");
 	const notices = state.notices
 		.slice(-6)
@@ -503,29 +581,22 @@ function shell(): string {
 		<aside class="sidebar">
 			<button id="new-session" class="primary">＋ 新会话</button>
 			<h2>会话</h2>
-			<ul class="sessions">
-				${
-					state.sessions
-						.map(
-							item =>
-								`<li><button class="session ${item.active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}">
-								<span class="title">${esc(item.title)}</span>
-								<span class="when">${new Date(item.updatedAt).toLocaleString()}</span>
-							</button></li>`,
-						)
-						.join("") || '<li class="empty">还没有会话</li>'
-				}
-			</ul>
+			<label class="session-search-label" for="session-search">搜索会话</label>
+			<input id="session-search" type="search" maxlength="200" value="${esc(searchQuery)}" placeholder="标题或正文" ${control ? "" : "disabled"} />
+			<ul class="sessions">${sessions.map(renderSession).join("") || '<li class="empty">还没有会话</li>'}</ul>
 			<div class="jobs">${jobs}</div>
 		</aside>
 		<main class="chat">
+			${previewSession ? "" : renderSessionTasks(state.session)}
 			<section class="transcript">
-				${state.transcript.map(renderEntry).join("") || '<p class="empty">发送第一条消息开始。</p>'}
+				${state.transcript.map(entry => renderEntry(entry)).join("") || '<p class="empty">发送第一条消息开始。</p>'}
 			</section>
-			${interactions ? `<section class="interactions">${interactions}</section>` : ""}
+			${interactions ? `<section class="interactions" tabindex="-1">${interactions}</section>` : ""}
 			${notices ? `<section class="notices">${notices}</section>` : ""}
 			<form class="composer" id="composer">
-				<textarea id="draft" rows="3" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+				${renderSkills()}
+				<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list"
+					aria-controls="skill-list" placeholder="输入消息，$ 选择技能，Shift+Enter 换行"></textarea>
 				<div class="composer-actions">
 					<button type="submit" class="primary" ${runtime ? "" : "disabled"}>${running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" ${running ? "" : "disabled"}>停止</button>
@@ -534,26 +605,113 @@ function shell(): string {
 			</form>
 		</main>
 	</div>
-	${state.projectError ? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button></div>` : ""}
+	${
+		state.projectError
+			? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button>
+			${selectedTask ? '<button id="all-tasks">全部任务</button>' : ""}</div>`
+			: ""
+	}
 	${previewSession ? renderPreview() : ""}
+	${searchOpen ? renderSearch() : ""}
 	${activePanel ? renderPanel() : ""}
 </div>`;
 }
 
+function renderSession(item: WorkbenchState["sessions"][number]): string {
+	const badge = sessionBadge(item, state);
+	const active = sameSession(item.key, state.runtime?.session);
+	return `<li><button class="session ${active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}">
+		<span class="title">${esc(item.title)}</span>
+		<span class="session-badge status-${badge.kind}"><span aria-hidden="true"></span>${badge.label}</span>
+		${item.updatedAt ? `<span class="when">${new Date(item.updatedAt).toLocaleString()}</span>` : ""}
+	</button></li>`;
+}
+
+function taskLabel(task: ProjectTaskWire): string {
+	return task.number ? `T${task.number} · ${task.title}` : task.title;
+}
+
+function renderSessionTasks(session: SessionKey | undefined): string {
+	if (!session || !state.project) return "";
+	const tasks = tasksForSession(state.project.tasks, session);
+	return `<div class="session-tasks" aria-label="会话关联任务">
+		${tasks.map(task => `<button data-task-view="${esc(task.id)}" title="${esc(task.waiting?.reason ?? stageLabel(task.stage))}">${esc(taskLabel(task))}</button>`).join("")}
+		${control && !tasks.length ? '<button data-task-view="">关联项目任务</button>' : ""}
+	</div>`;
+}
+
 function renderPreview(): string {
-	const title = state.sessions.find(
-		item => item.key.presetId === previewSession?.presetId && item.key.sessionId === previewSession.sessionId,
-	)?.title;
-	const entries = previewEntries.map(renderEntry).join("") || '<p class="empty">这个会话还没有可显示的记录。</p>';
-	return `<section class="preview-overlay">
+	const title = previewTitle ?? state.sessions.find(item => sameSession(item.key, previewSession))?.title;
+	const entries =
+		previewPage?.entries.map(entry => renderEntry(entry, previewPage?.focus)).join("") ||
+		'<p class="empty">这个会话还没有可显示的记录。</p>';
+	return `<section class="preview-overlay" aria-label="只读预览">
 		<header class="preview-head">
 			<strong>只读预览${title ? `：${esc(title)}` : ""}</strong>
-			<span class="meta">切换会话会中断当前回答；正在运行的会话不受影响。</span>
-			<button id="preview-activate">切换到该会话</button>
+			${
+				control &&
+				!sameSession(previewSession, state.session) &&
+				previewSession?.presetId === state.session?.presetId
+					? `<button id="preview-activate" ${isRunning(state) ? "disabled" : ""}>切换到该会话</button>`
+					: ""
+			}
 			<button id="close-preview">关闭预览</button>
 		</header>
-		<div class="preview-transcript transcript">${entries}</div>
+		${renderSessionTasks(previewSession)}
+		<div class="preview-transcript transcript">
+			${previewPage?.cursor ? `<button id="preview-older" ${previewCommand ? "disabled" : ""}>更早消息</button>` : ""}
+			${entries}
+			${previewPage?.newerCursor ? `<button id="preview-newer" ${previewCommand ? "disabled" : ""}>更新消息</button>` : ""}
+		</div>
 	</section>`;
+}
+
+function highlighted(text: string, start: number, end: number): string {
+	return `${esc(text.slice(0, start))}<mark>${esc(text.slice(start, end))}</mark>${esc(text.slice(end))}`;
+}
+
+function renderSearch(): string {
+	const hits = searchResult?.hits ?? [];
+	return `<section class="session-search-panel" aria-label="会话搜索结果">
+		<header><strong>会话搜索</strong><button id="close-search">关闭</button></header>
+		${searchLoading ? '<p role="status">搜索中…</p>' : ""}
+		${searchError ? `<p role="alert">${esc(searchError)}</p>` : ""}
+		${searchResult?.unreadable ? `<p>${searchResult.unreadable} 个会话暂时无法读取</p>` : ""}
+		${!searchLoading && !searchError && !hits.length ? "<p>没有匹配的会话</p>" : ""}
+		<ul>${hits
+			.map(
+				(hit, index) => `<li><button data-search-hit="${index}">
+			<strong>${esc(hit.title)}</strong><small>${hit.role === "user" ? "你" : hit.role === "assistant" ? "助手" : "标题"} · ${esc(hit.session.presetId)}</small>
+			<span>${highlighted(hit.snippet, hit.matchStart, hit.matchEnd)}</span>
+		</button></li>`,
+			)
+			.join("")}</ul>
+		${searchResult?.cursor && !searchError ? `<button id="search-more" ${searchLoading ? "disabled" : ""}>更多结果</button>` : ""}
+	</section>`;
+}
+
+function currentSkills() {
+	return skillHidden ? [] : skillOptions(state.resources, draft, skillCursor);
+}
+
+function renderSkills(): string {
+	const items = currentSkills();
+	if (!items.length) return "";
+	const selected = items[Math.min(items.length - 1, skillIndex)]!;
+	return `<div class="skill-menu">
+		<ul id="skill-list" role="listbox" aria-label="技能" aria-activedescendant="skill-${items.indexOf(selected)}">
+			${items
+				.map(
+					(item, index) => `<li role="option" aria-selected="${item === selected}" id="skill-${index}">
+				<button type="button" data-skill="${index}"><strong>$${esc(item.key)}</strong>
+				<span>${esc((item.description ?? "").replace(/\s+/g, " ").trim())}</span></button></li>`,
+				)
+				.join("")}
+		</ul>
+		<details id="skill-description" ${skillExpanded ? "open" : ""}>
+			<summary id="skill-summary">完整说明 · $${esc(selected.key)}</summary><p>${esc(selected.description ?? "")}</p>
+		</details>
+	</div>`;
 }
 
 function panelTabs(): string {
@@ -600,7 +758,7 @@ function renderProjectPanel(): string {
 			<button id="reload-project">重新读取</button>
 		</div>
 		<ul class="project-tasks">
-			${tasks.map(renderProjectTask).join("") || `<li class="empty">还没有项目任务；用“新任务”记录。</li>`}
+			${(selectedTask ? tasks.filter(task => task.id === selectedTask) : tasks).map(renderProjectTask).join("") || `<li class="empty">还没有项目任务；用“新任务”记录。</li>`}
 		</ul>`;
 }
 
@@ -682,14 +840,26 @@ function renderProjectTask(task: ProjectTaskWire): string {
 	const evidence = task.evidence.at(-1);
 	return `<li class="project-task stage-${esc(projectStageClass(task.stage))}">
 		<div class="task-head">
-			<strong>${esc(task.title)}</strong>
+			<strong>${esc(taskLabel(task))}</strong>
 			<span class="badge">${stageLabel(task.stage)}</span>
 			${task.focused ? `<span class="badge focus">关注</span>` : ""}
 		</div>
 		${task.waiting ? `<div class="task-waiting">等你：${esc(task.waiting.reason)}</div>` : ""}
-		${task.sessions.length ? `<div class="task-meta">关联会话 ${task.sessions.length}</div>` : ""}
+		${
+			task.sessions.length
+				? `<div class="task-meta">关联会话 ${task.sessions.length}</div>
+			<div class="task-actions">${task.sessions.map(key => `<button data-task-session="${esc(key.sessionId)}" data-task-preset="${esc(key.presetId)}">${esc(state.sessions.find(item => sameSession(item.key, key))?.title ?? key.sessionId)}</button>`).join("")}</div>`
+				: ""
+		}
 		${evidence ? `<div class="task-meta">依据（${evidence.kind}）：${esc(evidence.summary)}</div>` : ""}
 		<div class="task-actions">
+			${
+				control &&
+				(previewSession ?? state.session) &&
+				!task.sessions.some(link => sameSession(link, previewSession ?? state.session))
+					? `<button data-task="${esc(task.id)}" data-action="link">关联正在查看的会话</button>`
+					: ""
+			}
 			<button data-task="${esc(task.id)}" data-action="focus">${task.focused ? "取消关注" : "关注"}</button>
 			${
 				task.stage === "done"
@@ -726,14 +896,14 @@ function applyProject(command: ProjectApplyCommandWire): void {
 	else pushNotice("warning", "项目记录尚未加载，请稍后重试。");
 }
 
-function renderEntry(entry: TranscriptEntry): string {
+function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"]): string {
 	const truncated = entry.truncated ? `<span class="badge">已截断</span>` : "";
 	const tool = entry.tool
 		? `<span class="badge tool-${entry.tool.status}">${esc(entry.tool.name)} · ${entry.tool.status}</span>`
 		: "";
 	return `<article class="entry role-${entry.role}${entry.error ? " is-error" : ""}">
 		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time></div>
-		<pre class="entry-text">${esc(entry.text)}</pre>
+		<pre class="entry-text">${focus?.entryId === entry.id ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>
 	</article>`;
 }
 
@@ -876,7 +1046,204 @@ function insertSideChatReply(): void {
 	render();
 }
 
+function closeSearch(): void {
+	searchOpen = false;
+	searchVersion++;
+	searchRequest = undefined;
+	searchLoading = false;
+	if (searchTimer) clearTimeout(searchTimer);
+}
+
+function requestSearch(cursor?: string): void {
+	if (!searchOpen || !state.projectId || state.status !== "open" || !control) return;
+	const commandId = `navigation-${nextCommandId()}`;
+	searchRequest = { id: commandId, more: cursor !== undefined };
+	searchLoading = true;
+	searchError = undefined;
+	send({
+		v: 1,
+		commandId,
+		controllerId,
+		type: "sessions.search",
+		target: { kind: "workspace", projectId: state.projectId },
+		query: searchQuery.trim(),
+		cursor,
+	} satisfies GuiCommand);
+	render();
+}
+
+function updateSearch(value: string): void {
+	navigationVersion++;
+	searchQuery = value;
+	closeSearch();
+	previewCommand = undefined;
+	searchResult = undefined;
+	searchError = undefined;
+	if (value.trim()) {
+		searchOpen = true;
+		searchLoading = true;
+		const version = searchVersion;
+		searchTimer = setTimeout(() => {
+			if (version !== searchVersion) return;
+			if (state.status !== "open") {
+				searchLoading = false;
+				searchError = "连接尚未就绪，请重试";
+				render();
+			} else requestSearch();
+		}, 250);
+	}
+	render();
+}
+
+function closePreview(): void {
+	navigationVersion++;
+	previewCommand = undefined;
+	previewSession = undefined;
+	previewPage = undefined;
+	previewTitle = undefined;
+}
+
+function openPreview(
+	session: SessionKey,
+	options: { match?: TranscriptMatch; title?: string; direction?: "older" | "newer" } = {},
+): void {
+	if (!state.projectId || state.status !== "open" || !control) return;
+	navigationVersion++;
+	const commandId = `navigation-${nextCommandId()}`;
+	const cursor =
+		options.direction === "older"
+			? previewPage?.cursor
+			: options.direction === "newer"
+				? previewPage?.newerCursor
+				: undefined;
+	if (options.direction && (!cursor || previewCommand)) return;
+	if (!options.direction) previewTitle = options.title;
+	previewCommand = { id: commandId, direction: options.direction };
+	send({
+		v: 1,
+		controllerId,
+		commandId,
+		type: "sessions.read",
+		session,
+		target: { kind: "workspace", projectId: state.projectId },
+		cursor: cursor ?? undefined,
+		match: options.match,
+	} satisfies GuiCommand);
+	if (options.direction) render();
+}
+
+function activateViewedSession(key: SessionKey): void {
+	const version = ++navigationVersion;
+	void flushDraft().then(() => {
+		if (version !== navigationVersion) return;
+		const command = activateSessionCommand(state, key, context());
+		if (command) {
+			closePreview();
+			closeSearch();
+			send(command);
+			render();
+		}
+	});
+}
+
+function openHit(hit: SessionSearchHit): void {
+	openPreview(hit.session, {
+		title: hit.title,
+		match: { entryId: hit.entryId, revision: hit.revision, query: searchQuery.trim() },
+	});
+}
+
+function selectSkill(index: number): void {
+	const option = currentSkills()[index];
+	if (!option) return;
+	const prefix = draft.slice(0, skillCursor);
+	const rest = draft.slice(skillCursor).replace(/^\S*[ \t]*/, "");
+	const completed = `${prefix.slice(0, prefix.indexOf("$"))}$${option.key} `;
+	draft = completed + rest;
+	skillHidden = true;
+	skillExpanded = false;
+	draftDirty = true;
+	scheduleDraftSave();
+	render();
+	const textarea = appRoot.querySelector<HTMLTextAreaElement>("#draft");
+	textarea?.focus();
+	textarea?.setSelectionRange(completed.length, completed.length);
+}
+
+function updateSkillCursor(textarea: HTMLTextAreaElement): void {
+	skillCursor = textarea.selectionStart;
+	skillIndex = 0;
+	skillHidden = false;
+}
+
 function bind(): void {
+	const search = appRoot.querySelector<HTMLInputElement>("#session-search");
+	search?.addEventListener("input", event => {
+		if (!(event as InputEvent).isComposing) updateSearch(search.value);
+	});
+	search?.addEventListener("compositionstart", () => {
+		composing = true;
+	});
+	search?.addEventListener("compositionend", () => {
+		composing = false;
+		renderPending = false;
+		updateSearch(search.value);
+	});
+	search?.addEventListener("keydown", event => {
+		if (event.isComposing || event.keyCode === 229) return;
+		if (event.key === "Enter") {
+			event.preventDefault();
+			if (searchTimer) clearTimeout(searchTimer);
+			navigationVersion++;
+			searchOpen = !!searchQuery.trim();
+			requestSearch();
+		} else if (event.key === "Escape") {
+			closeSearch();
+			previewCommand = undefined;
+			render();
+		}
+	});
+	appRoot.querySelector("#close-search")?.addEventListener("click", () => {
+		closeSearch();
+		previewCommand = undefined;
+		render();
+		appRoot.querySelector<HTMLInputElement>("#session-search")?.focus();
+	});
+	appRoot.querySelector("#search-more")?.addEventListener("click", () => requestSearch(searchResult?.cursor));
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-search-hit]")) {
+		button.addEventListener("click", () => {
+			const hit = searchResult?.hits[Number(button.dataset.searchHit)];
+			if (hit) openHit(hit);
+		});
+	}
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task-view]")) {
+		button.addEventListener("click", () => {
+			navigationVersion++;
+			selectedTask = button.dataset.taskView || undefined;
+			activePanel = "project";
+			render();
+		});
+	}
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task-session]")) {
+		button.addEventListener("click", () => {
+			const { taskSession, taskPreset } = button.dataset;
+			if (!taskSession || !taskPreset) return;
+			activePanel = undefined;
+			openPreview({ sessionId: taskSession, presetId: taskPreset });
+			render();
+		});
+	}
+	appRoot.querySelector("#all-tasks")?.addEventListener("click", () => {
+		selectedTask = undefined;
+		render();
+	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-skill]")) {
+		button.addEventListener("click", () => selectSkill(Number(button.dataset.skill)));
+	}
+	const description = appRoot.querySelector<HTMLDetailsElement>("#skill-description");
+	description?.addEventListener("toggle", () => {
+		if (description.isConnected) skillExpanded = description.open;
+	});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-panel]")) {
 		button.addEventListener("click", () => {
 			const panel = button.dataset.panel as PanelId;
@@ -891,6 +1258,7 @@ function bind(): void {
 	});
 	appRoot.querySelector("#project-capsule")?.addEventListener("click", () => {
 		activePanel = activePanel === "project" ? undefined : "project";
+		selectedTask = undefined;
 		render();
 	});
 	appRoot.querySelector("#load-traces")?.addEventListener("click", () => void loadTraces());
@@ -961,7 +1329,9 @@ function bind(): void {
 			const action = button.dataset.action;
 			const task = state.project?.tasks.find(item => item.id === taskId);
 			if (!task) return;
-			if (action === "focus") applyProject({ type: "focus", taskId, focus: !task.focused });
+			const viewed = previewSession ?? state.session;
+			if (action === "link" && viewed) applyProject({ type: "linkSession", taskId, session: viewed });
+			else if (action === "focus") applyProject({ type: "focus", taskId, focus: !task.focused });
 			else if (action === "active") applyProject({ type: "stage", taskId, stage: "active" });
 			else if (action === "review") applyProject({ type: "stage", taskId, stage: "review" });
 			else if (action === "accept") {
@@ -972,7 +1342,11 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#new-session")?.addEventListener("click", () => {
+		closePreview();
+		closeSearch();
+		const version = navigationVersion;
 		void flushDraft().then(() => {
+			if (version !== navigationVersion) return;
 			const command = newSessionCommand(state, context());
 			if (command) send(command);
 		});
@@ -983,34 +1357,32 @@ function bind(): void {
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>(".session")) {
 		button.addEventListener("click", () => {
 			const key = { presetId: button.dataset.preset ?? "", sessionId: button.dataset.session ?? "" };
-			const active = state.session?.presetId === key.presetId && state.session.sessionId === key.sessionId;
-			if (isRunning(state) && !active) {
-				// Spec §2.2: preview another session read-only instead of disturbing the run.
-				const command = readSessionCommand(state, key, context());
-				if (command) {
-					previewCommand = command.commandId;
-					send(command);
-				}
-				return;
+			closeSearch();
+			closePreview();
+			const active = sameSession(state.session, key);
+			if (!active) {
+				if (isRunning(state)) openPreview(key);
+				else activateViewedSession(key);
 			}
-			void flushDraft().then(() => {
-				const command = activateSessionCommand(state, key, context());
-				if (command) send(command);
-			});
+			render();
+			if (active) {
+				const pending = appRoot.querySelector<HTMLElement>(".interactions");
+				pending?.focus({ preventScroll: true });
+				pending?.scrollIntoView({ block: "nearest" });
+			}
 		});
 	}
 	appRoot.querySelector("#close-preview")?.addEventListener("click", () => {
-		previewSession = undefined;
-		previewEntries = [];
+		closePreview();
 		render();
 	});
 	appRoot.querySelector("#preview-activate")?.addEventListener("click", () => {
-		if (!previewSession) return;
-		void flushDraft().then(() => {
-			const command = activateSessionCommand(state, previewSession!, context());
-			if (command) send(command);
-		});
+		if (previewSession) activateViewedSession(previewSession);
 	});
+	for (const direction of ["older", "newer"] as const)
+		appRoot.querySelector(`#preview-${direction}`)?.addEventListener("click", () => {
+			if (previewSession) openPreview(previewSession, { direction });
+		});
 	appRoot.querySelector("#plan-toggle")?.addEventListener("change", event => {
 		const command = setPlanCommand(state, (event.target as HTMLInputElement).checked, context());
 		if (command) send(command);
@@ -1022,15 +1394,32 @@ function bind(): void {
 	});
 	const textarea = appRoot.querySelector<HTMLTextAreaElement>("#draft");
 	textarea?.addEventListener("input", () => {
-		if (textarea) draft = textarea.value;
+		draft = textarea.value;
+		updateSkillCursor(textarea);
 		draftDirty = true;
 		scheduleDraftSave();
+		if (currentSkills().length || appRoot.querySelector(".skill-menu")) render();
+	});
+	textarea?.addEventListener("click", () => {
+		updateSkillCursor(textarea);
+		if (currentSkills().length || appRoot.querySelector(".skill-menu")) render();
 	});
 	textarea?.addEventListener("keydown", event => {
-		// Enter while an IME composition is open selects a candidate; it must not send.
-		if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+		if (event.isComposing || composing || event.keyCode === 229) return;
+		const skills = currentSkills();
+		if (skills.length && event.key === "Escape") {
 			event.preventDefault();
-			submit();
+			skillHidden = true;
+			render();
+		} else if (skills.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+			event.preventDefault();
+			skillIndex = (skillIndex + skills.length + (event.key === "ArrowDown" ? 1 : -1)) % skills.length;
+			render();
+			document.getElementById(`skill-${skillIndex}`)?.scrollIntoView({ block: "nearest" });
+		} else if (event.key === "Enter" && !event.shiftKey) {
+			event.preventDefault();
+			if (skills.length) selectSkill(Math.min(skillIndex, skills.length - 1));
+			else submit();
 		}
 	});
 	textarea?.addEventListener("compositionstart", () => {
@@ -1038,14 +1427,18 @@ function bind(): void {
 	});
 	textarea?.addEventListener("compositionend", () => {
 		composing = false;
-		if (renderPending) {
+		draft = textarea.value;
+		draftDirty = true;
+		scheduleDraftSave();
+		updateSkillCursor(textarea);
+		if (renderPending || currentSkills().length || appRoot.querySelector(".skill-menu")) {
 			renderPending = false;
 			render();
 		}
 	});
 	appRoot.querySelector("#composer")?.addEventListener("submit", event => {
 		event.preventDefault();
-		submit();
+		if (!composing) submit();
 	});
 	appRoot.querySelector("#stop")?.addEventListener("click", () => {
 		const command = stopCommand(state, context());

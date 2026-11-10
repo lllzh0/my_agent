@@ -69,6 +69,7 @@ function fixture(overrides: { allows?: boolean; goal?: boolean; withRuntime?: bo
 	};
 	const uiState = { v: 1 as const, revision: 0, view: {}, drafts: [], updatedAt: 0 };
 	const workspace: WorkspacePort = {
+		searchSessions: async () => ({ hits: [], unreadable: 0 }),
 		cwd: () => "E:/workspace",
 		sessions: async () => sessions,
 		presets: () => [{ id: "default", label: "默认", light: false }],
