@@ -18,7 +18,7 @@ test(
 			const scope = await client.waitReady();
 			expect(scope.runtime.sessionId.length).toBeGreaterThan(0);
 			expect(scope.runtime.generation).toBe(0);
-			expect(scope.workspace.projectId).toMatch(/^[0-9a-f]{16}$/);
+			expect(scope.workspace.projectId).toMatch(/^[0-9a-f]{64}$/);
 
 			const initial = await client.snapshot();
 			expect(initial.v).toBe(1);
