@@ -5,7 +5,7 @@ import { request as httpsRequest } from "node:https";
 import * as fs from "node:fs/promises";
 const { readFile, stat } = fs;
 import * as path from "node:path";
-const { basename, extname, join, dirname, sep } = path;
+const { basename, extname, join, dirname } = path;
 import { createRequire } from "node:module";
 import { parseHTML } from "linkedom";
 import { Readability } from "@mozilla/readability";
@@ -488,7 +488,10 @@ export class Research {
 	): Promise<SourceBody & { coverage: SourceCoverage }> {
 		checkAbort(signal);
 		const fontData =
-			join(dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json")), "standard_fonts") + sep;
+			join(dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json")), "standard_fonts").replaceAll(
+				path.sep,
+				"/",
+			) + "/";
 		const loading = getDocument({
 			data: new Uint8Array(bytes),
 			isEvalSupported: false,

@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- 修复 Windows PDF 读取的字体目录结尾格式；Win/Mac 共用本地字体路径处理。
+- grep 使用有界文件并发缩短大目录搜索等待，保留路径授权、稳定分页与原超时限制。
 - 源码准备同步 GUI workspace 锁文件并构建浏览器工作台；Windows 使用系统 tar，避免 Git Bash 环境下归档安装失败。
 
 - 拒绝用长行被截断的读取结果覆盖原文件，保留原字节且不生成撤销记录（回移上游 Will Bogusz 的 [7dc946c9](https://github.com/can1357/oh-my-pi/commit/7dc946c9de900d7ad033d2bea11dc04258d6b3a3)、[25b4ab16](https://github.com/can1357/oh-my-pi/commit/25b4ab16460b80b67adb0a72629a0e2815a3d3e7)、[890cb73f](https://github.com/can1357/oh-my-pi/commit/890cb73f46ef7698f0247fc1c2911cd7afb64687)）。

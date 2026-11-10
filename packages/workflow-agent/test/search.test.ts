@@ -125,6 +125,31 @@ test("grep reads the content approved by policy rather than content collected be
 		expect(result.matches.map(row => row.line)).toEqual(["AFTER_APPROVAL"]);
 	}));
 
+test("a file replaced by an escaping link during approval cannot leak its target", () =>
+	withSearch(async ({ root, workspace }) => {
+		const target = path.join(workspace, "changed.ts");
+		const outside = path.join(root, "outside.ts");
+		await Bun.write(target, "PUBLIC_BEFORE_APPROVAL\n");
+		await Bun.write(outside, "PRIVATE_AFTER_SWAP\n");
+		const canonicalTarget = await fs.realpath(target);
+		class SwappingPolicy extends Policy {
+			override async resolvePath(input: string, kind: "read" | "write"): Promise<string> {
+				const resolved = await super.resolvePath(input, kind);
+				if (resolved === canonicalTarget) {
+					await fs.rm(target);
+					await fs.symlink(outside, target);
+				}
+				return resolved;
+			}
+		}
+		const result = await new Search(
+			new SwappingPolicy(workspace, { readRoots: [], writeRoots: [], allowNetwork: false }),
+		).grep({ pattern: "PRIVATE" });
+		expect(result.matches).toEqual([]);
+		expect(result.complete).toBe(false);
+		expect(result.skipped.denied + result.skipped.symlinks).toBeGreaterThan(0);
+	}));
+
 test("find and grep expose resumable stable pages and distinguish the final exact-size page", () =>
 	withSearch(async ({ workspace, search }) => {
 		await Bun.write(path.join(workspace, "a.ts"), "match A1\nmatch A2\n");
@@ -167,6 +192,30 @@ test("oversized files and truncated matching lines never report a complete absen
 		expect(wide).toMatchObject({ complete: false, truncated: true, nextOffset: null });
 	}));
 
+test("grep keeps stable pages across file batches and deep offsets inside a dense file", () =>
+	withSearch(async ({ workspace, search }) => {
+		await Promise.all(
+			Array.from({ length: 20 }, (_, index) =>
+				Bun.write(path.join(workspace, `${String(index).padStart(2, "0")}.ts`), `match ${index}\n`),
+			),
+		);
+		const across = await search.grep({ pattern: "match", offset: 6, limit: 7 });
+		expect(across.matches.map(row => row.line)).toEqual(
+			Array.from({ length: 7 }, (_, index) => `match ${index + 6}`),
+		);
+		expect(across).toMatchObject({ complete: false, nextOffset: 13 });
+		const last = await search.grep({ pattern: "match", offset: 13, limit: 7 });
+		expect(last.matches.map(row => row.line)).toEqual(Array.from({ length: 7 }, (_, index) => `match ${index + 13}`));
+		expect(last).toMatchObject({ complete: true, nextOffset: null, totalMatches: 20 });
+		await Bun.write(
+			path.join(workspace, "00.ts"),
+			Array.from({ length: 25 }, (_, index) => `match dense ${index}`).join("\n"),
+		);
+		const dense = await search.grep({ pattern: "match", offset: 23, limit: 3 });
+		expect(dense.matches.map(row => row.line)).toEqual(["match dense 23", "match dense 24", "match 1"]);
+		expect(dense).toMatchObject({ complete: false, nextOffset: 26 });
+	}));
+
 test("explicit forbidden and missing search roots reject rather than returning empty success", () =>
 	withSearch(async ({ root, workspace, search }) => {
 		await Bun.write(path.join(root, "outside.ts"), "outside\n");
@@ -177,25 +226,31 @@ test("explicit forbidden and missing search roots reject rather than returning e
 	}));
 
 test("unreadable files and directories mark the search incomplete instead of hiding missing evidence", () =>
-	withSearch(async ({ workspace, search }) => {
+	withSearch(async ({ workspace }) => {
 		const directory = path.join(workspace, "locked");
 		const file = path.join(workspace, "unreadable.ts");
 		await Bun.write(path.join(directory, "inside.ts"), "needle\n");
 		await Bun.write(file, "needle\n");
-		await fs.chmod(directory, 0);
-		await fs.chmod(file, 0);
-		try {
-			const result = await search.grep({ pattern: "needle", gitignore: false });
-			expect(result.matches).toEqual([]);
-			expect(result.complete).toBe(false);
-			expect(result.skipped.unreadable).toBe(2);
-			const found = await search.find({ gitignore: false });
-			expect(found.complete).toBe(false);
-			expect(found.skipped.unreadable).toBeGreaterThanOrEqual(1);
-		} finally {
-			await fs.chmod(directory, 0o700);
-			await fs.chmod(file, 0o600);
+		const blocked = await Promise.all([directory, file].map(target => fs.realpath(target)));
+		class UnreadablePolicy extends Policy {
+			override async resolvePath(input: string, kind: "read" | "write"): Promise<string> {
+				const target = await super.resolvePath(input, kind);
+				if (blocked.includes(target))
+					throw Object.assign(new Error("fixture filesystem permission denied"), { code: "EACCES" });
+				return target;
+			}
 		}
+		// chmod(0) does not deny reads on Windows or to a privileged Unix user.
+		const search = new Search(
+			new UnreadablePolicy(workspace, { readRoots: [], writeRoots: [], allowNetwork: false }),
+		);
+		const result = await search.grep({ pattern: "needle", gitignore: false });
+		expect(result.matches).toEqual([]);
+		expect(result.complete).toBe(false);
+		expect(result.skipped.unreadable).toBe(2);
+		const found = await search.find({ gitignore: false });
+		expect(found.complete).toBe(false);
+		expect(found.skipped.unreadable).toBeGreaterThanOrEqual(1);
 	}));
 
 test("invalid regex fails even when the directory has no candidate files", () =>

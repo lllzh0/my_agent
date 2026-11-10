@@ -25,6 +25,7 @@ Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](wor
 | --- | --- |
 | GUI 源码交付（11-10） | 已同步锁文件、准备入口和工作台构建；无 node_modules/dist 的独立源码目录完成冻结安装、prepare、官方 native 18.10.3 加载和离线浏览器 E2E。首轮归档提取失败及重试如实保留，见 [交付基线](verification/gui-delivery-baseline-2026-11-10.md) |
 | GUI 当前能力 | 流式聊天、会话预览、草稿、审批问答、项目任务、侧聊与轨迹已实现；项目任务尚不关联不连续消息片段。Windows headless 浏览器与真实模型审批证据见 [GUI 验收](verification/local-gui-2026-11-09.md)；GUI 隔离全流程、Mac GUI 与人工接受尚待完成 |
+| Windows PDF 与搜索（11-10） | PDF 本地字体路径和 grep 有界并发已修复；相关 31 项、真实 Host 的 620 文件 grep 用例及产品 check 通过。保留原 15 秒上限和权限检查，Mac 共用源码但实机待补，见 [最新验收](verification/windows-pdf-search-2026-11-10.md) |
 | 编辑审批、命令结果、输入与恢复 | 已实现；[共享 UI 记录](verification/approval-command-ui-2026-10-28.md)、[macOS 终端验收](verification/mac-preset-2026-10-28.md) |
 | 文件格式、撤销、摘要及压缩队列 | 已回移并审查；Mac 产品 359 pass / 16 skip / 0 fail，见 [稳定性验收](verification/upstream-stability-2026-10-28.md) |
 | Windows 最新回归与准备 | 10-30 单文件完整性标签及 PowerShell 目录修复，原路径真实隔离 1 pass / 30 断言，进程/取消/命令结果 11 pass，产品 check 通过；见 [最新验收](verification/windows-isolation-2026-10-30.md)。原专项 99 pass、宿主筛选 7 pass 及空缓存 prepare 见 [批次 1](verification/batch1-cross-platform-2026-10-29.md)，不与本轮累加 |
@@ -40,7 +41,7 @@ Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](wor
 
 ## 下一步
 
-- 处理 Windows 剩余失败：PDF 字体目录路径、POSIX shell/权限夹具、搜索时限与扩展处理器预算。修复后的定向通过不能代替完整全量；大历史与长期行为另验。
+- 处理 Windows 剩余 POSIX shell/权限夹具与扩展处理器预算，再复核完整套件；PDF 路径与 620 文件 grep 超时已定向修复。更大目录、多任务并发、大历史与长期行为另验。
 - 补 GUI 隔离全流程、Mac GUI、IME/焦点/草稿/重连人工试用；随后实现任务与不连续对话片段关联。
 - Windows 本地 MCP 隔离能力修复、其余硬件架构验收。
 - 六项真实任务的用户试用、Tavily 与长期/断网/限流验证，见 [任务验收](workflow-agent-acceptance.md)。

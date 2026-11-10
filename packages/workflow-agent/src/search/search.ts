@@ -9,6 +9,8 @@ import {
 	search as nativeSearch,
 	type GlobMatch,
 	type GrepMatch,
+	type GrepOptions,
+	type GrepResult as NativeGrepResult,
 	type ShellFilesystem,
 	type ShellFsResponse,
 } from "@oh-my-pi/pi-natives";
@@ -18,6 +20,7 @@ import { contained, type Policy } from "../policy/policy.ts";
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 const SEARCH_TIMEOUT_MS = 15_000;
+const SEARCH_BATCH_SIZE = 16;
 // Native grep may search only a prefix above this size without reporting it.
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_LINE_COLUMNS = 1000;
@@ -108,6 +111,11 @@ interface SearchScope {
 	files: GlobMatch[];
 	skipped: SkippedPaths;
 	filesystem: ShellFilesystem;
+}
+
+interface FileSearchResult {
+	file: GlobMatch;
+	result: NativeGrepResult;
 }
 
 function throwIfAborted(signal: AbortSignal): void {
@@ -224,41 +232,49 @@ export class Search {
 		let totalMatches = 0;
 		let filesSearched = 0;
 		let hasMore = false;
-		for (const file of scope.files) {
-			const target = await this.#approvedFile(scope, file, operation);
-			if (!target) continue;
-			const metadata = await untilAborted(operation, () => fs.stat(target));
-			if (metadata.size > MAX_FILE_BYTES) {
-				scope.skipped.oversized.add(target);
-				continue;
+		const query = { pattern, ignoreCase: input.ignoreCase, offset: 0, maxCount: options.limit + 1 };
+		for (let index = 0; index < scope.files.length; index += SEARCH_BATCH_SIZE) {
+			// Keep both active IO and retained match rows bounded. Settle the whole
+			// batch before returning so cancellation cannot leave unobserved tasks.
+			const batch = await Promise.allSettled(
+				scope.files
+					.slice(index, index + SEARCH_BATCH_SIZE)
+					.map(file => this.#grepFile(scope, file, query, operation)),
+			);
+			for (const entry of batch) if (entry.status === "rejected") throw entry.reason;
+			for (const entry of batch) {
+				if (entry.status !== "fulfilled" || !entry.value) continue;
+				filesSearched += entry.value.result.filesSearched;
 			}
-			throwIfAborted(operation);
-			const result = await grep({
-				path: target,
-				pattern,
-				ignoreCase: input.ignoreCase,
-				mode: GrepOutputMode.Content,
-				offset: remainingOffset,
-				maxCount: options.limit - matches.length + 1,
-				maxColumns: MAX_LINE_COLUMNS,
-				signal: operation,
-				filesystem: scope.filesystem,
-			});
-			throwIfAborted(operation);
-			filesSearched += result.filesSearched;
-			if (!result.filesSearched) {
-				scope.skipped.unreadable.add(target);
-				continue;
-			}
-			if (result.skippedOversized) scope.skipped.oversized.add(target);
-			totalMatches += result.totalMatches;
-			remainingOffset = Math.max(0, remainingOffset - result.totalMatches);
-			for (const match of result.matches) {
-				if (matches.length >= options.limit) {
-					hasMore = true;
-					break;
+			// Promise results stay in path order, regardless of IO completion order.
+			for (const entry of batch) {
+				if (entry.status !== "fulfilled" || !entry.value) continue;
+				const file = entry.value.file;
+				let result = entry.value.result;
+				let skip = remainingOffset;
+				if (remainingOffset > 0 && result.limitReached) {
+					// A dense file may have retained only its first page. Re-read it
+					// through current policy instead of retaining offset-sized arrays.
+					const resumed = await this.#grepFile(
+						scope,
+						file,
+						{ ...query, offset: remainingOffset, maxCount: options.limit - matches.length + 1 },
+						operation,
+					);
+					if (!resumed) continue;
+					result = resumed.result;
+					skip = 0;
 				}
-				matches.push({ ...match, path: file.path });
+				totalMatches += result.totalMatches;
+				remainingOffset = Math.max(0, remainingOffset - result.totalMatches);
+				for (const match of result.matches.slice(skip)) {
+					if (matches.length >= options.limit) {
+						hasMore = true;
+						break;
+					}
+					matches.push({ ...match, path: file.path });
+				}
+				if (hasMore) break;
 			}
 			if (hasMore) break;
 		}
@@ -275,6 +291,34 @@ export class Search {
 			matches,
 			filesSearched,
 		};
+	}
+
+	async #grepFile(
+		scope: SearchScope,
+		file: GlobMatch,
+		query: Pick<GrepOptions, "pattern" | "ignoreCase" | "offset" | "maxCount">,
+		signal: AbortSignal,
+	): Promise<FileSearchResult | undefined> {
+		const target = await this.#approvedFile(scope, file, signal);
+		if (!target) return undefined;
+		const metadata = await untilAborted(signal, () => fs.stat(target));
+		if (metadata.size > MAX_FILE_BYTES) {
+			scope.skipped.oversized.add(target);
+			return undefined;
+		}
+		throwIfAborted(signal);
+		const result = await grep({
+			...query,
+			path: target,
+			mode: GrepOutputMode.Content,
+			maxColumns: MAX_LINE_COLUMNS,
+			signal,
+			filesystem: scope.filesystem,
+		});
+		throwIfAborted(signal);
+		if (!result.filesSearched) scope.skipped.unreadable.add(target);
+		if (result.skippedOversized) scope.skipped.oversized.add(target);
+		return { file, result };
 	}
 
 	#excluded(target: string): boolean {
