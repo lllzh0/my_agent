@@ -19,7 +19,7 @@ export interface ToolAccessRequest {
 	arguments: Record<string, unknown>;
 }
 
-export type ToolAccessApprover = (request: ToolAccessRequest) => Promise<ToolAccessDecision>;
+export type ToolAccessApprover = (request: ToolAccessRequest, signal?: AbortSignal) => Promise<ToolAccessDecision>;
 
 const mcpTools = new Set(["mcp_list", "mcp_call", "import_mcp_source"]);
 const jobTools = new Set(["job_output", "job_stop"]);
@@ -47,10 +47,13 @@ export class TemporaryTools {
 	}
 
 	setApprover(approver: ToolAccessApprover): void {
-		this.#access.setApprover(request => {
+		this.#access.setApprover((request, signal) => {
 			const args = request.details.arguments;
 			if (args === null || typeof args !== "object" || Array.isArray(args)) return Promise.resolve("deny");
-			return approver({ tool: request.key, reason: request.reason, arguments: args as Record<string, unknown> });
+			return approver(
+				{ tool: request.key, reason: request.reason, arguments: args as Record<string, unknown> },
+				signal,
+			);
 		}, "tool");
 	}
 

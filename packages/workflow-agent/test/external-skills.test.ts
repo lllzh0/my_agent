@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { discoverExternalSkills } from "../src/skills/external";
-import { fixture } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 async function skill(directory: string, name: string) {
 	await Bun.write(
@@ -77,51 +77,55 @@ for (const scenario of [
 	"ui",
 	"ui-same-directory",
 ]) {
-	test(`external skill import: ${scenario}`, async () => {
-		const f = await fixture();
-		try {
-			await skill(path.join(f.root, "source/first"), "first");
-			await skill(path.join(f.root, "source/second"), "second");
-			await skill(path.join(f.root, "source/duplicate"), "first");
-			await Bun.write(path.join(f.root, "source/first/references/example.txt"), "SUPPORT_FILE");
-			await Bun.write(path.join(f.root, "source/broken/SKILL.md"), "---\nname: [\n---\n");
-			await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
-			const child = Bun.spawn(
-				[
-					process.execPath,
-					path.join(import.meta.dir, "external-skills-worker.ts"),
-					JSON.stringify({ root: f.root, home: f.home, cwd: f.cwd, scenario }),
-				],
-				{
-					env: {
-						PATH: process.env.PATH,
-						HOME: f.root,
-						TERM: "dumb",
-						PRODUCT_TEST_KEY: "fake-local-key",
-						PI_CONFIG_DIR: path.relative(f.root, path.join(f.home, "omp")),
-						PI_CODING_AGENT_DIR: path.join(f.home, "omp/agent"),
-						PI_NATIVES_DIR: path.join(f.home, "natives"),
-						OMP_APP_NAME: "my-agent",
-						OMP_PROFILE: "",
-						PI_PROFILE: "",
+	test(
+		`external skill import: ${scenario}`,
+		async () => {
+			const f = await fixture();
+			try {
+				await skill(path.join(f.root, "source/first"), "first");
+				await skill(path.join(f.root, "source/second"), "second");
+				await skill(path.join(f.root, "source/duplicate"), "first");
+				await Bun.write(path.join(f.root, "source/first/references/example.txt"), "SUPPORT_FILE");
+				await Bun.write(path.join(f.root, "source/broken/SKILL.md"), "---\nname: [\n---\n");
+				await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
+				const child = Bun.spawn(
+					[
+						process.execPath,
+						path.join(import.meta.dir, "external-skills-worker.ts"),
+						JSON.stringify({ root: f.root, home: f.home, cwd: f.cwd, scenario }),
+					],
+					{
+						env: {
+							PATH: process.env.PATH,
+							HOME: f.root,
+							TERM: "dumb",
+							PRODUCT_TEST_KEY: "fake-local-key",
+							PI_CONFIG_DIR: path.relative(f.root, path.join(f.home, "omp")),
+							PI_CODING_AGENT_DIR: path.join(f.home, "omp/agent"),
+							PI_NATIVES_DIR: path.join(f.home, "natives"),
+							OMP_APP_NAME: "my-agent",
+							OMP_PROFILE: "",
+							PI_PROFILE: "",
+						},
+						stdout: "pipe",
+						stderr: "pipe",
 					},
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			);
-			const [code, stderr] = await Promise.all([
-				child.exited,
-				new Response(child.stderr).text(),
-				new Response(child.stdout).text(),
-			]);
-			expect(code, stderr).toBe(0);
-			if (scenario === "copy" || scenario === "link") {
-				expect(f.requests).toHaveLength(2);
-				expect(JSON.stringify(f.requests[0].messages)).toContain("selected skill with support files");
-				expect(JSON.stringify(f.requests[1].messages)).not.toContain("selected skill with support files");
+				);
+				const [code, stderr] = await Promise.all([
+					child.exited,
+					new Response(child.stderr).text(),
+					new Response(child.stdout).text(),
+				]);
+				expect(code, stderr).toBe(0);
+				if (scenario === "copy" || scenario === "link") {
+					expect(f.requests).toHaveLength(2);
+					expect(JSON.stringify(f.requests[0].messages)).toContain("selected skill with support files");
+					expect(JSON.stringify(f.requests[1].messages)).not.toContain("selected skill with support files");
+				}
+			} finally {
+				await f.close();
 			}
-		} finally {
-			await f.close();
-		}
-	}, 30000);
+		},
+		HOST_TEST_TIMEOUT,
+	);
 }

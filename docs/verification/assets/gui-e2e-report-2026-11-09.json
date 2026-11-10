@@ -1,0 +1,143 @@
+{
+  "ok": true,
+  "startedAt": "2026-11-09T09:48:12.065Z",
+  "durationMs": 56815,
+  "platform": "win32",
+  "results": [
+    {
+      "name": "启动 --gui 实例",
+      "ok": true,
+      "detail": "http://127.0.0.1:54290/"
+    },
+    {
+      "name": "托管构建后的工作台页面",
+      "ok": true
+    },
+    {
+      "name": "一次性票据兑换会话令牌",
+      "ok": true
+    },
+    {
+      "name": "WebSocket 快照",
+      "ok": true,
+      "detail": "epoch=01a1bfb5 cursor=2 project=e777b27747ea5a9e models=1"
+    },
+    {
+      "name": "新建会话",
+      "ok": true,
+      "detail": "01a1bfb5-f6b7-7000-99ec-ae27db55f0e0"
+    },
+    {
+      "name": "真实对话回合",
+      "ok": true,
+      "detail": "离线演示已运行。当前使用 OMP 的本地模拟回复，不产生模型请求费用。可输入 /agent 查看产品状态；退出后正常启动"
+    },
+    {
+      "name": "停止主回答",
+      "ok": true,
+      "detail": "chat.stop → idle"
+    },
+    {
+      "name": "重连获取新快照",
+      "ok": true,
+      "detail": "cursor=17"
+    },
+    {
+      "name": "重连后无重复执行",
+      "ok": true,
+      "detail": "保留游标=14"
+    },
+    {
+      "name": "会话列表",
+      "ok": true,
+      "detail": "2 个"
+    },
+    {
+      "name": "切换会话",
+      "ok": true,
+      "detail": "01a1bfb5-e98b-7000-bf23-59178eee3682"
+    },
+    {
+      "name": "项目任务创建与人工验收",
+      "ok": true,
+      "detail": "revision +2"
+    },
+    {
+      "name": "草稿保存与删除",
+      "ok": true,
+      "detail": "revision=1"
+    },
+    {
+      "name": "轨迹列表",
+      "ok": true,
+      "detail": "0 条"
+    },
+    {
+      "name": "侧聊回合",
+      "ok": true,
+      "detail": "离线演示已运行。当前使用 OMP 的本地模拟回复，不产生模型请求费用。可输入 /"
+    },
+    {
+      "name": "控制租约",
+      "ok": true,
+      "detail": "第二窗口只读 → 显式接管"
+    },
+    {
+      "name": "工具审批/拒绝",
+      "ok": true,
+      "skipped": true,
+      "detail": "离线演示模型不产生工具调用；受控模型/MCP 下另行验收"
+    },
+    {
+      "name": "浏览器: 页面认证与连接",
+      "ok": true
+    },
+    {
+      "name": "浏览器: 发送消息并收到回复",
+      "ok": true,
+      "detail": "助手\n17:49:05\n离线演示已运行。当前使用 OMP 的本地模拟回复，不产生模型请求费用。可输入 /agent 查看"
+    },
+    {
+      "name": "浏览器: 1440px 无横向溢出",
+      "ok": true
+    },
+    {
+      "name": "浏览器: 1024px 无横向溢出",
+      "ok": true
+    },
+    {
+      "name": "浏览器: 768px 无横向溢出",
+      "ok": true
+    },
+    {
+      "name": "浏览器: 明暗模式切换",
+      "ok": true,
+      "detail": "rgb(246, 246, 247) → rgb(23, 23, 26)"
+    },
+    {
+      "name": "浏览器: 工作台截图",
+      "ok": true,
+      "detail": "E:\\myagent\\.cache\\gui-e2e-1794217747053.png"
+    }
+  ],
+  "browser": {
+    "steps": [
+      {
+        "name": "浏览器: 页面认证与连接",
+        "ok": true
+      },
+      {
+        "name": "浏览器: 发送消息并收到回复",
+        "ok": true,
+        "detail": "助手\n17:49:05\n离线演示已运行。当前使用 OMP 的本地模拟回复，不产生模型请求费用。可输入 /agent 查看"
+      }
+    ],
+    "widths": {
+      "768": true,
+      "1024": true,
+      "1440": true
+    },
+    "darkMode": true,
+    "screenshot": "E:\\myagent\\.cache\\gui-e2e-1794217747053.png"
+  }
+}

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { RunState } from "../runtime/state";
 import type { ApprovalMode } from "../policy/policy";
+import { applyApprovalMode } from "../control/permissions";
 
 export function permissionLabel(mode: ApprovalMode): string {
 	return mode === "full" ? "完整授权 · 无沙箱" : mode === "auto" ? "自动授权" : "手动授权";
@@ -38,20 +39,9 @@ export async function selectPermissions(
 		mode = choice === labels[0] ? "manual" : choice === labels[1] ? "auto" : "full";
 	}
 	ensureIdle();
-	if (state.jobs.hasActiveJobs) throw new Error("后台任务正在运行，未切换授权方式");
-	// A server launched in full mode must not survive a return to sandboxed mode.
-	await Promise.all(state.mcp.status().map(entry => state.mcp.disconnect(entry.name)));
-	ensureIdle();
-	if (state.jobs.hasActiveJobs) throw new Error("后台任务正在运行，未切换授权方式");
-	state.policy.setApprovalMode(mode);
-	state.sandbox.fullAccess = mode === "full";
+	await applyApprovalMode(state, mode, {
+		ensureIdle,
+		notify: message => ctx.ui.notify(message, "info"),
+	});
 	updateProductStatus(state, ctx);
-	ctx.ui.notify(
-		mode === "full"
-			? "本会话已完整授权：不再逐项批准，命令不使用沙箱，可访问工作区外文件和网络。重启后不会继承。"
-			: mode === "auto"
-				? "自动授权已启用：普通操作自动批准；高风险、判断不清或审核失败时询问你。审核会增加模型请求。"
-				: "手动授权已启用：副作用需要逐项批准。",
-		"info",
-	);
 }

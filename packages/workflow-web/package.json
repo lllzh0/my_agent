@@ -1,0 +1,22 @@
+{
+	"name": "@my-agent/workflow-web",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"description": "Local browser workbench for the My Agent GUI",
+	"scripts": {
+		"build": "rm -rf dist && bun build ./index.html --outdir=dist --minify",
+		"dev": "bun ./index.html",
+		"test": "bun test test",
+		"check": "oxlint src test && oxfmt --check src test && tsgo --noEmit"
+	},
+	"dependencies": {
+		"@my-agent/workflow-ui-protocol": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/bun": "catalog:",
+		"@typescript/native-preview": "catalog:",
+		"oxlint": "catalog:",
+		"oxfmt": "catalog:"
+	}
+}

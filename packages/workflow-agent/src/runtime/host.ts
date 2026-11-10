@@ -31,6 +31,7 @@ import { TemporaryMcp } from "../mcp/temporary";
 import runtimeSystemTemplate from "../prompts/runtime-system.md" with { type: "text" };
 import { readSessionSnapshot } from "./session-snapshot";
 import { PreparedTranscript } from "../presets/prepared-transcript";
+import type { ProductUI } from "../control/interactions";
 
 export interface HostOptions {
 	home: string;
@@ -47,6 +48,8 @@ export interface HostOptions {
 	plan?: boolean;
 	onAllocated?: (id: string, file: string) => void;
 	prepared?: boolean;
+	/** Non-terminal interaction surface; absent keeps the original terminal behavior. */
+	ui?: ProductUI;
 }
 export interface Host extends CreateAgentSessionResult {
 	state: RunState;
@@ -135,6 +138,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			workflow: activeRuntime.workflow,
 			turn: "initial",
 			snapshotWritable: false,
+			ui: options.ui,
 		};
 		const closed = Promise.withResolvers<void>();
 		state.traces = new ModelTraces(() => state);

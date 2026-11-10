@@ -13,7 +13,7 @@ export interface AccessRequest {
 	details: Record<string, unknown>;
 }
 
-export type AccessApprover = (request: AccessRequest) => Promise<AccessDecision>;
+export type AccessApprover = (request: AccessRequest, signal?: AbortSignal) => Promise<AccessDecision>;
 
 export interface AccessGrant {
 	kind: AccessKind;
@@ -103,7 +103,7 @@ export class TemporaryAccess {
 			assertCurrent();
 			if (this.has(request.kind, request.key, request.fingerprint)) return "enabled";
 			const approver = this.#kindApprovers.get(request.kind) ?? this.#approver;
-			const decision = await approver(structuredClone(request));
+			const decision = await approver(structuredClone(request), operationSignal);
 			assertCurrent();
 			if (decision === "run") this.grant(request.kind, request.key, request.fingerprint);
 			return decision === "once" || decision === "run" ? decision : "deny";

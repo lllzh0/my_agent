@@ -1,0 +1,207 @@
+import * as path from "node:path";
+import type { RuntimeScope, SideChatReplyWire } from "@my-agent/workflow-ui-protocol";
+import { atomicJson } from "../storage";
+import { ProjectCorruptFileError, readJsonDocument } from "../project/files";
+
+export const SIDE_CHAT_FILE = "sidechats.json";
+const SIDE_CHAT_SCHEMA_VERSION = 1;
+
+/** The worker only needs the ephemeral-turn capability of the live session. */
+export interface SideChatSession {
+	runEphemeralTurn(options: {
+		promptText: string;
+		tools?: false;
+		history?: readonly unknown[];
+		conversationKey?: string;
+		signal?: AbortSignal;
+	}): Promise<{ replyText: string; assistantMessage: unknown }>;
+}
+
+export interface SideChatRecord {
+	channelId: string;
+	scope: RuntimeScope;
+	prompt: string;
+	replyText: string;
+	at: number;
+}
+
+interface ChannelState {
+	history: unknown[];
+	conversationKey: string;
+	turns: number;
+	controller?: AbortController;
+}
+
+function sameScope(left: RuntimeScope, right: RuntimeScope): boolean {
+	return (
+		left.projectId === right.projectId &&
+		left.presetId === right.presetId &&
+		left.sessionId === right.sessionId &&
+		left.generation === right.generation
+	);
+}
+
+function scopeError(message: string): Error {
+	return Object.assign(new Error(message), { code: "stale_scope" });
+}
+
+/**
+ * Read-only side conversations bound to one runtime source. Every channel keeps
+ * its own conversation key and detached history, so A's side chat can never
+ * inherit B's context; cancellation/failure rotates the key before a retry so a
+ * provider lineage is never resumed after it was aborted.
+ */
+export class SideChatService {
+	readonly #session: SideChatSession;
+	readonly #scope: () => RuntimeScope;
+	readonly #dir: string;
+	#channels = new Map<string, ChannelState>();
+	#active?: { channelKey: string; controller: AbortController };
+	#records?: SideChatRecord[];
+	#loadError?: string;
+
+	constructor(options: { session: SideChatSession; scope: () => RuntimeScope; dir: string }) {
+		this.#session = options.session;
+		this.#scope = options.scope;
+		this.#dir = options.dir;
+	}
+
+	get file(): string {
+		return path.join(this.#dir, SIDE_CHAT_FILE);
+	}
+
+	get loadError(): string | undefined {
+		return this.#loadError;
+	}
+
+	#channel(scope: RuntimeScope, channelId: string): ChannelState {
+		// The scope is part of the key: A's side conversation can never be resumed
+		// from B just because the browser reused the same channel label.
+		const key = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
+		let channel = this.#channels.get(key);
+		if (!channel) {
+			channel = {
+				history: [],
+				conversationKey: `${key}:0`,
+				turns: 0,
+			};
+			this.#channels.set(key, channel);
+		}
+		return channel;
+	}
+
+	#rotate(scope: RuntimeScope, channelId: string): void {
+		const key = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
+		const channel = this.#channels.get(key);
+		if (!channel) return;
+		channel.turns++;
+		channel.conversationKey = `${key}:${channel.turns}`;
+	}
+
+	async #loadRecords(): Promise<SideChatRecord[]> {
+		if (this.#records) return this.#records;
+		try {
+			const read = await readJsonDocument(this.file);
+			if (read.missing) this.#records = [];
+			else {
+				const data = read.value as { schemaVersion?: unknown; records?: unknown };
+				if (data?.schemaVersion !== SIDE_CHAT_SCHEMA_VERSION || !Array.isArray(data.records))
+					throw new Error("旁问记录结构无效");
+				this.#records = data.records.filter(
+					(record): record is SideChatRecord =>
+						typeof record === "object" &&
+						record !== null &&
+						typeof (record as SideChatRecord).channelId === "string" &&
+						typeof (record as SideChatRecord).replyText === "string",
+				);
+			}
+		} catch (error) {
+			this.#records = [];
+			this.#loadError = error instanceof ProjectCorruptFileError ? error.message : "旁问记录不可读，已跳过历史记录";
+		}
+		return this.#records;
+	}
+
+	async list(channelId?: string, scope?: RuntimeScope): Promise<SideChatRecord[]> {
+		const records = await this.#loadRecords();
+		const scoped = scope ? records.filter(record => sameScope(record.scope, scope)) : records;
+		return channelId ? scoped.filter(record => record.channelId === channelId) : [...scoped];
+	}
+
+	last(channelId: string): SideChatRecord | undefined {
+		return this.#records?.findLast(record => record.channelId === channelId);
+	}
+
+	async submit(
+		scope: RuntimeScope,
+		channelId: string,
+		prompt: string,
+		signal?: AbortSignal,
+	): Promise<SideChatReplyWire> {
+		if (!sameScope(scope, this.#scope())) throw scopeError("旁问来源已变化；请重新打开侧聊");
+		const text = prompt.trim();
+		if (!text) throw Object.assign(new Error("旁问内容不能为空"), { code: "invalid" });
+		const channelKey = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
+		const channel = this.#channel(scope, channelId);
+		if (this.#active) throw Object.assign(new Error("已有侧聊请求在进行中；先停止或等待完成"), { code: "invalid" });
+		if (channel.controller) throw Object.assign(new Error("该侧聊已有进行中的请求"), { code: "invalid" });
+
+		const controller = new AbortController();
+		const onAbort = () => controller.abort();
+		if (signal) {
+			if (signal.aborted) controller.abort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		}
+		channel.controller = controller;
+		this.#active = { channelKey, controller };
+		try {
+			const result = await this.#session.runEphemeralTurn({
+				promptText: text,
+				tools: false,
+				history: [...channel.history],
+				conversationKey: channel.conversationKey,
+				signal: controller.signal,
+			});
+			channel.history.push({ role: "user", content: text, timestamp: Date.now() }, result.assistantMessage);
+			const record: SideChatRecord = {
+				channelId,
+				scope,
+				prompt: text,
+				replyText: result.replyText,
+				at: Date.now(),
+			};
+			const records = await this.#loadRecords();
+			records.push(record);
+			if (!this.#loadError)
+				await atomicJson(this.file, { schemaVersion: SIDE_CHAT_SCHEMA_VERSION, records }).catch(() => {});
+			return {
+				channelId,
+				conversationKey: channel.conversationKey,
+				replyText: result.replyText,
+				at: record.at,
+				scope,
+			};
+		} catch (error) {
+			// Never resume an aborted/failed provider lineage.
+			this.#rotate(scope, channelId);
+			throw error;
+		} finally {
+			channel.controller = undefined;
+			this.#active = undefined;
+			signal?.removeEventListener("abort", onAbort);
+		}
+	}
+
+	async stop(scope: RuntimeScope, channelId: string): Promise<void> {
+		const channelKey = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
+		if (this.#active?.channelKey === channelKey) {
+			this.#active.controller.abort();
+			this.#active = undefined;
+		}
+		const channel = this.#channels.get(channelKey);
+		if (!channel) return;
+		channel.controller?.abort();
+		channel.controller = undefined;
+		this.#rotate(scope, channelId);
+	}
+}

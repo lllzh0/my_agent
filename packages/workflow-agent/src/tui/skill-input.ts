@@ -2,10 +2,7 @@ import type { Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import type { AutocompleteProvider } from "@oh-my-pi/pi-tui";
 
 /** A skill command occupies the leading token; prose and shell expressions stay text. */
-export function parseProductSkill(text: string): { name: string; args: string } | undefined {
-	const match = /^[ \t]*\$([a-zA-Z0-9_][a-zA-Z0-9_./:-]*)(?:\s+([\s\S]*))?$/.exec(text.trimEnd());
-	if (match) return { name: match[1], args: (match[2] ?? "").trim() };
-}
+export { parseProductSkill } from "../control/input";
 
 export function createSkillAutocompleteProvider(
 	current: AutocompleteProvider,

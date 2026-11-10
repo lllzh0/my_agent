@@ -1,0 +1,172 @@
+import { expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { ProjectStore, projectSummary } from "../src/project/store";
+import type { ProjectCommand, ProjectSnapshot } from "../src/project/types";
+
+async function fixture(): Promise<{ home: string; workspace: string; store: ProjectStore; root: string }> {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "project-store-"));
+	const home = path.join(root, "home");
+	const workspace = path.join(root, "workspace");
+	await fs.mkdir(workspace, { recursive: true });
+	return { root, home, workspace, store: await ProjectStore.open(home, workspace) };
+}
+
+async function created(store: ProjectStore, title: string): Promise<ProjectSnapshot> {
+	return store.apply({ type: "create", title }, (await store.read()).revision);
+}
+
+test("a missing project file reads as an empty versioned snapshot", async () => {
+	const { root, store } = await fixture();
+	try {
+		const snapshot = await store.read();
+		expect(snapshot).toMatchObject({ schemaVersion: 1, revision: 0, tasks: [] });
+		expect(snapshot.projectId).toMatch(/^[0-9a-f]{64}$/);
+		expect(store.dir).toBe(path.join(root, "home", "projects", snapshot.projectId));
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("tasks get a stable id and only a human acceptance with evidence marks them done", async () => {
+	const { root, store } = await fixture();
+	try {
+		const create = await created(store, " 接入登录 ");
+		const taskId = create.tasks[0]!.id;
+		expect(create.tasks[0]).toMatchObject({ title: "接入登录", stage: "queued", focus: false, revision: 1 });
+
+		const active = await store.apply({ type: "stage", taskId, stage: "active" }, create.revision);
+		expect(active.tasks[0]?.stage).toBe("active");
+		expect(active.tasks[0]?.id).toBe(taskId);
+
+		await expect(
+			store.apply({ type: "accept", taskId, evidence: { kind: "user", summary: "  " } }, active.revision),
+		).rejects.toMatchObject({ code: "invalid" });
+		await expect(
+			store.apply(
+				{
+					type: "accept",
+					taskId,
+					evidence: { kind: "agent", summary: "模型说完成了" },
+				} as unknown as ProjectCommand,
+				active.revision,
+			),
+		).rejects.toMatchObject({ code: "invalid" });
+
+		const accepted = await store.apply(
+			{ type: "accept", taskId, evidence: { kind: "user", summary: "用户确认通过" } },
+			active.revision,
+		);
+		expect(accepted.tasks[0]?.stage).toBe("done");
+		expect(accepted.tasks[0]?.evidence).toEqual([{ kind: "user", summary: "用户确认通过", at: expect.any(Number) }]);
+		expect(projectSummary(accepted)).toMatchObject({ total: 1, done: 1 });
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a fourth focus entry is rejected and leaves the stored snapshot unchanged", async () => {
+	const { root, store } = await fixture();
+	try {
+		let snapshot = await store.read();
+		for (let index = 0; index < 4; index++) snapshot = await created(store, `任务 ${index}`);
+		for (let index = 0; index < 3; index++)
+			snapshot = await store.apply(
+				{ type: "focus", taskId: snapshot.tasks[index]!.id, focus: true },
+				snapshot.revision,
+			);
+		const before = snapshot.revision;
+		await expect(
+			store.apply({ type: "focus", taskId: snapshot.tasks[3]!.id, focus: true }, snapshot.revision),
+		).rejects.toMatchObject({ code: "invalid" });
+		const reread = await store.read();
+		expect(reread.revision).toBe(before);
+		expect(reread.tasks.filter(task => task.focus)).toHaveLength(3);
+		expect(projectSummary(reread).focused).toBe(3);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("session links keep the task id, deduplicate and allow other presets", async () => {
+	const { root, store } = await fixture();
+	try {
+		const create = await created(store, "跨会话任务");
+		const taskId = create.tasks[0]!.id;
+		const linked = await store.apply(
+			{
+				type: "linkSession",
+				taskId,
+				session: { presetId: "default", sessionId: "session-1" },
+			},
+			create.revision,
+		);
+		const again = await store.apply(
+			{
+				type: "linkSession",
+				taskId,
+				session: { presetId: "default", sessionId: "session-1" },
+			},
+			linked.revision,
+		);
+		expect(again.tasks[0]?.sessions).toHaveLength(1);
+		const otherPreset = await store.apply(
+			{ type: "linkSession", taskId, session: { presetId: "coding", sessionId: "session-2" } },
+			again.revision,
+		);
+		expect(otherPreset.tasks[0]?.id).toBe(taskId);
+		expect(otherPreset.tasks[0]?.sessions.map(link => link.presetId)).toEqual(["default", "coding"]);
+		const unlinked = await store.apply(
+			{ type: "unlinkSession", taskId, session: { presetId: "default", sessionId: "session-1" } },
+			otherPreset.revision,
+		);
+		expect(unlinked.tasks[0]?.sessions.map(link => link.sessionId)).toEqual(["session-2"]);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a stale expectedRevision conflicts without overwriting the newer snapshot", async () => {
+	const { root, workspace, store } = await fixture();
+	try {
+		const first = await created(store, "任务 A");
+		const second = await ProjectStore.open(path.join(root, "home"), workspace);
+		await expect(second.apply({ type: "create", title: "任务 B" }, first.revision - 1)).rejects.toMatchObject({
+			code: "conflict",
+			current: { revision: 1 },
+		});
+		const reread = await store.read();
+		expect(reread.tasks.map(task => task.title)).toEqual(["任务 A"]);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a corrupt project file is preserved and blocks writes instead of being cleared", async () => {
+	const { root, store } = await fixture();
+	try {
+		const file = path.join(store.dir, "project.json");
+		await Bun.write(file, "{not json");
+		await expect(store.read()).rejects.toMatchObject({ code: "corrupt", preservedPath: expect.any(String) });
+		await expect(store.apply({ type: "create", title: "x" }, 0)).rejects.toMatchObject({ code: "corrupt" });
+		expect(await Bun.file(file).text()).toBe("{not json");
+		expect(await Bun.file(`${file}`).text()).toBe("{not json");
+		const preserved = (await fs.readdir(store.dir)).filter(name => name.includes(".corrupt-"));
+		expect(preserved).toHaveLength(1);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("canonical workspace paths share one project directory", async () => {
+	const { root, store } = await fixture();
+	try {
+		const messy = path.join(root, "workspace", "..", "workspace") + path.sep;
+		const other = await ProjectStore.open(path.join(root, "home"), messy);
+		expect(other.projectId).toBe(store.projectId);
+		expect(other.dir).toBe(store.dir);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});

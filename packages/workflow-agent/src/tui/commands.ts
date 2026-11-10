@@ -5,6 +5,7 @@ import { parseSkillInvocation } from "@oh-my-pi/pi-coding-agent/extensibility/sk
 import { replaceTabs, type SlashCommand } from "@oh-my-pi/pi-tui";
 import { prompt } from "@oh-my-pi/pi-utils";
 import type { RunState } from "../runtime/state";
+import { parseProductCommand } from "../control/input";
 import type { Change } from "../changes/journal";
 import { latestFileTurn, restoreFileChanges } from "../changes/undo";
 import { redact } from "../storage";
@@ -103,13 +104,7 @@ export function productCommandCatalog(_state: Pick<RunState, "resources">): Slas
 	return [...commands];
 }
 
-export function parseProductCommand(text: string): { name: string; args: string } | undefined {
-	// Directory paths and dotted filenames are prompts. Keep colon-form commands
-	// classified as commands even when their arguments contain paths: OMP also
-	// accepts /name:args, so passing those through could invoke an unadapted builtin.
-	const match = /^\/([a-zA-Z0-9_-]+(?::[^\s]*)?)(?:\s+([\s\S]*))?$/.exec(text.trim());
-	if (match) return { name: match[1], args: (match[2] ?? "").trim() };
-}
+export { parseProductCommand } from "../control/input";
 
 export async function showProductData(ctx: ExtensionContext, title: string, data: unknown): Promise<void> {
 	await ctx.ui.editor(title, replaceTabs(typeof data === "string" ? data : JSON.stringify(redact(data), null, 2)));

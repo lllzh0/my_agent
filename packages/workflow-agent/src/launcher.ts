@@ -16,7 +16,7 @@ try {
 	const { values, positionals } = parseArgs({
 		strict: false,
 		allowPositionals: true,
-		options: { ...CLI_OPTIONS, template: { type: "string" }, clear: { type: "boolean" } },
+		options: { ...CLI_OPTIONS, gui: { type: "boolean" }, template: { type: "string" }, clear: { type: "boolean" } },
 	});
 	const cwd = path.resolve(typeof values.cwd === "string" ? values.cwd : (process.env.MY_AGENT_CWD ?? process.cwd()));
 	const home = path.resolve(
@@ -42,7 +42,48 @@ try {
 	if (selectedPreset && selectedPreset !== "legacy" && ["setup", "restore-config"].includes(positionals[0]))
 		throw new Error("共享配置管理请在不带 --preset 的入口执行。");
 	if (selectedPreset && selectedPreset !== "legacy") await readPreset(home, selectedPreset);
-	if (!values.print && !values.help && !positionals.length && process.stdin.isTTY) {
+	if (values.gui === true) {
+		if (positionals.length) throw new Error("--gui 不与子命令混用");
+		// The GUI service process does not import the SDK; it spawns a preset-scoped worker itself.
+		const guiPreset =
+			typeof values.preset === "string"
+				? values.preset
+				: selectedPreset && selectedPreset !== "legacy"
+					? selectedPreset
+					: undefined;
+		const appRoot = path.join(home, "omp");
+		const child = Bun.spawn([process.execPath, "--no-env-file", path.join(import.meta.dir, "gui/server-main.ts")], {
+			cwd,
+			stdin: "ignore",
+			stdout: "inherit",
+			stderr: "inherit",
+			env: {
+				...process.env,
+				MY_AGENT_HOME: home,
+				MY_AGENT_CWD: cwd,
+				...(guiPreset ? { MY_AGENT_GUI_PRESET: guiPreset } : {}),
+				...(typeof values.resume === "string" ? { MY_AGENT_GUI_RESUME: values.resume } : {}),
+				...(typeof values.permissions === "string" ? { MY_AGENT_GUI_PERMISSIONS: values.permissions } : {}),
+				MY_AGENT_GUI_LIGHT: values.light === true ? "1" : "0",
+				MY_AGENT_GUI_DEMO: values.demo === true ? "1" : "0",
+				MY_AGENT_GUI_PLAN: "0",
+				PI_CONFIG_DIR: path.relative(os.homedir(), appRoot),
+				PI_CONFIG_FILES: "",
+				PI_CODING_AGENT_DIR: path.join(appRoot, "agent"),
+				PI_NATIVES_DIR: path.join(home, "natives"),
+				OMP_PROFILE: "",
+				PI_PROFILE: "",
+				OMP_APP_NAME: "my-agent",
+			},
+		});
+		const terminate = () => child.kill("SIGTERM");
+		process.once("SIGTERM", terminate);
+		try {
+			process.exitCode = await child.exited;
+		} finally {
+			process.removeListener("SIGTERM", terminate);
+		}
+	} else if (!values.print && !values.help && !positionals.length && process.stdin.isTTY) {
 		let first = true;
 		const children = new Set<HandoffPeer>();
 		const lifetime = new AbortController();

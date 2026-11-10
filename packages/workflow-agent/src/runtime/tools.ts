@@ -19,6 +19,7 @@ import { digest } from "../storage";
 import { changePreview } from "../changes/preview";
 import { resourceDisabled } from "./resources";
 import { toolDescriptions } from "./tool-prompts";
+import { productUIFromExtensionContext } from "../control/interactions";
 import readDescription from "../prompts/tool-read.md" with { type: "text" };
 import mcpListDescription from "../prompts/tool-mcp-list.md" with { type: "text" };
 import mcpCallDescription from "../prompts/tool-mcp-call.md" with { type: "text" };
@@ -503,13 +504,15 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 		label: "询问用户",
 		description: toolDescriptions.description7,
 		parameters: Type.Object({ question: Type.String(), options: Type.Optional(Type.Array(Type.String())) }),
-		async execute(_id, input, _signal, _update, ctx: ExtensionContext) {
-			if (!ctx.hasUI) throw new Error("需要用户回答；当前非交互模式无法继续该问题");
-			const answer = input.options?.length
-				? await ctx.ui.select(input.question, [...input.options.slice(0, 4), "输入自己的回答"])
-				: await ctx.ui.input(input.question);
-			if (!answer) throw new Error("问题未获回答，不能推定批准");
-			return result(answer === "输入自己的回答" ? ((await ctx.ui.input(input.question)) ?? "未回答") : answer);
+		async execute(_id, input, signal, _update, ctx: ExtensionContext) {
+			const ui = state.ui ?? (ctx.hasUI ? productUIFromExtensionContext(ctx) : undefined);
+			if (!ui) throw new Error("需要用户回答；当前非交互模式无法继续该问题");
+			const answer = await ui.askQuestion(
+				{ question: input.question, options: input.options },
+				signal ?? new AbortController().signal,
+			);
+			if (answer.status !== "answered") throw new Error("问题未获回答，不能推定批准");
+			return result(answer.value);
 		},
 	});
 	pi.registerTool({

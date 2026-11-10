@@ -1,0 +1,290 @@
+import type {
+	ApprovalMode,
+	CommandResult,
+	GoalSnapshot,
+	GuiCommand,
+	GuiInteractionAnswer,
+	GuiSnapshot,
+	JobSummary,
+	ModelSelection,
+	ModelSummaryWire,
+	PendingInteraction,
+	ProjectApplyCommandWire,
+	ProjectSnapshotWire,
+	ResourceSummary,
+	RuntimeScope,
+	RuntimeStatus,
+	SessionKey,
+	SessionSummary,
+	SideChatReplyWire,
+	TraceCompareWire,
+	TraceDetailWire,
+	TraceSummaryWire,
+	TranscriptPage,
+	UiStateUpdateWire,
+	WorkspaceScope,
+	WorkspaceUiStateWire,
+} from "@my-agent/workflow-ui-protocol";
+
+/** Workspace-level services the controller calls without owning their implementations. */
+export interface WorkspacePort {
+	cwd(): string;
+	sessions(): Promise<SessionSummary[]>;
+	presets(): GuiSnapshot["workspace"]["presets"];
+	resources(): ResourceSummary[];
+	tracesEnabled(): boolean;
+	newSession(): Promise<void>;
+	activateSession(key: SessionKey): Promise<void>;
+	readSession(key: SessionKey, cursor?: string): Promise<TranscriptPage>;
+	selectPreset(presetId: string): Promise<void>;
+	jobs(): JobSummary[];
+	jobOutput(jobId: string, cursor?: number): { text: string; cursor: number; truncated: boolean };
+	stopJob(jobId: string): Promise<void>;
+	pending(): PendingInteraction[];
+	answer(requestId: string, scope: RuntimeScope, answer: GuiInteractionAnswer): Promise<void>;
+	revokeResource(kind: "tool" | "skill" | "mcp", key: string): Promise<void>;
+	project(): Promise<ProjectSnapshotWire>;
+	applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire>;
+	ui(): Promise<WorkspaceUiStateWire>;
+	saveUi(update: UiStateUpdateWire, expectedRevision: number): Promise<WorkspaceUiStateWire>;
+	models(): ModelSummaryWire[];
+	traces(): Promise<TraceSummaryWire[]>;
+	traceRead(id: string): Promise<TraceDetailWire>;
+	traceCompare(left: string, right: string): Promise<TraceCompareWire>;
+}
+
+/** Runtime-level services; absent until a runtime has been activated. */
+export interface RuntimePort {
+	scope(): RuntimeScope;
+	status(): RuntimeStatus;
+	model(): ModelSelection | undefined;
+	plan(): boolean;
+	permissions(): ApprovalMode;
+	goal(): GoalSnapshot | undefined;
+	submit(text: string): Promise<{ admitted: boolean; error?: string }>;
+	stop(): Promise<void>;
+	pauseGoal(): Promise<void>;
+	dropGoal(): Promise<void>;
+	setPlan(plan: boolean): void;
+	setPermissions(mode: ApprovalMode): Promise<void>;
+	selectModel(model: ModelSelection): Promise<void>;
+	setTracesEnabled(enabled: boolean): void;
+	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire>;
+	sidechatStop(channelId: string): Promise<void>;
+}
+
+export interface GuiControllerDeps {
+	projectId: string;
+	/** Monotonic per server lifetime; the browser discards older events. */
+	serverEpoch(): string;
+	/** Cursor of the last event the snapshot reflects. */
+	cursor(): number;
+	/** Control lease check; the server owns lease transitions. */
+	allowsController(controllerId: string): boolean;
+	workspace: WorkspacePort;
+	/** Undefined before any runtime is activated. */
+	runtime(): RuntimePort | undefined;
+}
+
+export type CommandFailureCode = "lease_lost" | "stale_scope" | "unsupported" | "refused" | "internal";
+
+class CommandFailure extends Error {
+	readonly code: CommandFailureCode;
+
+	constructor(code: CommandFailureCode, message: string) {
+		super(message);
+		this.name = "CommandFailure";
+		this.code = code;
+	}
+}
+
+function fail(code: CommandFailureCode, message: string): never {
+	throw new CommandFailure(code, message);
+}
+
+/**
+ * Dispatches browser commands against the live product. Every command is
+ * re-authorized here: the server never trusts the browser's scope, lease or
+ * buttons. Unsupported methods fail explicitly instead of falling through.
+ */
+export class GuiController {
+	#deps: GuiControllerDeps;
+
+	constructor(deps: GuiControllerDeps) {
+		this.#deps = deps;
+	}
+
+	async snapshot(): Promise<GuiSnapshot> {
+		const workspace = this.#deps.workspace;
+		const runtime = this.#deps.runtime();
+		return {
+			v: 1,
+			serverEpoch: this.#deps.serverEpoch(),
+			cursor: this.#deps.cursor(),
+			workspace: {
+				projectId: this.#deps.projectId,
+				cwd: workspace.cwd(),
+				sessions: await workspace.sessions(),
+				presets: workspace.presets(),
+				resources: workspace.resources(),
+				tracesEnabled: workspace.tracesEnabled(),
+				models: workspace.models(),
+			},
+			...(runtime
+				? {
+						runtime: {
+							scope: runtime.scope(),
+							session: { presetId: runtime.scope().presetId, sessionId: runtime.scope().sessionId },
+							status: runtime.status(),
+							...(runtime.model() ? { model: runtime.model() } : {}),
+							plan: runtime.plan(),
+							permissions: runtime.permissions(),
+							jobs: workspace.jobs(),
+							...(runtime.goal() ? { goal: runtime.goal() } : {}),
+						},
+					}
+				: {}),
+			pending: workspace.pending(),
+		};
+	}
+
+	async execute(command: GuiCommand): Promise<CommandResult> {
+		const base = { commandId: command.commandId };
+		try {
+			if (!this.#deps.allowsController(command.controllerId)) fail("lease_lost", "控制租约已失效；请先接管界面控制");
+			const data = await this.#dispatch(command);
+			return { ...base, ok: true, ...(data === undefined ? {} : { data }) };
+		} catch (error) {
+			if (error instanceof CommandFailure) return { ...base, ok: false, code: error.code, message: error.message };
+			const external = (error as { code?: unknown } | null)?.code;
+			if (typeof external === "string" && ["conflict", "corrupt", "invalid", "restart_required"].includes(external))
+				return {
+					...base,
+					ok: false,
+					code: external,
+					message: error instanceof Error ? error.message : String(error),
+				};
+			return {
+				...base,
+				ok: false,
+				code: "internal",
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async #dispatch(command: GuiCommand): Promise<Record<string, unknown> | undefined> {
+		if (command.target.kind === "workspace") {
+			this.#assertWorkspaceScope(command.target);
+			return this.#dispatchWorkspace(command);
+		}
+		const runtime = this.#deps.runtime() ?? fail("stale_scope", "当前没有已激活的运行会话");
+		this.#assertRuntimeScope(command.target, runtime.scope());
+		return this.#dispatchRuntime(command, runtime);
+	}
+
+	#assertWorkspaceScope(target: WorkspaceScope): void {
+		if (target.projectId !== this.#deps.projectId) fail("stale_scope", "工作区已变化；请重新读取快照");
+	}
+
+	#assertRuntimeScope(target: RuntimeScope, current: RuntimeScope): void {
+		if (
+			target.projectId !== current.projectId ||
+			target.presetId !== current.presetId ||
+			target.sessionId !== current.sessionId ||
+			target.generation !== current.generation
+		)
+			fail("stale_scope", "运行会话已变化；旧作用域不能继续操作");
+	}
+
+	async #dispatchWorkspace(command: GuiCommand): Promise<Record<string, unknown> | undefined> {
+		const workspace = this.#deps.workspace;
+		switch (command.type) {
+			case "sessions.list":
+				return { sessions: await workspace.sessions() };
+			case "sessions.read":
+				return { page: await workspace.readSession(command.session, command.cursor) };
+			case "sessions.new":
+				await workspace.newSession();
+				return undefined;
+			case "sessions.activate":
+				await workspace.activateSession(command.session);
+				return undefined;
+			case "presets.select":
+				await workspace.selectPreset(command.presetId);
+				return undefined;
+			case "resources.read":
+				return { resources: workspace.resources() };
+			case "resources.revoke":
+				await workspace.revokeResource(command.kind, command.key);
+				return undefined;
+			case "jobs.list":
+				return { jobs: workspace.jobs() };
+			case "jobs.output": {
+				const page = workspace.jobOutput(command.jobId, command.cursor);
+				return { text: page.text, cursor: page.cursor, truncated: page.truncated };
+			}
+			case "jobs.stop":
+				await workspace.stopJob(command.jobId);
+				return undefined;
+			case "project.read":
+				return { project: await workspace.project() };
+			case "project.apply":
+				return {
+					project: await workspace.applyProject(command.command, command.expectedRevision),
+				};
+			case "ui.read":
+				return { ui: await workspace.ui() };
+			case "ui.save":
+				return { ui: await workspace.saveUi(command.update, command.expectedRevision) };
+			case "traces.list":
+				return { traces: await workspace.traces() };
+			case "traces.read":
+				return { trace: await workspace.traceRead(command.traceId) };
+			case "traces.compare":
+				return { comparison: await workspace.traceCompare(command.left, command.right) };
+		}
+	}
+
+	async #dispatchRuntime(command: GuiCommand, runtime: RuntimePort): Promise<Record<string, unknown> | undefined> {
+		switch (command.type) {
+			case "chat.submit": {
+				const receipt = await runtime.submit(command.text);
+				if (!receipt.admitted) fail("refused", receipt.error ?? "消息未被接纳；草稿已保留");
+				return { admitted: true };
+			}
+			case "chat.stop":
+				await runtime.stop();
+				return undefined;
+			case "goal.read": {
+				const goal = runtime.goal();
+				return goal ? { goal } : {};
+			}
+			case "goal.pause":
+				await runtime.pauseGoal();
+				return undefined;
+			case "goal.drop":
+				await runtime.dropGoal();
+				return undefined;
+			case "interaction.answer":
+				fail("unsupported", "交互答复由服务器交互代理处理，不走控制器命令");
+			case "model.select":
+				await runtime.selectModel(command.model);
+				return undefined;
+			case "mode.setPlan":
+				runtime.setPlan(command.plan);
+				return undefined;
+			case "permissions.set":
+				await runtime.setPermissions(command.mode);
+				return undefined;
+			case "traces.setEnabled":
+				runtime.setTracesEnabled(command.enabled);
+				return undefined;
+			case "sidechat.submit":
+				return { sidechat: await runtime.sidechatSubmit(command.channelId, command.prompt) };
+			case "sidechat.stop":
+				await runtime.sidechatStop(command.channelId);
+				return undefined;
+		}
+	}
+}

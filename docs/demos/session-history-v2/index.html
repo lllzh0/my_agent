@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<meta name="referrer" content="no-referrer" />
+		<link rel="icon" href="data:," />
+		<title>墨线 · 长对话的三种读法</title>
+		<link rel="stylesheet" href="app.css" />
+		<script src="../session-history/fixture.js" defer></script>
+		<script src="../session-history/model.js" defer></script>
+		<script src="app.js" defer></script>
+	</head>
+	<body>
+		<main class="study">
+			<header class="study-head">
+				<div>
+					<p class="eyebrow">MY AGENT / READING STUDIES</p>
+					<h1>回到任务，仍在对话里。</h1>
+				</div>
+				<a class="old-study" href="../session-history/index.html">上一版方案 ↗</a>
+			</header>
+			<div class="variant-tabs" role="tablist" aria-label="GUI 方案">
+				<button
+					id="tab-resume"
+					type="button"
+					role="tab"
+					aria-controls="app"
+					aria-selected="true"
+					data-variant="resume"
+				>
+					<strong>主线便笺</strong><span>先找回下一步 <i>推荐</i></span>
+				</button>
+				<button
+					id="tab-digest"
+					type="button"
+					role="tab"
+					aria-controls="app"
+					aria-selected="false"
+					data-variant="digest"
+				>
+					<strong>按任务阅读</strong><span>把分散的轮次放在一起</span>
+				</button>
+				<button
+					id="tab-margin"
+					type="button"
+					role="tab"
+					aria-controls="app"
+					aria-selected="false"
+					data-variant="margin"
+				>
+					<strong>沿途标记</strong><span>保持时间流，轻量定位</span>
+				</button>
+			</div>
+			<section id="app" class="app" role="tabpanel" aria-labelledby="tab-resume" data-variant="resume">
+				<header class="chrome">
+					<div class="brand">
+						<span class="brand-mark" aria-hidden="true">墨</span><strong>My Agent</strong
+						><span class="slash">/</span><span>本地数据工具</span>
+					</div>
+					<span class="session-tag">同一会话 · 10 轮</span>
+				</header>
+				<div class="session-title">
+					<div>
+						<span class="eyebrow">SESSION</span>
+						<h2>实现持久化与数据导入</h2>
+					</div>
+					<span class="local-status"><span aria-hidden="true">●</span> 本地示例</span>
+				</div>
+				<div class="view-toolbar" id="view-toolbar"></div>
+				<div class="return-bar" id="return-bar" hidden>
+					<span id="return-label">正在查看历史原文</span
+					><button id="return-reading" type="button">返回刚才的位置 ↩</button>
+				</div>
+				<div class="reader-layout">
+					<div id="conversation" class="conversation" role="region" aria-label="会话阅读区" tabindex="0"></div>
+					<nav class="margin-rail" id="margin-rail" aria-label="任务与轮次的沿途标记" hidden></nav>
+					<section class="note" id="note" aria-label="任务回看便笺" hidden>
+						<header class="note-head">
+							<span>这段对话的便笺</span><button type="button" id="note-close" aria-label="关闭便笺">×</button>
+						</header>
+						<nav id="note-tasks" aria-label="选择回看任务"></nav>
+						<div id="note-body"></div>
+						<footer>预览历史 · 不改变当前执行任务</footer>
+					</section>
+				</div>
+				<div class="composer">
+					<span class="composer-placeholder">继续聊你的任务…</span>
+					<div>
+						<span>DeepSeek V4.1 Flash <span class="composer-divider">/</span> 最高思考</span
+						><span class="readonly-label">预览模式</span
+						><button type="button" disabled aria-label="示例不发送消息">↑</button>
+					</div>
+				</div>
+				<footer class="app-foot">
+					<span>原始对话始终保留</span><button type="button" id="latest">最新位置 ↓</button>
+				</footer>
+			</section>
+			<footer class="study-foot">
+				<p id="variant-caption"></p>
+				<p class="boundary">虚构数据 · 只演示同一 session 的回看，不连接模型或真实记忆。</p>
+				<a href="README.md">设计取舍与帖子参考 ↗</a>
+			</footer>
+		</main>
+		<dialog id="artifact-dialog" aria-labelledby="artifact-title">
+			<form method="dialog"><button class="dialog-close" aria-label="关闭产物摘要">×</button></form>
+			<p class="eyebrow">ARTIFACT / 示例摘要</p>
+			<h3 id="artifact-title">重复写入修复</h3>
+			<p>来源与原始 ID 组成唯一键；只处理明确的重复冲突。</p>
+			<div class="artifact-files"><code>storage.ts</code><code>storage.test.ts</code></div>
+			<p class="artifact-proof">同一份样例导入两次，仍为 10 条；不同记录可继续新增。</p>
+			<div class="artifact-sources">
+				<button type="button" data-jump="u09">#9 约束决策 ↗</button
+				><button type="button" data-jump="u10">#10 验证结果 ↗</button>
+			</div>
+			<small>虚构会话的结果摘要，不是工作区文件或真实测试报告。</small>
+		</dialog>
+		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+	</body>
+</html>

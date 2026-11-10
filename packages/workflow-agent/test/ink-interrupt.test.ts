@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal";
-import { fixture } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 for (const control of ["escape", "palette"] as const)
 	test.skipIf(process.platform === "win32")(
@@ -79,5 +79,5 @@ for (const control of ["escape", "palette"] as const)
 				await f.close();
 			}
 		},
-		30000,
+		HOST_TEST_TIMEOUT,
 	);

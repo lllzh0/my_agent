@@ -1,0 +1,932 @@
+/**
+ * GUI worker: the process that owns the product Host and the SDK.
+ *
+ * The server/supervisor parent never imports the SDK; it talks to this worker
+ * over node-style IPC with a one-shot token. The browser reaches these commands
+ * only through the server, which re-validates every message.
+ */
+import * as path from "node:path";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type {
+	CommandResult,
+	GoalSnapshot,
+	GuiEvent,
+	GuiInteractionAnswer,
+	ModelSelection,
+	ModelSummaryWire,
+	ProjectApplyCommandWire,
+	ProjectSnapshotWire,
+	ResourceSummary,
+	RuntimeScope,
+	RuntimeSnapshot,
+	RuntimeStatus,
+	SessionKey,
+	SessionSummary,
+	SideChatReplyWire,
+	TraceCompareWire,
+	TraceDetailWire,
+	TraceSummaryWire,
+	TranscriptEntry,
+	UiStateUpdateWire,
+	WorkspaceUiStateWire,
+} from "@my-agent/workflow-ui-protocol";
+import { ProjectStore } from "../project/store";
+import { UiStateStore } from "../project/ui-state";
+import type { ProjectCommand, ProjectSnapshot, UiStateUpdate, WorkspaceUiState } from "../project/types";
+import { SideChatService, type SideChatSession } from "./sidechat";
+import { TraceService } from "./trace";
+import { listPresets } from "../presets/store";
+import { ProductActions } from "../control/actions";
+import { classifyProductInput } from "../control/input";
+import { applyApprovalMode } from "../control/permissions";
+import { openHost, type Host } from "../runtime/host";
+import { GuiController, type RuntimePort, type WorkspacePort } from "./controller";
+import { listSessions, readTranscriptPage, resolveSessionFile, type SessionRoot } from "./history";
+import { InteractionBroker, type InteractionRequest } from "./interaction-broker";
+import { jobSummaries, transcriptEntriesFromMessages } from "./projection";
+import {
+	GUI_WORKER_TOKEN_ENV,
+	parseWorkerMessage,
+	type WorkerMessage,
+	type WorkerReplyPayload,
+	type WorkerScopeInfo,
+} from "./worker-protocol";
+
+export const GUI_WORKER_READY_TIMEOUT_MS = process.platform === "win32" ? 240_000 : 60_000;
+
+export interface WorkerSettings {
+	token: string;
+	home: string;
+	cwd: string;
+	preset?: string;
+	resume?: string;
+	light: boolean;
+	demo: boolean;
+	permissions?: "manual" | "auto" | "full";
+	plan: boolean;
+}
+
+export function settingsFromEnvironment(): WorkerSettings {
+	const token = process.env[GUI_WORKER_TOKEN_ENV]?.trim();
+	if (!token) throw new Error(`缺少 ${GUI_WORKER_TOKEN_ENV}；GUI worker 只能由服务进程启动`);
+	const home = process.env.MY_AGENT_HOME;
+	const cwd = process.env.MY_AGENT_CWD;
+	if (!home || !cwd) throw new Error("GUI worker 缺少 MY_AGENT_HOME/MY_AGENT_CWD");
+	const preset = process.env.MY_AGENT_GUI_PRESET?.trim() || undefined;
+	const permissions = process.env.MY_AGENT_GUI_PERMISSIONS?.trim();
+	return {
+		token,
+		home: path.resolve(home),
+		cwd: path.resolve(cwd),
+		...(preset ? { preset } : {}),
+		...(process.env.MY_AGENT_GUI_RESUME?.trim() ? { resume: process.env.MY_AGENT_GUI_RESUME.trim() } : {}),
+		light: process.env.MY_AGENT_GUI_LIGHT === "1",
+		demo: process.env.MY_AGENT_GUI_DEMO === "1",
+		...(permissions === "manual" || permissions === "auto" || permissions === "full" ? { permissions } : {}),
+		plan: process.env.MY_AGENT_GUI_PLAN === "1",
+	};
+}
+
+function projectWire(snapshot: ProjectSnapshot): ProjectSnapshotWire {
+	return {
+		v: 1,
+		projectId: snapshot.projectId,
+		workspace: snapshot.workspace,
+		revision: snapshot.revision,
+		updatedAt: snapshot.updatedAt,
+		tasks: snapshot.tasks.map(task => ({
+			id: task.id,
+			title: task.title,
+			...(task.description === undefined ? {} : { description: task.description }),
+			stage: task.stage,
+			focused: task.focus,
+			acceptance: task.acceptance,
+			evidence: task.evidence.map(item => ({ kind: item.kind, summary: item.summary, at: item.at })),
+			sessions: task.sessions.map(link => ({ presetId: link.presetId, sessionId: link.sessionId })),
+			...(task.waiting ? { waiting: { kind: task.waiting.kind, reason: task.waiting.reason } } : {}),
+			updatedAt: task.updatedAt,
+			revision: task.revision,
+		})),
+	};
+}
+
+function projectCommandOf(command: ProjectApplyCommandWire): ProjectCommand {
+	return structuredClone(command) as ProjectCommand;
+}
+
+function uiWire(state: WorkspaceUiState): WorkspaceUiStateWire {
+	return {
+		v: 1,
+		revision: state.revision,
+		view: state.view,
+		drafts: state.drafts.map(entry => ({ key: entry.key, text: entry.text, updatedAt: entry.updatedAt })),
+		updatedAt: state.updatedAt,
+	};
+}
+
+function uiUpdateOf(update: UiStateUpdateWire): UiStateUpdate {
+	return structuredClone(update) as UiStateUpdate;
+}
+
+/** Sends validated envelopes to the supervising parent and assigns event seqs. */
+class WorkerChannel {
+	readonly #token: string;
+	readonly #epoch = Bun.randomUUIDv7();
+	#seq = 0;
+
+	constructor(token: string) {
+		this.#token = token;
+	}
+
+	get epoch(): string {
+		return this.#epoch;
+	}
+
+	get seq(): number {
+		return this.#seq;
+	}
+
+	send(reply: WorkerReplyPayload): void {
+		process.send?.({ ...reply, v: 1, token: this.#token });
+	}
+
+	event<T extends string, P>(target: GuiEvent["target"], type: T, payload: P): void {
+		this.#seq++;
+		const event = { v: 1, serverEpoch: this.#epoch, seq: this.#seq, target, type, payload } as unknown as GuiEvent;
+		this.send({ type: "event", event });
+	}
+}
+
+/**
+ * Turns headless product surfaces (approvals, ask_user, notices) into pending
+ * browser interactions. It waits for the host's runtime scope before accepting
+ * the first request.
+ */
+class WorkerInteractions {
+	readonly #channel: WorkerChannel;
+	readonly #waiting: Promise<void>;
+	#resolveReady!: () => void;
+	#broker?: InteractionBroker;
+	#lastPending = new Set<string>();
+
+	constructor(channel: WorkerChannel) {
+		this.#channel = channel;
+		this.#waiting = new Promise(resolve => {
+			this.#resolveReady = resolve;
+		});
+	}
+
+	attach(scope: RuntimeScope): InteractionBroker {
+		if (this.#broker) this.#broker.close("stale");
+		const broker = new InteractionBroker(scope);
+		this.#broker = broker;
+		broker.subscribe(() => this.#emitPending(scope));
+		this.#resolveReady();
+		this.#emitPending(scope);
+		return broker;
+	}
+
+	get broker(): InteractionBroker | undefined {
+		return this.#broker;
+	}
+
+	async request(input: InteractionRequest, signal?: AbortSignal): Promise<GuiInteractionAnswer | undefined> {
+		await this.#waiting;
+		const broker = this.#broker;
+		if (!broker) return undefined;
+		const outcome = await broker.request(input, signal);
+		return outcome.status === "answered" ? outcome.answer : undefined;
+	}
+
+	#emitPending(scope: RuntimeScope): void {
+		const pending = this.#broker?.pending() ?? [];
+		const now = new Set(pending.map(item => item.requestId));
+		for (const requestId of this.#lastPending) {
+			if (!now.has(requestId)) this.#channel.event(scope, "interaction.settled", { requestId });
+		}
+		for (const item of pending) {
+			if (!this.#lastPending.has(item.requestId)) this.#channel.event(item.scope, "interaction", item);
+		}
+		this.#lastPending = now;
+	}
+}
+
+class WorkerRuntime implements RuntimePort {
+	readonly #host: Host;
+	readonly #scope: () => RuntimeScope;
+	readonly #actions: ProductActions;
+	readonly #sidechat: SideChatService;
+	readonly #channel: WorkerChannel;
+	#changed: () => void = () => {};
+
+	constructor(
+		host: Host,
+		scope: () => RuntimeScope,
+		actions: ProductActions,
+		sidechat: SideChatService,
+		channel: WorkerChannel,
+	) {
+		this.#host = host;
+		this.#scope = scope;
+		this.#actions = actions;
+		this.#sidechat = sidechat;
+		this.#channel = channel;
+	}
+
+	/** Lets the worker owner refresh runtime/workspace projections after mutations. */
+	set onChanged(listener: () => void) {
+		this.#changed = listener;
+	}
+
+	scope(): RuntimeScope {
+		return this.#scope();
+	}
+
+	status(): RuntimeStatus {
+		return this.#host.session.isStreaming ? "running" : "idle";
+	}
+
+	model(): ModelSelection | undefined {
+		const choice = this.#host.state.models?.current();
+		return choice ? { provider: choice.provider, id: choice.id } : undefined;
+	}
+
+	plan(): boolean {
+		return this.#host.state.policy.mode === "plan";
+	}
+
+	permissions(): "manual" | "auto" | "full" {
+		return this.#host.state.policy.approvalMode;
+	}
+
+	goal(): GoalSnapshot | undefined {
+		const state = this.#host.session.getGoalModeState();
+		if (!state?.enabled || !state.goal) return undefined;
+		const raw = String(state.goal.status);
+		const status: GoalSnapshot["status"] =
+			raw === "complete" ? "completed" : raw === "paused" ? "paused" : raw === "dropped" ? "dropped" : "active";
+		return {
+			objective: state.goal.objective,
+			status,
+			tokensUsed: state.goal.tokensUsed,
+			...(state.goal.tokenBudget === undefined ? {} : { tokenBudget: state.goal.tokenBudget }),
+		};
+	}
+
+	async submit(text: string): Promise<{ admitted: boolean; error?: string }> {
+		const decision = classifyProductInput(
+			{ text, source: "interactive" },
+			{
+				commands: new Set<string>(),
+				selectedSkills: this.#host.state.resources.skills.map(item => item.name),
+				availableSkills: (this.#host.state.skillAccess?.list() ?? [])
+					.filter(item => !item.error)
+					.map(item => item.name),
+			},
+		);
+		switch (decision.kind) {
+			case "handled":
+				return { admitted: false, error: decision.notice?.message ?? "该命令只在终端可用；输入已保留" };
+			case "menu":
+				return { admitted: false, error: "终端菜单只能在终端界面打开；输入已保留" };
+			case "command":
+				return {
+					admitted: false,
+					error: `命令 /${decision.command.name} 只在终端可用；输入已保留，未发送模型请求。`,
+				};
+			case "skill":
+				return { admitted: false, error: "技能调用暂时只支持终端；输入已保留，未发送模型请求。" };
+			case "prompt":
+				if (decision.userTask) this.#host.state.policy.setUserTask(decision.userTask);
+				return this.#actions.submit({ text: decision.text, source: "gui" });
+		}
+	}
+
+	async stop(): Promise<void> {
+		await this.#actions.stop();
+	}
+
+	async pauseGoal(): Promise<void> {
+		await this.#host.session.goalRuntime.pauseGoal();
+	}
+
+	async dropGoal(): Promise<void> {
+		await this.#host.session.goalRuntime.dropGoal();
+	}
+
+	setPlan(plan: boolean): void {
+		// A goal owns the objective across turns; switching the plan boundary
+		// mid-goal would let it silently bypass the read-only contract.
+		const goal = this.#host.session.getGoalModeState();
+		if (goal?.enabled) throw new Error("目标仍启用；先暂停或完成目标再切换计划模式");
+		this.#host.state.policy.mode = plan ? "plan" : "execute";
+		this.#host.state.policy.clearGrants();
+		this.#changed();
+	}
+
+	async setPermissions(mode: "manual" | "auto" | "full"): Promise<void> {
+		await applyApprovalMode(this.#host.state, mode, {
+			ensureIdle: () => {
+				if (this.status() !== "idle") throw new Error("回答仍在运行；先停止或等待完成再切换授权方式");
+			},
+			notify: message =>
+				this.#channel.event({ kind: "workspace", projectId: this.scope().projectId }, "notice", {
+					message,
+					level: "info",
+				}),
+		});
+		this.#changed();
+	}
+
+	async selectModel(model: ModelSelection): Promise<void> {
+		const models = this.#host.state.models;
+		if (!models) throw new Error("当前运行没有模型控制器");
+		await models.select(`${model.provider}/${model.id}`);
+		this.#changed();
+	}
+
+	setTracesEnabled(enabled: boolean): void {
+		this.#host.state.traces?.setEnabled(enabled);
+		this.#changed();
+	}
+
+	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire> {
+		return this.#sidechat.submit(this.#scope(), channelId, prompt);
+	}
+
+	sidechatStop(channelId: string): Promise<void> {
+		return this.#sidechat.stop(this.scope(), channelId);
+	}
+}
+
+class WorkerWorkspace implements WorkspacePort {
+	readonly #host: Host;
+	readonly #channel: WorkerChannel;
+	readonly #projectId: string;
+	readonly #presetId: () => string;
+	readonly #interactions: WorkerInteractions;
+	readonly #onActivated: () => void;
+	readonly #traceService: TraceService;
+	#storesReady?: Promise<{ project: ProjectStore; ui: UiStateStore }>;
+	#generation = 0;
+	#changed: () => void = () => {};
+
+	constructor(
+		host: Host,
+		channel: WorkerChannel,
+		projectId: string,
+		presetId: () => string,
+		interactions: WorkerInteractions,
+		onActivated: () => void,
+		traceService: TraceService,
+	) {
+		this.#host = host;
+		this.#channel = channel;
+		this.#projectId = projectId;
+		this.#presetId = presetId;
+		this.#interactions = interactions;
+		this.#onActivated = onActivated;
+		this.#traceService = traceService;
+	}
+
+	get generation(): number {
+		return this.#generation;
+	}
+
+	set onChanged(listener: () => void) {
+		this.#changed = listener;
+	}
+
+	workspaceScope(): { kind: "workspace"; projectId: string } {
+		return { kind: "workspace", projectId: this.#projectId };
+	}
+
+	scope(): RuntimeScope {
+		return {
+			kind: "runtime",
+			projectId: this.#projectId,
+			presetId: this.#presetId(),
+			sessionId: this.#host.state.sessionId,
+			generation: this.#generation,
+		};
+	}
+
+	#root(): SessionRoot {
+		return {
+			sessionDir: this.#host.state.sessionDirectory ?? path.join(this.#host.state.home, "sessions"),
+			blobRoots: [],
+		};
+	}
+
+	#activateGeneration(): void {
+		this.#generation++;
+		this.#interactions.attach(this.scope());
+		void this.#emitTranscriptReplace();
+		this.#onActivated();
+	}
+
+	/**
+	 * Activation changes the session the browser shows; a replace frame makes the
+	 * previous transcript impossible to confuse with the new one. The page may be
+	 * absent for a blank session, in which case the runtime event clears it.
+	 */
+	async #emitTranscriptReplace(): Promise<void> {
+		try {
+			const page = await readTranscriptPage({
+				root: this.#root(),
+				key: { presetId: this.#presetId(), sessionId: this.#host.state.sessionId },
+			});
+			this.#channel.event(this.scope(), "transcript.replace", page);
+		} catch {
+			this.#channel.event(this.scope(), "transcript.replace", {
+				v: 1,
+				session: { presetId: this.#presetId(), sessionId: this.#host.state.sessionId },
+				cursor: null,
+				entries: [],
+			});
+		}
+	}
+
+	cwd(): string {
+		return this.#host.state.cwd;
+	}
+
+	sessions(): Promise<SessionSummary[]> {
+		return listSessions(this.#root(), this.#presetId(), this.#host.state.sessionId);
+	}
+
+	presets(): { id: string; label: string; light: boolean }[] {
+		const current = this.#presetId();
+		return [{ id: current, label: current, light: this.#host.state.light }];
+	}
+
+	resources(): ResourceSummary[] {
+		const summaries: ResourceSummary[] = [];
+		for (const tool of this.#host.state.toolAccess?.list() ?? [])
+			summaries.push({
+				kind: "tool",
+				key: tool.name,
+				enabled: tool.enabled,
+				temporary: tool.temporary,
+				label: tool.label,
+			});
+		for (const entry of this.#host.state.resources.entries) {
+			if (entry.kind !== "skill") continue;
+			const name = entry.name ?? path.basename(entry.path, path.extname(entry.path));
+			summaries.push({ kind: "skill", key: name, enabled: entry.selected, temporary: false, label: name });
+		}
+		return summaries;
+	}
+
+	tracesEnabled(): boolean {
+		return this.#host.state.traces?.enabled ?? false;
+	}
+
+	async newSession(): Promise<void> {
+		await this.#host.state.sessions?.startNew();
+		this.#activateGeneration();
+		this.#changed();
+	}
+
+	async activateSession(key: SessionKey): Promise<void> {
+		if (key.presetId !== this.#presetId()) throw new Error("会话不属于当前预设；请使用终端交接切换预设");
+		const states = this.#host.state.sessions;
+		if (!states) throw new Error("当前运行没有会话控制器");
+		const target = this.#root();
+		const file = await resolveSessionFile(target, key.sessionId);
+		await states.resume(file);
+		this.#activateGeneration();
+		this.#changed();
+	}
+
+	readSession(key: SessionKey, cursor?: string) {
+		if (key.presetId !== this.#presetId()) throw new Error("会话不属于当前预设；请使用终端交接切换预设");
+		return readTranscriptPage({
+			root: this.#root(),
+			key: { presetId: this.#presetId(), sessionId: key.sessionId },
+			cursor,
+		});
+	}
+
+	async selectPreset(): Promise<void> {
+		throw Object.assign(new Error("预设切换需要终端交接；请用终端或重新启动 --gui 切换预设"), {
+			code: "restart_required",
+		});
+	}
+
+	models(): ModelSummaryWire[] {
+		return (
+			this.#host.state.models?.list().map(choice => ({
+				key: choice.key,
+				provider: choice.provider,
+				id: choice.id,
+				label: choice.label,
+				configured: choice.configured,
+			})) ?? []
+		);
+	}
+
+	traces(): Promise<TraceSummaryWire[]> {
+		return this.#traceService.list();
+	}
+
+	traceRead(id: string): Promise<TraceDetailWire> {
+		return this.#traceService.read(id);
+	}
+
+	traceCompare(left: string, right: string): Promise<TraceCompareWire> {
+		return this.#traceService.compare(left, right);
+	}
+
+	jobs() {
+		return jobSummaries(this.#host.state.jobs.list());
+	}
+
+	jobOutput(jobId: string, cursor?: number) {
+		return this.#host.state.jobs.output(jobId, cursor);
+	}
+
+	async stopJob(jobId: string): Promise<void> {
+		await this.#host.state.jobs.stop(jobId);
+		this.#changed();
+	}
+	pending() {
+		return this.#interactions.broker?.pending() ?? [];
+	}
+
+	async answer(requestId: string, scope: RuntimeScope, answer: GuiInteractionAnswer): Promise<void> {
+		const broker = this.#interactions.broker;
+		if (!broker) throw new Error("当前没有待处理的交互请求");
+		broker.answer(requestId, scope, answer);
+	}
+
+	async cancelInteraction(requestId: string): Promise<void> {
+		const broker = this.#interactions.broker;
+		if (!broker) return;
+		broker.cancel(requestId);
+	}
+
+	async revokeResource(kind: "tool" | "skill" | "mcp", key: string): Promise<void> {
+		if (kind === "tool") this.#host.state.toolAccess?.revoke(key);
+		else if (kind === "skill") this.#host.state.skillAccess?.revoke(key);
+		else throw new Error("MCP 临时授权撤销尚未接入本地 GUI");
+		this.#changed();
+	}
+
+	async #stores(): Promise<{
+		project: ProjectStore;
+		ui: UiStateStore;
+	}> {
+		this.#storesReady ??= Promise.all([
+			ProjectStore.open(this.#host.state.home, this.#host.state.cwd),
+			UiStateStore.open(this.#host.state.home, this.#host.state.cwd),
+		]).then(([project, ui]) => ({ project, ui }));
+		return this.#storesReady;
+	}
+
+	async project(): Promise<ProjectSnapshotWire> {
+		return projectWire(await (await this.#stores()).project.read());
+	}
+
+	async applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire> {
+		const snapshot = projectWire(
+			await (await this.#stores()).project.apply(projectCommandOf(command), expectedRevision),
+		);
+		this.#channel.event(this.workspaceScope(), "project", snapshot);
+		return snapshot;
+	}
+
+	async ui(): Promise<WorkspaceUiStateWire> {
+		return uiWire(await (await this.#stores()).ui.read());
+	}
+
+	async saveUi(update: UiStateUpdateWire, expectedRevision: number): Promise<WorkspaceUiStateWire> {
+		const state = uiWire(await (await this.#stores()).ui.save(uiUpdateOf(update), expectedRevision));
+		this.#channel.event(this.workspaceScope(), "ui", state);
+		return state;
+	}
+
+	async presetsAvailable(): Promise<{ id: string; label: string; light: boolean }[]> {
+		const items = await listPresets(this.#host.state.home);
+		return items.map(item => ({ id: item.id, label: item.name ?? item.id, light: false }));
+	}
+}
+
+function truncateJson(value: unknown): string {
+	const text = JSON.stringify(value);
+	return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+}
+
+export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvironment()): Promise<void> {
+	const channel = new WorkerChannel(settings.token);
+	const interactions = new WorkerInteractions(channel);
+
+	const approve = async (
+		request: { tool: string; kind: string; target: string; parameters?: Record<string, unknown> },
+		signal?: AbortSignal,
+	) => {
+		const answer = await interactions.request(
+			{
+				kind: "approval",
+				title: `允许 ${request.tool}？`,
+				detail: `${request.kind} · ${request.target}${request.parameters ? `\n${truncateJson(request.parameters)}` : ""}`,
+			},
+			signal,
+		);
+		return answer?.kind === "approval" ? answer.decision : "deny";
+	};
+	const approveTool = async (
+		request: { tool: string; reason: string; arguments: Record<string, unknown> },
+		signal?: AbortSignal,
+	) => {
+		const answer = await interactions.request(
+			{
+				kind: "tool-access",
+				title: `临时使用工具 ${request.tool}？`,
+				detail: request.reason || truncateJson(request.arguments),
+			},
+			signal,
+		);
+		return answer?.kind === "tool-access" ? answer.decision : "deny";
+	};
+	const approveResource = async (request: { label: string; kind: string; reason: string }, signal?: AbortSignal) => {
+		const answer = await interactions.request(
+			{ kind: "resource-access", title: `临时授权 ${request.label}？`, detail: request.reason || request.kind },
+			signal,
+		);
+		return answer?.kind === "resource-access" ? answer.decision : "deny";
+	};
+
+	let emitRuntime: () => void = () => {};
+	let emitSessions: () => Promise<void> = async () => {};
+	let emitResources: () => void = () => {};
+	let workspaceProjectId = "";
+
+	const host = await openHost({
+		home: settings.home,
+		cwd: settings.cwd,
+		...(settings.preset ? { preset: settings.preset } : {}),
+		...(settings.resume ? { resume: settings.resume } : {}),
+		...(settings.light ? { light: true } : {}),
+		...(settings.demo ? { demo: true } : {}),
+		...(settings.permissions ? { permissions: settings.permissions } : {}),
+		...(settings.plan ? { plan: true } : {}),
+		ui: {
+			async askQuestion(input, signal) {
+				const answer = await interactions.request(
+					{
+						kind: "question",
+						title: input.question,
+						...(input.options ? { options: input.options.map(value => ({ value, label: value })) } : {}),
+					},
+					signal,
+				);
+				if (answer?.kind === "question" && answer.status === "answered")
+					return { status: "answered", value: answer.value };
+				return { status: "cancelled", reason: "cancelled" };
+			},
+			notify(notice) {
+				channel.event({ kind: "workspace", projectId: workspaceProjectId }, "notice", {
+					message: notice.message,
+					level: notice.level,
+				});
+			},
+		},
+		approve,
+		approveTool,
+		approveResource,
+	});
+
+	const actions = new ProductActions(host.state, host.session);
+	const projectStore = await ProjectStore.open(host.state.home, host.state.cwd);
+	const projectId = projectStore.projectId;
+	workspaceProjectId = projectId;
+	const traceService = new TraceService(
+		host.state.traces ?? {
+			list: async () => [],
+			get: async () => {
+				throw new Error("轨迹未启用");
+			},
+		},
+	);
+	const presetId = () => host.state.preset?.id ?? "legacy";
+	const workspace = new WorkerWorkspace(
+		host,
+		channel,
+		projectId,
+		presetId,
+		interactions,
+		() => {
+			emitRuntime();
+			void emitSessions();
+		},
+		traceService,
+	);
+	const sidechat = new SideChatService({
+		session: host.session as unknown as SideChatSession,
+		scope: () => workspace.scope(),
+		dir: projectStore.dir,
+	});
+	const runtime = new WorkerRuntime(host, () => workspace.scope(), actions, sidechat, channel);
+	const runtimeSnapshot = (): RuntimeSnapshot => ({
+		scope: workspace.scope(),
+		session: { presetId: presetId(), sessionId: host.state.sessionId },
+		status: runtime.status(),
+		...(runtime.model() ? { model: runtime.model() } : {}),
+		plan: runtime.plan(),
+		permissions: runtime.permissions(),
+		jobs: workspace.jobs(),
+		...(runtime.goal() ? { goal: runtime.goal() } : {}),
+	});
+	emitRuntime = () => channel.event(workspace.scope(), "runtime", runtimeSnapshot());
+	emitSessions = async () =>
+		channel.event(workspace.workspaceScope(), "sessions", { sessions: await workspace.sessions() });
+	emitResources = () => channel.event(workspace.workspaceScope(), "resources", { resources: workspace.resources() });
+	const emitAll = () => {
+		emitRuntime();
+		emitResources();
+		void emitSessions();
+	};
+	runtime.onChanged = emitAll;
+	workspace.onChanged = emitAll;
+
+	interactions.attach(workspace.scope());
+
+	const controller = new GuiController({
+		projectId,
+		serverEpoch: () => channel.epoch,
+		cursor: () => channel.seq,
+		allowsController: () => true,
+		workspace,
+		runtime: () => runtime,
+	});
+
+	/**
+	 * One message may be streamed as many partial updates and then finalized.
+	 * Entry ids must stay unique across the whole transcript while the partial and
+	 * final frames keep the same id, otherwise the browser would dedupe a later
+	 * assistant message as if it were an earlier one.
+	 */
+	const messageKeys = new Map<number, string>();
+	let nextMessageKey = 0;
+	const remapEntries = (entries: TranscriptEntry[], message: AgentMessage): TranscriptEntry[] => {
+		const raw = message as unknown as { timestamp?: unknown };
+		const timestamp = typeof raw.timestamp === "number" ? raw.timestamp : 0;
+		let key = messageKeys.get(timestamp);
+		if (!key) {
+			key = `m${++nextMessageKey}`;
+			messageKeys.set(timestamp, key);
+		}
+		return entries.map(entry => ({ ...entry, id: entry.id.replace(/^\d+:/, `${key}:`) }));
+	};
+	let pendingDelta: { session: { presetId: string; sessionId: string }; entries: TranscriptEntry[] } | undefined;
+	let deltaTimer: Timer | undefined;
+	const flushDelta = (): void => {
+		if (deltaTimer) clearTimeout(deltaTimer);
+		deltaTimer = undefined;
+		if (!pendingDelta) return;
+		channel.event(workspace.scope(), "transcript.delta", pendingDelta);
+		pendingDelta = undefined;
+	};
+
+	const unsubscribe = host.session.subscribe(event => {
+		const raw = event as unknown as {
+			type?: string;
+			message?: unknown;
+			assistantMessageEvent?: { type?: string };
+		};
+		switch (raw.type) {
+			case "agent_start":
+			case "agent_end":
+			case "tool_execution_start":
+			case "tool_execution_end":
+				emitRuntime();
+				if (raw.type === "agent_end") {
+					flushDelta();
+					void emitSessions();
+				}
+				break;
+			case "message_update": {
+				if (!raw.message) break;
+				const delta = raw.assistantMessageEvent;
+				// The partial message already contains the accumulated text. text_start
+				// and text_end also carry it, so all three update the same entry id.
+				if (delta?.type !== "text_start" && delta?.type !== "text_delta" && delta?.type !== "text_end") break;
+				const entries = remapEntries(
+					transcriptEntriesFromMessages([raw.message as AgentMessage]),
+					raw.message as AgentMessage,
+				);
+				if (!entries.length) break;
+				pendingDelta = {
+					session: { presetId: presetId(), sessionId: host.state.sessionId },
+					entries,
+				};
+				deltaTimer ??= setTimeout(flushDelta, 60);
+				break;
+			}
+			case "message_end": {
+				flushDelta();
+				if (!raw.message) break;
+				const entries = remapEntries(
+					transcriptEntriesFromMessages([raw.message as AgentMessage]),
+					raw.message as AgentMessage,
+				);
+				if (!entries.length) break;
+				channel.event(workspace.scope(), "transcript.append", {
+					session: { presetId: presetId(), sessionId: host.state.sessionId },
+					entries,
+				});
+				break;
+			}
+		}
+	});
+
+	let closing = false;
+	const shutdown = async (code = 0): Promise<void> => {
+		if (closing) return;
+		closing = true;
+		unsubscribe();
+		interactions.broker?.close("closed");
+		try {
+			await host.dispose();
+		} finally {
+			await host.closed.catch(() => {});
+			process.exit(code);
+		}
+	};
+
+	const handle = async (message: WorkerMessage): Promise<void> => {
+		switch (message.type) {
+			case "command": {
+				const result: CommandResult = await controller.execute(message.command);
+				channel.send({ type: "result", id: message.id, result });
+				if (
+					message.command.type === "permissions.set" ||
+					message.command.type === "mode.setPlan" ||
+					message.command.type === "chat.stop"
+				)
+					emitRuntime();
+				if (
+					message.command.type === "sessions.new" ||
+					message.command.type === "sessions.activate" ||
+					message.command.type === "sessions.list"
+				)
+					await emitSessions();
+				break;
+			}
+			case "snapshot":
+				channel.send({ type: "snapshot", id: message.id, snapshot: await controller.snapshot() });
+				break;
+			case "interaction.answer":
+				try {
+					await workspace.answer(message.requestId, message.scope, message.answer);
+				} catch (error) {
+					channel.event(workspace.workspaceScope(), "notice", {
+						message: error instanceof Error ? error.message : String(error),
+						level: "error",
+					});
+				}
+				break;
+			case "interaction.cancel":
+				try {
+					await workspace.cancelInteraction(message.requestId);
+				} catch {
+					// The prompt may already be settled; cancellation is best effort.
+				}
+				break;
+			case "shutdown":
+				await shutdown(0);
+				break;
+		}
+	};
+
+	process.on("message", value => {
+		try {
+			const message = parseWorkerMessage(value, settings.token);
+			void handle(message).catch((error: unknown) => {
+				channel.send({ type: "fatal", message: error instanceof Error ? error.message : String(error) });
+			});
+		} catch (error) {
+			channel.send({ type: "fatal", message: error instanceof Error ? error.message : String(error) });
+		}
+	});
+	process.on("SIGTERM", () => void shutdown(0));
+	process.on("SIGINT", () => void shutdown(0));
+
+	const scope: WorkerScopeInfo = { workspace: workspace.workspaceScope(), runtime: workspace.scope() };
+	channel.send({ type: "ready", scope });
+	emitRuntime();
+	await emitSessions();
+
+	// Keep the process alive while the parent holds the IPC channel.
+	await new Promise<void>(() => {});
+}
+
+export { GUI_WORKER_READY_TIMEOUT_MS as WORKER_READY_TIMEOUT };
+
+if (import.meta.main) {
+	void startGuiWorker().catch(error => {
+		process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+		process.exit(1);
+	});
+}

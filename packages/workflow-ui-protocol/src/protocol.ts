@@ -1,0 +1,372 @@
+/**
+ * Browser-safe protocol contract for the local GUI.
+ *
+ * Nothing here may import the SDK, the filesystem, the process environment or
+ * any node module: the same file is loaded by the Bun server and by the browser
+ * bundle. Runtime state stays in opaque ids; payloads never carry credentials.
+ */
+
+export const GUI_PROTOCOL_VERSION = 1;
+export const GUI_LOOPBACK_HOST = "127.0.0.1";
+/** The browser never receives an API key or a model credential object. */
+export const GUI_FORBIDDEN_PAYLOAD_KEYS = ["apiKey", "auth", "credentials", "env", "token"] as const;
+
+export type ApprovalMode = "manual" | "auto" | "full";
+export type InteractionKind = "approval" | "tool-access" | "resource-access" | "question";
+export type NoticeLevel = "info" | "warning" | "error";
+export type RuntimeStatus = "idle" | "running" | "stopping";
+export type ProjectStage = "queued" | "active" | "review" | "done";
+
+export interface WorkspaceScope {
+	kind: "workspace";
+	projectId: string;
+}
+
+/** An executing runtime. Bumped whenever a preset/session activation hands control to a new worker. */
+export interface RuntimeScope {
+	kind: "runtime";
+	projectId: string;
+	presetId: string;
+	sessionId: string;
+	generation: number;
+}
+
+export type GuiTarget = WorkspaceScope | RuntimeScope;
+
+export interface SessionKey {
+	presetId: string;
+	sessionId: string;
+}
+
+export interface ModelSelection {
+	provider: string;
+	id: string;
+	thinkingLevel?: string;
+}
+
+export interface SessionSummary {
+	key: SessionKey;
+	title: string;
+	updatedAt: number;
+	active: boolean;
+}
+
+export interface PresetSummary {
+	id: string;
+	label: string;
+	light: boolean;
+}
+
+export interface ResourceSummary {
+	kind: "tool" | "skill" | "mcp";
+	key: string;
+	enabled: boolean;
+	temporary: boolean;
+	label: string;
+}
+
+export interface JobSummary {
+	id: string;
+	command: string;
+	status: "running" | "succeeded" | "failed" | "cancelled" | "timed_out" | "interrupted";
+	startedAt: number;
+	exitCode?: number;
+}
+
+export interface GoalSnapshot {
+	objective: string;
+	status: "active" | "paused" | "completed" | "dropped";
+	tokensUsed: number;
+	tokenBudget?: number;
+}
+
+export interface TranscriptEntry {
+	id: string;
+	role: "user" | "assistant" | "tool" | "notice" | "custom";
+	text: string;
+	at: number;
+	tool?: { name: string; status?: "running" | "succeeded" | "failed" };
+	truncated?: boolean;
+	error?: boolean;
+}
+
+export interface TranscriptPage {
+	v: 1;
+	session: SessionKey;
+	cursor: string | null;
+	entries: TranscriptEntry[];
+}
+
+export interface InteractionOption {
+	value: string;
+	label: string;
+	description?: string;
+}
+
+/**
+ * Browser-side answer. Only the request id and a whitelisted choice cross the
+ * wire; the server re-validates against its frozen request before executing.
+ */
+export type GuiInteractionAnswer =
+	| { kind: "approval"; decision: "once" | "session" | "deny" }
+	| { kind: "tool-access"; decision: "once" | "run" | "deny" }
+	| { kind: "resource-access"; decision: "once" | "run" | "deny" }
+	| { kind: "question"; status: "answered"; value: string }
+	| { kind: "question"; status: "cancelled" };
+
+export interface PendingInteraction {
+	requestId: string;
+	scope: RuntimeScope;
+	kind: InteractionKind;
+	title: string;
+	detail?: string;
+	options?: InteractionOption[];
+	createdAt: number;
+}
+
+export interface WorkspaceSnapshot {
+	projectId: string;
+	cwd: string;
+	sessions: SessionSummary[];
+	presets: PresetSummary[];
+	resources: ResourceSummary[];
+	tracesEnabled: boolean;
+	/** Configured model connections; selecting one is still a runtime command. */
+	models?: ModelSummaryWire[];
+}
+
+export interface RuntimeSnapshot {
+	scope: RuntimeScope;
+	session: SessionKey;
+	status: RuntimeStatus;
+	model?: ModelSelection;
+	plan: boolean;
+	permissions: ApprovalMode;
+	jobs: JobSummary[];
+	goal?: GoalSnapshot;
+}
+
+export interface ProjectTaskSnapshot {
+	id: string;
+	title: string;
+	stage: ProjectStage;
+	focused: boolean;
+	revision: number;
+}
+
+export interface ProjectEvidenceWire {
+	kind: "agent" | "check" | "user";
+	summary: string;
+	at: number;
+}
+
+export interface ProjectWaitingWire {
+	kind: "user" | "approval" | "answer" | "dependency";
+	reason: string;
+}
+
+export interface ProjectTaskWire extends ProjectTaskSnapshot {
+	description?: string;
+	acceptance: string[];
+	evidence: ProjectEvidenceWire[];
+	sessions: SessionKey[];
+	waiting?: ProjectWaitingWire;
+	updatedAt: number;
+}
+
+export interface ProjectSnapshotWire {
+	v: 1;
+	projectId: string;
+	workspace: string;
+	revision: number;
+	tasks: ProjectTaskWire[];
+	updatedAt: number;
+}
+
+export type ProjectApplyCommandWire =
+	| { type: "create"; title: string; description?: string; acceptance?: string[] }
+	| { type: "update"; taskId: string; title?: string; description?: string; acceptance?: string[] }
+	| { type: "stage"; taskId: string; stage: Exclude<ProjectStage, "done"> }
+	| { type: "focus"; taskId: string; focus: boolean }
+	| { type: "waiting"; taskId: string; waiting?: ProjectWaitingWire }
+	| { type: "linkSession"; taskId: string; session: SessionKey }
+	| { type: "unlinkSession"; taskId: string; session: SessionKey }
+	| { type: "accept"; taskId: string; evidence: { kind: "user"; summary: string } };
+
+export interface DraftKeyWire extends SessionKey {
+	channelId: string;
+}
+
+export interface UiViewWire {
+	session?: SessionKey;
+	panel?: "project" | "sidechat" | "trace" | "runtime";
+	taskId?: string;
+	scrollAnchors?: Record<string, number>;
+}
+
+export interface DraftEntryWire {
+	key: DraftKeyWire;
+	text: string;
+	updatedAt: number;
+}
+
+export interface WorkspaceUiStateWire {
+	v: 1;
+	revision: number;
+	view: UiViewWire;
+	drafts: DraftEntryWire[];
+	updatedAt: number;
+}
+
+/** Patch semantics: omitted fields stay untouched; `text: null` deletes a draft. */
+export interface UiStateUpdateWire {
+	view?: UiViewWire;
+	drafts?: { key: DraftKeyWire; text: string | null }[];
+}
+
+export interface ModelSummaryWire {
+	key: string;
+	provider: string;
+	id: string;
+	label: string;
+	configured: boolean;
+}
+
+export interface TraceTimingsWire {
+	payloadReadyMs?: number;
+	responseHeadersMs?: number;
+	firstSseEventMs?: number;
+}
+
+export interface TraceSummaryWire {
+	id: string;
+	startedAt: number;
+	endedAt?: number;
+	durationMs?: number;
+	status: string;
+	model: { provider: string; id: string };
+	requestCount: number;
+	httpStatuses: number[];
+	truncated: boolean;
+	timings?: TraceTimingsWire;
+	transportAttempts: number;
+}
+
+export interface TraceDetailWire extends TraceSummaryWire {
+	requests: { body: unknown; truncated: boolean }[];
+	notes: string[];
+}
+
+export interface TraceCompareWire {
+	left: string;
+	right: string;
+	diff: string;
+	truncated: boolean;
+}
+
+export interface SideChatReplyWire {
+	channelId: string;
+	conversationKey: string;
+	replyText: string;
+	at: number;
+	scope: RuntimeScope;
+}
+
+export interface GuiSnapshot {
+	v: 1;
+	serverEpoch: string;
+	/** Monotonic within one server epoch; events at or below it are already reflected. */
+	cursor: number;
+	workspace: WorkspaceSnapshot;
+	runtime?: RuntimeSnapshot;
+	pending: PendingInteraction[];
+	/** Bootstrap copies so a first paint does not wait for a second round trip. */
+	project?: ProjectSnapshotWire;
+	ui?: WorkspaceUiStateWire;
+}
+
+export interface GuiCommandMeta {
+	v: typeof GUI_PROTOCOL_VERSION;
+	commandId: string;
+	/** Control lease holder; stale controllers cannot mutate anything. */
+	controllerId: string;
+}
+
+export type GuiCommand = GuiCommandMeta &
+	(
+		| { type: "sessions.list"; target: WorkspaceScope }
+		| { type: "sessions.read"; target: WorkspaceScope; session: SessionKey; cursor?: string }
+		| { type: "sessions.new"; target: WorkspaceScope }
+		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }
+		| { type: "resources.read"; target: WorkspaceScope }
+		| { type: "resources.revoke"; target: WorkspaceScope; kind: "tool" | "skill" | "mcp"; key: string }
+		| { type: "traces.list"; target: WorkspaceScope }
+		| { type: "traces.read"; target: WorkspaceScope; traceId: string }
+		| { type: "traces.compare"; target: WorkspaceScope; left: string; right: string }
+		| { type: "project.read"; target: WorkspaceScope }
+		| { type: "project.apply"; target: WorkspaceScope; expectedRevision: number; command: ProjectApplyCommandWire }
+		| { type: "ui.read"; target: WorkspaceScope }
+		| { type: "ui.save"; target: WorkspaceScope; expectedRevision: number; update: UiStateUpdateWire }
+		| { type: "jobs.list"; target: WorkspaceScope }
+		| { type: "jobs.output"; target: WorkspaceScope; jobId: string; cursor?: number }
+		| { type: "jobs.stop"; target: WorkspaceScope; jobId: string }
+		| { type: "presets.select"; target: WorkspaceScope; presetId: string }
+		| { type: "chat.submit"; target: RuntimeScope; text: string }
+		| { type: "chat.stop"; target: RuntimeScope }
+		| { type: "goal.read"; target: RuntimeScope }
+		| { type: "goal.pause"; target: RuntimeScope }
+		| { type: "goal.drop"; target: RuntimeScope }
+		| { type: "interaction.answer"; target: RuntimeScope; requestId: string; answer: GuiInteractionAnswer }
+		| { type: "model.select"; target: RuntimeScope; model: ModelSelection }
+		| { type: "mode.setPlan"; target: RuntimeScope; plan: boolean }
+		| { type: "permissions.set"; target: RuntimeScope; mode: ApprovalMode }
+		| { type: "traces.setEnabled"; target: RuntimeScope; enabled: boolean }
+		| { type: "sidechat.submit"; target: RuntimeScope; channelId: string; prompt: string }
+		| { type: "sidechat.stop"; target: RuntimeScope; channelId: string }
+	);
+
+export type GuiCommandType = GuiCommand["type"];
+
+export type WorkspaceCommand = Extract<GuiCommand, { target: WorkspaceScope }>;
+export type RuntimeCommand = Extract<GuiCommand, { target: RuntimeScope }>;
+
+export interface CommandResult {
+	commandId: string;
+	ok: boolean;
+	code?: string;
+	message?: string;
+	/** Values that only the issuing command needs; never a whole runtime snapshot. */
+	data?: Record<string, unknown>;
+}
+
+export interface GuiEventEnvelope<T extends string = string, P = unknown> {
+	v: typeof GUI_PROTOCOL_VERSION;
+	serverEpoch: string;
+	seq: number;
+	target: GuiTarget;
+	type: T;
+	payload: P;
+}
+
+export type GuiEvent =
+	| GuiEventEnvelope<"snapshot", GuiSnapshot>
+	| GuiEventEnvelope<"sessions", { sessions: SessionSummary[] }>
+	| GuiEventEnvelope<"resources", { resources: ResourceSummary[] }>
+	| GuiEventEnvelope<"transcript.replace", TranscriptPage>
+	| GuiEventEnvelope<"transcript.delta", { session: SessionKey; entries: TranscriptEntry[] }>
+	| GuiEventEnvelope<"transcript.append", { session: SessionKey; entries: TranscriptEntry[] }>
+	| GuiEventEnvelope<"runtime", RuntimeSnapshot>
+	| GuiEventEnvelope<"jobs", { jobs: JobSummary[] }>
+	| GuiEventEnvelope<"interaction", PendingInteraction>
+	| GuiEventEnvelope<"interaction.settled", { requestId: string }>
+	| GuiEventEnvelope<"project", ProjectSnapshotWire>
+	| GuiEventEnvelope<"ui", WorkspaceUiStateWire>
+	| GuiEventEnvelope<"notice", { message: string; level: NoticeLevel }>
+	| GuiEventEnvelope<"error", { code: string; message: string }>;
+
+export interface GuiBootstrap {
+	/** One-shot ticket exchanged for the session credential before the socket opens. */
+	ticket: string;
+	url: string;
+	serverEpoch: string;
+}

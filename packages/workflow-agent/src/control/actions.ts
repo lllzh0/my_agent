@@ -1,0 +1,86 @@
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
+import type { RunState } from "../runtime/state";
+
+/** Where a submission came from; only a real user/模型 surface may set the user task. */
+export type SubmissionSource = "user" | "gui" | "extension";
+
+export interface ProductSubmission {
+	text: string;
+	source: SubmissionSource;
+}
+
+/**
+ * Receipts make admission explicit: `admitted` is false when the prompt never
+ * reached the agent, so the surface can keep the draft instead of pretending
+ * the message was sent.
+ */
+export interface SubmissionReceipt {
+	admitted: boolean;
+	text: string;
+	error?: string;
+}
+
+export interface RunStopResult {
+	mainStopped: boolean;
+	goalPaused: boolean;
+	/** Background jobs that are still running; stopping the main turn must not report them as stopped. */
+	remainingJobs: { id: string; status: string }[];
+}
+
+/**
+ * Product-level actions that every surface shares: submit a chat message and
+ * stop the main turn without touching background jobs. Business rules stay in
+ * the session submission guard and the product policy; this class only maps
+ * their outcomes onto receipts.
+ */
+export class ProductActions {
+	#state: RunState;
+	#session: AgentSession;
+
+	constructor(state: RunState, session: AgentSession) {
+		this.#state = state;
+		this.#session = session;
+	}
+
+	async submit(input: ProductSubmission): Promise<SubmissionReceipt> {
+		if (!input.text.trim()) return { admitted: false, text: input.text, error: "消息为空" };
+		try {
+			const admitted = await this.#session.prompt(input.text, {
+				userInitiated: input.source !== "extension",
+			});
+			return { admitted, text: input.text };
+		} catch (error) {
+			// Keep the original text so the surface can restore the draft.
+			return { admitted: false, text: input.text, error: messageOf(error) };
+		}
+	}
+
+	async stop(): Promise<RunStopResult> {
+		let goalPaused = false;
+		const goal = this.#session.getGoalModeState();
+		if (goal?.enabled && goal.mode === "active") {
+			try {
+				goalPaused = (await this.#session.goalRuntime.pauseGoal()) !== undefined;
+			} catch {
+				goalPaused = false;
+			}
+		}
+		let mainStopped = false;
+		try {
+			await this.#session.abort({ reason: USER_INTERRUPT_LABEL });
+			mainStopped = !this.#session.isStreaming && !this.#session.hasAdmittedSubmission;
+		} catch {
+			mainStopped = false;
+		}
+		const remainingJobs = this.#state.jobs
+			.list()
+			.filter(job => job.status === "running")
+			.map(job => ({ id: job.id, status: job.status }));
+		return { mainStopped, goalPaused, remainingJobs };
+	}
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}

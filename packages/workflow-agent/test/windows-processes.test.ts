@@ -9,6 +9,7 @@ import { commandInvocation, quoteCommand } from "../src/processes/shell";
 import { executionEnvironment } from "../src/processes/environment";
 import { StdioTransport } from "@oh-my-pi/pi-coding-agent/mcp/transports/stdio";
 import { getBaseConfigRoot } from "@oh-my-pi/pi-utils/dirs";
+import { HOST_TEST_TIMEOUT } from "./helpers";
 
 // Tests the real Windows shell/lifecycle. This deliberately uses a harness backend,
 // not the OS isolation backend; real isolation has a separate opt-in acceptance.
@@ -48,7 +49,7 @@ test.skipIf(process.platform !== "win32")(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	30_000,
+	HOST_TEST_TIMEOUT,
 );
 
 test.skipIf(process.platform !== "win32")(
@@ -75,7 +76,7 @@ test.skipIf(process.platform !== "win32")(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	20_000,
+	HOST_TEST_TIMEOUT,
 );
 
 test.skipIf(process.platform !== "win32")(
@@ -105,7 +106,7 @@ test.skipIf(process.platform !== "win32")(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	20_000,
+	HOST_TEST_TIMEOUT,
 );
 
 test.skipIf(process.platform !== "win32")(
@@ -167,5 +168,5 @@ test.skipIf(process.platform !== "win32")(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	30_000,
+	HOST_TEST_TIMEOUT,
 );

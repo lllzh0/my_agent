@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ChangeJournal, type Change } from "../src/changes/journal.ts";
+import { HOST_TEST_TIMEOUT } from "./helpers";
 
 interface JournalFixture {
 	root: string;
@@ -35,31 +36,35 @@ async function withJournal(run: (fixture: JournalFixture) => Promise<void>): Pro
 	}
 }
 
-test("journal keeps recording after 100 changes and restores a complete large turn", async () => {
-	await withJournal(async ({ workspace, open }) => {
-		const target = path.join(workspace, "large-turn.txt");
-		await Bun.write(target, "original");
-		const journal = open();
-		let firstId = "";
-		for (let index = 0; index < 105; index++) {
-			await journal.capture("large-turn", target, () => Bun.write(target, `revision ${index}`));
-			if (index === 0) firstId = journal.list()[0].id;
-		}
-		assert.equal(await Bun.file(target).text(), "revision 104");
-		assert.equal(journal.list().length, 100);
-		assert.equal(journal.latestTurn().length, 105);
-		assert.match(journal.diff(firstId), /\n-original\n/);
-		assert.match(journal.diff(firstId), /\n\+revision 0\n/);
-		await journal.close();
-		const reopened = open();
-		await reopened.load();
-		assert.equal(reopened.latestTurn().length, 105);
-		await reopened.restoreMany(reopened.latestTurn().map(change => change.id));
-		assert.equal(await Bun.file(target).text(), "original");
-		assert.deepEqual(reopened.latestTurn(), []);
-		assert.equal((await reopened.stats()).pending, 0);
-	});
-}, 30_000);
+test(
+	"journal keeps recording after 100 changes and restores a complete large turn",
+	async () => {
+		await withJournal(async ({ workspace, open }) => {
+			const target = path.join(workspace, "large-turn.txt");
+			await Bun.write(target, "original");
+			const journal = open();
+			let firstId = "";
+			for (let index = 0; index < 105; index++) {
+				await journal.capture("large-turn", target, () => Bun.write(target, `revision ${index}`));
+				if (index === 0) firstId = journal.list()[0].id;
+			}
+			assert.equal(await Bun.file(target).text(), "revision 104");
+			assert.equal(journal.list().length, 100);
+			assert.equal(journal.latestTurn().length, 105);
+			assert.match(journal.diff(firstId), /\n-original\n/);
+			assert.match(journal.diff(firstId), /\n\+revision 0\n/);
+			await journal.close();
+			const reopened = open();
+			await reopened.load();
+			assert.equal(reopened.latestTurn().length, 105);
+			await reopened.restoreMany(reopened.latestTurn().map(change => change.id));
+			assert.equal(await Bun.file(target).text(), "original");
+			assert.deepEqual(reopened.latestTurn(), []);
+			assert.equal((await reopened.stats()).pending, 0);
+		});
+	},
+	HOST_TEST_TIMEOUT,
+);
 
 test("retained snapshots may exceed the former byte limit while repeated contents share storage", async () => {
 	await withJournal(async ({ workspace, open }) => {

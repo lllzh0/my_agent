@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<meta name="referrer" content="no-referrer" />
+		<link rel="icon" href="data:," />
+		<title>墨线 · 一段会话，两种尺度</title>
+		<link rel="stylesheet" href="app.css" />
+		<script src="../session-history/fixture.js" defer></script>
+		<script src="../session-history/model.js" defer></script>
+		<script src="app.js" defer></script>
+	</head>
+	<body>
+		<main class="study">
+			<header class="study-head">
+				<div>
+					<p class="eyebrow">MY AGENT / SESSION MAP</p>
+					<h1>一段会话，两种尺度。</h1>
+				</div>
+				<p>展开看全局，收起接着聊。</p>
+			</header>
+			<section class="app" aria-label="单会话任务导航原型">
+				<header class="chrome">
+					<div class="brand">
+						<span class="brand-mark" aria-hidden="true">墨</span><strong>My Agent</strong
+						><span class="slash">/</span><span>本地数据工具</span>
+					</div>
+					<span class="demo-badge">交互原型</span>
+				</header>
+				<div class="session-head">
+					<div>
+						<p class="eyebrow">同一会话 · 10 轮</p>
+						<h2>实现持久化与数据导入</h2>
+					</div>
+					<div class="view-tabs" role="tablist" aria-label="阅读尺度">
+						<button
+							id="tab-chat"
+							type="button"
+							role="tab"
+							aria-selected="true"
+							aria-controls="chat-panel"
+							data-view="chat"
+						>
+							会话<span>小地图</span>
+						</button>
+						<button
+							id="tab-tasks"
+							type="button"
+							role="tab"
+							aria-selected="false"
+							aria-controls="tasks-panel"
+							tabindex="-1"
+							data-view="tasks"
+						>
+							任务<span>大地图</span>
+						</button>
+					</div>
+				</div>
+				<section id="chat-panel" role="tabpanel" aria-labelledby="tab-chat">
+					<div class="location-strip">
+						<button type="button" class="mainline" data-open-task="a" aria-label="展开 A 的主线便笺和任务全景">
+							<span class="location-dot" aria-hidden="true"></span
+							><span><strong>主线 A · 数据持久化</strong><small>重复写入已修复，接下来验证异常恢复</small></span
+							><span class="expand-map" aria-hidden="true">展开任务 ↗</span>
+						</button>
+						<nav id="mini-map" class="mini-map" aria-label="任务缩略导航"></nav>
+					</div>
+					<div id="reading-bar" class="reading-bar" hidden>
+						<span id="reading-label"></span>
+						<div>
+							<button id="back-map" type="button">返回任务视图 ↩</button
+							><button id="restore-chat" type="button">回到刚才的会话位置</button>
+						</div>
+					</div>
+					<div
+						id="chat-scroller"
+						class="chat-scroller"
+						role="region"
+						aria-label="原始会话阅读区"
+						tabindex="0"
+					></div>
+					<div class="composer">
+						<span>继续聊当前的小问题…</span>
+						<div>
+							<span>DeepSeek V4.1 Flash <i>/</i> 最高思考</span><small>示例不发送消息</small
+							><button type="button" disabled aria-label="预览不发送消息">↑</button>
+						</div>
+					</div>
+					<footer class="chat-foot">
+						<span>主线始终在上方</span><button type="button" id="latest">最新对话 ↓</button>
+					</footer>
+				</section>
+				<section id="tasks-panel" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+					<div class="map-heading">
+						<div>
+							<p class="eyebrow">任务全景</p>
+							<h3>离开细节，看看走到了哪里。</h3>
+						</div>
+						<button id="resume-chat" class="quiet-button" type="button">返回刚才的对话 ↩</button>
+					</div>
+					<div id="task-scroller" class="task-scroller" role="region" aria-label="任务全景阅读区" tabindex="0">
+						<div class="overview">
+							<span id="progress-count"></span><span>主线停在 <strong>A · 数据持久化</strong></span>
+						</div>
+						<div class="map-layout">
+							<nav id="task-tree" class="task-tree" aria-label="会话内的任务"></nav>
+							<article id="task-detail" class="task-detail" aria-label="所选任务的便笺与对话依据"></article>
+						</div>
+					</div>
+					<footer class="map-foot"><span>查看任务只改变阅读位置</span><span>任务状态来自示例便笺</span></footer>
+				</section>
+			</section>
+			<footer class="study-foot">
+				<p>便笺是入口，任务是全景，对话是细节。切换尺度，保留各自的位置。</p>
+				<span>虚构数据 · 未接入 agent 或记忆系统</span><a href="README.md">设计说明与操作方式 ↗</a>
+			</footer>
+		</main>
+		<div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+	</body>
+</html>

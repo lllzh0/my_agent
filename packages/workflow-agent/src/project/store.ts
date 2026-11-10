@@ -1,0 +1,253 @@
+import * as path from "node:path";
+import { withFileLock } from "@oh-my-pi/pi-utils";
+import { canonicalPath } from "../policy/policy";
+import { digest } from "../storage";
+import { ProjectCorruptFileError, readJsonDocument, writeJsonDocument } from "./files";
+import {
+	MAX_FOCUSED_TASKS,
+	PROJECT_SCHEMA_VERSION,
+	ProjectStorageError,
+	type ProjectCommand,
+	type ProjectSnapshot,
+	type ProjectSummary,
+	type ProjectTask,
+	type SessionLink,
+} from "./types";
+
+export const PROJECT_FILE = "project.json";
+
+export function emptyProject(projectId: string, workspace: string): ProjectSnapshot {
+	return {
+		schemaVersion: PROJECT_SCHEMA_VERSION,
+		projectId,
+		workspace,
+		revision: 0,
+		tasks: [],
+		updatedAt: 0,
+	};
+}
+
+export function projectSummary(snapshot: ProjectSnapshot): ProjectSummary {
+	const done = snapshot.tasks.filter(task => task.stage === "done").length;
+	const waiting = snapshot.tasks.filter(task => task.waiting);
+	const kinds = [...new Set(waiting.map(task => task.waiting!.kind))];
+	return {
+		total: snapshot.tasks.length,
+		done,
+		focused: snapshot.tasks.filter(task => task.focus).length,
+		waiting: waiting.length,
+		waitingKinds: kinds,
+	};
+}
+
+function sameSession(left: { presetId: string; sessionId: string }, right: { presetId: string; sessionId: string }) {
+	return left.presetId === right.presetId && left.sessionId === right.sessionId;
+}
+
+function requireText(value: string | undefined, label: string): string {
+	const trimmed = value?.trim();
+	if (!trimmed) throw new ProjectStorageError("invalid", `${label}不能为空`);
+	return trimmed;
+}
+
+function findTask(snapshot: ProjectSnapshot, taskId: string): ProjectTask {
+	const task = snapshot.tasks.find(candidate => candidate.id === taskId);
+	if (!task) throw new ProjectStorageError("invalid", "项目任务不存在");
+	return task;
+}
+
+function touch(task: ProjectTask, now: number): void {
+	task.updatedAt = now;
+	task.revision++;
+}
+
+/**
+ * Applies one user command to a project snapshot. The reducer never derives a
+ * task id from array position, never completes a task from agent output alone
+ * and never lets the fourth focus entry in: each of those would make the
+ * project record disagree with what the user actually accepted.
+ */
+export function applyProjectCommand(
+	snapshot: ProjectSnapshot,
+	command: ProjectCommand,
+	now = Date.now(),
+): ProjectSnapshot {
+	const next = structuredClone(snapshot);
+	switch (command.type) {
+		case "create": {
+			const task: ProjectTask = {
+				id: `task-${Bun.randomUUIDv7()}`,
+				title: requireText(command.title, "任务标题"),
+				...(command.description?.trim() ? { description: command.description.trim() } : {}),
+				stage: "queued",
+				focus: false,
+				acceptance: (command.acceptance ?? []).map(item => item.trim()).filter(Boolean),
+				evidence: [],
+				sessions: [],
+				createdAt: now,
+				updatedAt: now,
+				revision: 1,
+			};
+			next.tasks.push(task);
+			break;
+		}
+		case "update": {
+			const task = findTask(next, command.taskId);
+			if (command.title !== undefined) task.title = requireText(command.title, "任务标题");
+			if (command.description !== undefined) task.description = command.description.trim() || undefined;
+			if (command.acceptance !== undefined)
+				task.acceptance = command.acceptance.map(item => item.trim()).filter(Boolean);
+			touch(task, now);
+			break;
+		}
+		case "stage": {
+			const task = findTask(next, command.taskId);
+			task.stage = command.stage;
+			touch(task, now);
+			break;
+		}
+		case "focus": {
+			const task = findTask(next, command.taskId);
+			if (command.focus) {
+				const focused = next.tasks.filter(candidate => candidate.focus && candidate.id !== task.id).length;
+				if (focused >= MAX_FOCUSED_TASKS) throw new ProjectStorageError("invalid", "最多只能关注三项任务");
+			}
+			task.focus = command.focus;
+			touch(task, now);
+			break;
+		}
+		case "waiting": {
+			const task = findTask(next, command.taskId);
+			if (command.waiting)
+				task.waiting = {
+					kind: command.waiting.kind,
+					reason: requireText(command.waiting.reason, "等待原因"),
+				};
+			else task.waiting = undefined;
+			touch(task, now);
+			break;
+		}
+		case "linkSession": {
+			const task = findTask(next, command.taskId);
+			requireText(command.session.presetId, "预设 ID");
+			requireText(command.session.sessionId, "会话 ID");
+			if (!task.sessions.some(link => sameSession(link, command.session))) {
+				const link: SessionLink = { ...command.session, linkedAt: now };
+				task.sessions.push(link);
+			}
+			touch(task, now);
+			break;
+		}
+		case "unlinkSession": {
+			const task = findTask(next, command.taskId);
+			task.sessions = task.sessions.filter(link => !sameSession(link, command.session));
+			touch(task, now);
+			break;
+		}
+		case "accept": {
+			const task = findTask(next, command.taskId);
+			const summary = requireText(command.evidence.summary, "验收依据");
+			if (command.evidence.kind !== "user") throw new ProjectStorageError("invalid", "只有用户验收才能完成任务");
+			if (task.stage === "done") throw new ProjectStorageError("invalid", "任务已经完成");
+			task.stage = "done";
+			task.evidence.push({ kind: "user", summary, at: now });
+			task.waiting = undefined;
+			touch(task, now);
+			break;
+		}
+	}
+	next.revision = snapshot.revision + 1;
+	next.updatedAt = now;
+	return next;
+}
+
+function parseTask(value: unknown, index: number): ProjectTask {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务结构无效`);
+	const task = value as Partial<ProjectTask>;
+	if (typeof task.id !== "string" || !task.id || typeof task.title !== "string" || !task.title)
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务缺少 id 或标题`);
+	if (task.stage !== "queued" && task.stage !== "active" && task.stage !== "review" && task.stage !== "done")
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务阶段无效`);
+	if (!Array.isArray(task.acceptance) || !task.acceptance.every(item => typeof item === "string"))
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务验收条件无效`);
+	if (!Array.isArray(task.evidence) || !Array.isArray(task.sessions))
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务记录无效`);
+	if (typeof task.focus !== "boolean" || typeof task.createdAt !== "number" || typeof task.updatedAt !== "number")
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务字段无效`);
+	return task as ProjectTask;
+}
+
+function parseSnapshot(value: unknown): ProjectSnapshot {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
+		throw new ProjectStorageError("invalid", "项目文件结构无效");
+	const record = value as Partial<ProjectSnapshot>;
+	if (record.schemaVersion !== PROJECT_SCHEMA_VERSION)
+		throw new ProjectStorageError("invalid", "项目文件 schemaVersion 不受支持");
+	if (typeof record.projectId !== "string" || typeof record.workspace !== "string")
+		throw new ProjectStorageError("invalid", "项目文件缺少工作区身份");
+	if (typeof record.revision !== "number" || !Array.isArray(record.tasks))
+		throw new ProjectStorageError("invalid", "项目文件缺少 revision 或 tasks");
+	const tasks = record.tasks.map((task, index) => parseTask(task, index));
+	return { ...(record as ProjectSnapshot), tasks };
+}
+
+export class ProjectStore {
+	readonly #dir: string;
+	readonly #projectId: string;
+	readonly #workspace: string;
+
+	private constructor(home: string, workspace: string, projectId: string) {
+		this.#dir = path.join(home, "projects", projectId);
+		this.#projectId = projectId;
+		this.#workspace = workspace;
+	}
+
+	/** Canonicalizes the workspace first so symlinks, `..` and separators share one project id. */
+	static async open(home: string, workspace: string): Promise<ProjectStore> {
+		const canonical = await canonicalPath(path.resolve(workspace)).catch(() => path.resolve(workspace));
+		return new ProjectStore(home, canonical, digest(canonical));
+	}
+
+	get projectId(): string {
+		return this.#projectId;
+	}
+
+	get dir(): string {
+		return this.#dir;
+	}
+
+	#file(): string {
+		return path.join(this.#dir, PROJECT_FILE);
+	}
+
+	async #readFile(): Promise<ProjectSnapshot> {
+		let value: unknown;
+		try {
+			const read = await readJsonDocument(this.#file());
+			if (read.missing) return emptyProject(this.#projectId, this.#workspace);
+			value = read.value;
+		} catch (error) {
+			if (error instanceof ProjectCorruptFileError)
+				throw new ProjectStorageError("corrupt", error.message, { preservedPath: error.preservedPath });
+			throw error;
+		}
+		return parseSnapshot(value);
+	}
+
+	async read(): Promise<ProjectSnapshot> {
+		return this.#readFile();
+	}
+
+	/** Applies a user command under the file lock; a stale revision never overwrites another page. */
+	async apply(command: ProjectCommand, expectedRevision: number): Promise<ProjectSnapshot> {
+		return withFileLock(this.#file(), async () => {
+			const current = await this.#readFile();
+			if (current.revision !== expectedRevision)
+				throw new ProjectStorageError("conflict", "项目已被其他窗口修改", { current });
+			const next = applyProjectCommand(current, command);
+			await writeJsonDocument(this.#file(), next);
+			return next;
+		});
+	}
+}

@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { HOST_TEST_TIMEOUT } from "./helpers";
 
 for (const scenario of [
 	{ name: "cooked-mode command and question", input: "/trace on\rEARLY_QUESTION\r" },
@@ -79,5 +80,5 @@ for (const scenario of [
 				await fs.rm(root, { recursive: true, force: true });
 			}
 		},
-		20000,
+		HOST_TEST_TIMEOUT,
 	);

@@ -9,6 +9,7 @@ import { quoteCommand } from "../src/processes/shell";
 import { windowsSandboxDependencies } from "../src/processes/sandbox-status";
 import { ManagedMcp } from "../src/mcp/manager";
 import { Process } from "@oh-my-pi/pi-natives";
+import { HOST_TEST_TIMEOUT } from "./helpers";
 
 const missingSandbox = process.platform === "win32" && (await windowsSandboxDependencies()).errors.length > 0;
 
@@ -32,7 +33,7 @@ test.skipIf(!missingSandbox)(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	30_000,
+	HOST_TEST_TIMEOUT,
 );
 
 test.skipIf(process.platform !== "win32" || process.env.MY_AGENT_WINDOWS_SANDBOX_TEST !== "1")(
@@ -156,7 +157,7 @@ test.skipIf(process.platform !== "win32")(
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	},
-	30_000,
+	HOST_TEST_TIMEOUT,
 );
 
 test.skipIf(process.platform !== "win32")(

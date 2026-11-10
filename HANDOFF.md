@@ -1,12 +1,14 @@
 # My Agent 当前开发交接
 
-更新：2026-11-09。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent，GUI 尚未接入。
+更新：2026-11-09。产品入口为 `packages/workflow-agent`，版本 0.2.0；OMP 18.10.3 / Bun 1.3.14。当前主线保持单 agent；本地浏览器 GUI 首版已实现但**全部未提交**。
 
 ## 当前基线与本轮范围
 
 当前基线 `1e93374b83` 与 origin/main 一致。2026-11-08 批次：审查前沿（上游 2026-11-02）之后的七项 OMP 稳定性回移已合入本地主线，源码提交 `7a17120b1d` 至 `ea6db69b4f`、文档 `c5b163d294`，版本和锁定依赖保持不变；上游快照固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`）并新增 `upstream` remote。该批已包含在 origin/main（`1e93374b83`）；本地在其之上另有 3 个未推送提交 `0d60a5b0a6`、`25bc9f886e`、`44b797c0c1`（Windows 复验与文档）。隔离 worktree 产品全量 499 pass / 16 skip / 0 fail，定向 897 pass / 0 fail，各组红绿证据见[本批验收](docs/verification/upstream-stability-2026-11-08.md)。
 
-本地工作区在 11-08 基线上补跑了 Windows 验证（[Windows 复验](docs/verification/windows-merge-2026-11-09.md)）：真实隔离专项 1 pass / 30 断言，进程/取消/命令结果定向 7 pass / 2 skip，`/trace` 生命周期 10 pass、传输计时 3 pass，产品 `check` 通过；使用 `env.local` 授权密钥的 `deepseek-v4.1-flash` 在 high、max 两档各 1 次真实请求成功，新计时字段记录到真实 timings/transportAttempts。完整 Windows 产品全量、`agent:prepare`、新临时资源 Windows 实机、arm64 与重装依赖后的 Low 标签复查仍未进行。GUI demo/design 草稿仍未跟踪，GUI 首版方案（11-07）待用户审阅。
+本地工作区在 11-08 基线上补跑了 Windows 验证（[Windows 复验](docs/verification/windows-merge-2026-11-09.md)）：真实隔离专项 1 pass / 30 断言，进程/取消/命令结果定向 7 pass / 2 skip，`/trace` 生命周期 10 pass、传输计时 3 pass，产品 `check` 通过；使用 `env.local` 授权密钥的 `deepseek-v4.1-flash` 在 high、max 两档各 1 次真实请求成功，新计时字段记录到真实 timings/transportAttempts。完整 Windows 产品全量、`agent:prepare`、新临时资源 Windows 实机、arm64 与重装依赖后的 Low 标签复查仍未进行。
+
+本地 GUI 首版（11-07 方案，按 Task 1→7 实现，**未提交**）：新增 `packages/workflow-agent/src/control/`、`src/gui/`（协议接线、worker、控制租约、认证/事件流/服务、只读历史、项目与草稿、侧聊、轨迹）、`packages/workflow-ui-protocol`、`packages/workflow-web`（浏览器工作台），以及 `--gui` 启动分支与 `bun run gui:e2e`。阶段证据与命令见[本地 GUI 验证](docs/verification/local-gui-2026-11-09.md)：协议/控制器/存储/前端快速套件 144 pass；真实 worker 集成（项目/草稿/轨迹）通过；`--gui --demo` E2E **23 pass / 1 skip / 0 fail**，headless Edge 完成认证、发消息收回复、1440/1024/768 无横向溢出、明暗切换并留截图；真实模型 GUI 审批（批准→工具输出、拒绝→工具失败无输出）已记录。11-10 独立只读审阅发现 3 个 Blocker 与 11 个 High，已修复权限沙箱联动、会话/草稿串扰、审批代际、刷新认证、快照竞态、去重、命令分类、流式 delta、只读会话预览、stderr 泄漏等，并补相应测试；仍缺 DOM 级前端测试、快照竞态压力测试、真实浏览器人工试用（输入法/焦点/窄窗）、GUI 隔离实机、Mac 实机、完整 `workflow-agent/test` 串行全量（已按文件定界覆盖）与 `bun install` 锁文件同步。
 
 Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技能/MCP 临时授权保存在 `08e90726d8`。此前一轮完成用户批准的六组 OMP 稳定性回移，源码提交 `8c8cbedeec` 至 `3b5ee4b815` 已合入本地主线，版本和锁定依赖保持不变。详见[该轮验收](docs/verification/upstream-reliability-2026-11-04.md)。此前批次 1 `bc8ae2f29d`、批次 2 `4ad2f31dc3` 和批次 3 `58cce6f8e9` 的证据继续保留。
 
@@ -45,7 +47,8 @@ Mac 路径回归、终端交接与临时工具授权保存在 `eae675cc32`，技
 
 ## 仍须处理
 
-1. 推送本机 3 个提交（`0d60a5b0a6`、`25bc9f886e`、`44b797c0c1`）；在 `1e93374b83` 基线上补完整 Windows 产品全量（旧全量在过时的 30 秒用例预算处中断；Windows host 用例现按 240 秒预算，预计耗时较长），并重跑 `agent:prepare`：现网原生组件仍是 10-28 安装，版本未变但视图需重建。依赖重装后仍需检查 Low 标签继承，新临时资源也需 Windows 实机验收。源清理/目标激活后的真实故障、较大历史准备成本和长期运行仍单列边界。
+1. 本地 GUI 首版尚未提交：等待用户确认后提交/推送；提交前跑完整 `bun test packages/workflow-agent/test`（后台已启动）、协议/前端 check+build，并执行 `bun install` 同步 `bun.lock`（新增 `workflow-web`/`workflow-ui-protocol` workspace 依赖，当前本机用 node_modules 链接绕过）。仍须补：真实浏览器人工试用（审批/拒绝/取消、输入法、键盘焦点）、受控真实模型 GUI 审批证据、Windows 隔离实机 GUI、Mac 实机、明暗与窄窗人工确认、README/HANDOFF/CHANGELOG 已更新但需复核。
+2. 推送本机 3 个提交（`0d60a5b0a6`、`25bc9f886e`、`44b797c0c1`）；在 `1e93374b83` 基线上补完整 Windows 产品全量（旧全量在过时的 30 秒用例预算处中断；Windows host 用例现按 240 秒预算，预计耗时较长），并重跑 `agent:prepare`：现网原生组件仍是 10-28 安装，版本未变但视图需重建。依赖重装后仍需检查 Low 标签继承，新临时资源也需 Windows 实机验收。源清理/目标激活后的真实故障、较大历史准备成本和长期运行仍单列边界。
 2. Windows 隔离 stdio MCP：当前启动前拒绝，使用 HTTP MCP；显式 full 可直接启动但没有隔离。alpha 的匿名令牌 loopback 边界保留。
 3. 真实 Tavily、复杂研究任务、长期/断网/限流行为和已有研究任务的用户验收。已完成的模型连通和代码样例不再作为全新待办。
 4. GUI 首版方案（`docs/superpowers/plans/2026-11-07-local-gui.md`）待用户审阅，尚未开始产品实现；Windows 上现有 TUI 与只读 HTML 导出自包含视图，原型 demo 已在 Windows 浏览器验证。GUI 接入后需分别记录 Windows 浏览器和 Windows 隔离实机证据，不能用浏览器通过代替隔离验收；Tauri 阶段还需验 WebView2、中文 IME 和高 DPI。

@@ -6,26 +6,26 @@ import type { RunState } from "../runtime/state";
 import type { Approver } from "../policy/policy";
 import { resourcesFromCommand } from "./resources";
 import { traceFromCommand } from "./trace";
-import { resourceDisabled } from "../runtime/resources";
-import { atomicJson } from "../storage";
 import { mcpMenu } from "./mcp-menu";
-import {
-	handleProductCommand,
-	parseProductCommand,
-	restoreFromCommand,
-	showProductData,
-	toggleProductPlan,
-} from "./commands";
+import { handleProductCommand, restoreFromCommand, showProductData, toggleProductPlan } from "./commands";
 import { selectPermissions, updateProductStatus } from "./permissions";
-import { parseProductSkill } from "./skill-input";
+import { registerProductGuards } from "../control/extension";
+import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
+import type { ProductNotice } from "../control/interactions";
+import { parseSkillInvocation } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { chooseApproval } from "./operation-preview";
 import { InkDocument } from "./ink-document";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
-import { saveSessionSnapshot } from "../runtime/session-snapshot";
 import type { ToolAccessApprover } from "../runtime/temporary-tools";
 import { chooseToolAccess } from "./tool-access";
 import type { AccessApprover } from "../runtime/temporary-access";
 import { chooseResourceAccess, showResourceDocument } from "./resource-access";
+
+/** Route a control-layer notice to the active surface without changing terminal output. */
+function notifySurface(state: RunState, ctx: ExtensionContext, notice: ProductNotice): void {
+	if (state.ui) state.ui.notify(notice);
+	else ctx.ui.notify(notice.message, notice.level);
+}
 
 export function productExtension(
 	state: RunState,
@@ -37,6 +37,15 @@ export function productExtension(
 	approveResource?: AccessApprover,
 ): ExtensionFactory {
 	return api => {
+		registerProductGuards(api, state, {
+			notify: (notice, ctx) => {
+				if (state.ui) state.ui.notify(notice);
+				else ctx.ui.notify(notice.message, notice.level);
+			},
+			getSession,
+			isSessionSwitchAllowed,
+			onShutdown,
+		});
 		const show = showProductData;
 		let approvalContext: ExtensionContext;
 		api.on("session_start", (_event, ctx) => {
@@ -69,7 +78,8 @@ export function productExtension(
 							if (!current.hasUI) return "deny";
 							return chooseToolAccess(
 								request,
-								(title, choices) => current.ui.select(replaceTabs(sanitizeText(title)), choices),
+								(title, choices) =>
+									current.ui.select(replaceTabs(sanitizeText(title)), choices, { signal: current.signal }),
 								async body => {
 									await current.ui.custom<void>(
 										(tui, _theme, _keys, done) =>
@@ -102,7 +112,8 @@ export function productExtension(
 						if (!ctx.hasUI) return "deny";
 						return chooseApproval(
 							request,
-							(title, choices) => ctx.ui.select(replaceTabs(sanitizeText(title)), choices),
+							(title, choices) =>
+								ctx.ui.select(replaceTabs(sanitizeText(title)), choices, { signal: ctx.signal }),
 							async body => {
 								await ctx.ui.custom<void>(
 									(tui, _theme, _keys, done) =>
@@ -141,159 +152,82 @@ export function productExtension(
 				);
 			}
 		});
-		api.on("agent_start", () => {
-			state.turn = Bun.randomUUIDv7();
-		});
-		api.on("tool_call", event => {
-			if (
-				resourceDisabled(state.config, `tool:${event.toolName}`) &&
-				!state.toolAccess?.allows(event.toolName, event.input)
-			)
-				return { block: true, reason: "此工具已关闭；可通过 request_tool 申请临时使用，或由用户管理 /tools。" };
-			if (event.toolName !== "goal") return;
-			const input = event.input as { op?: unknown };
-			const goal = getSession()?.getGoalModeState();
-			if (!goal || (input?.op !== "get" && !(input?.op === "complete" && goal.enabled)))
-				return {
-					block: true,
-					reason: "目标和预算只能由用户通过 /goal 管理；模型只能查看或确认已验证完成的当前目标。",
-				};
-		});
 		api.on("input", async (event, ctx) => {
 			approvalContext = ctx;
 			try {
-				state.models?.assertSubmissionAllowed();
-				state.review?.assertSubmissionAllowed();
-				state.liveResources?.assertSubmissionAllowed();
+				assertSurfaceAccepting(state);
 			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : "模型连接不可用", "error");
-				return { handled: true };
-			}
-			if (
-				event.source === "extension" &&
-				["model", "review", "resources", "agent", "trace", "preset", "tools", "skills", "mcp"].includes(
-					parseProductCommand(event.text)?.name ?? "",
-				)
-			) {
-				ctx.ui.notify(
-					"资源开关、预设管理、产品菜单、轨迹记录、模型连接和独立代码审查只能由用户主动调用。",
-					"error",
-				);
+				notifySurface(state, ctx, {
+					message: error instanceof Error ? error.message : "模型连接不可用",
+					level: "error",
+				});
 				return { handled: true };
 			}
 			if (state.handoff?.busy || state.sessions?.busy || state.sessions?.closed) {
-				ctx.ui.notify(
-					state.sessions?.closed ? "会话正在关闭，无法接收新输入。" : "正在切换会话，请稍后再输入。",
-					"info",
-				);
+				notifySurface(state, ctx, {
+					message: state.sessions?.closed ? "会话正在关闭，无法接收新输入。" : "正在切换会话，请稍后再输入。",
+					level: "info",
+				});
 				return { handled: true };
 			}
-			if (event.source === "extension" && ["resume", "new"].includes(parseProductCommand(event.text)?.name ?? "")) {
-				ctx.ui.notify("会话只能由用户主动恢复。", "error");
+			// Legacy `/skill:` text may appear anywhere in a prompt; the terminal keeps
+			// answering it with the migration notice instead of sending it to the model.
+			const legacySkill = parseSkillInvocation(event.text);
+			if (legacySkill) {
+				notifySurface(state, ctx, {
+					message: `技能已改用 $ 调用；请输入 $${legacySkill.name}${legacySkill.args ? ` ${legacySkill.args}` : ""}。`,
+					level: "info",
+				});
 				return { handled: true };
 			}
-			if (event.source === "extension" && ["goal", "btw"].includes(parseProductCommand(event.text)?.name ?? "")) {
-				ctx.ui.notify("目标管理和旁问只能由用户主动调用；模型请使用当前目标的 goal 工具。", "error");
-				return { handled: true };
-			}
-			if (event.source === "extension" && /^\/permissions(?:\s|$)/.test(event.text.trim())) {
-				ctx.ui.notify("授权方式只能由用户主动切换。", "error");
-				return { handled: true };
-			}
-			const skill = parseProductSkill(event.text);
-			const selectedSkill = skill && state.resources.skills.some(item => item.name === skill.name);
-			if (skill && (selectedSkill || !/^\d+(?:\.\d+)?$/.test(skill.name))) {
-				if (!selectedSkill) {
-					if (
-						event.source === "extension" ||
-						!state.skillAccess?.list().some(item => item.name === skill.name && !item.error)
-					) {
-						ctx.ui.notify(
-							`技能 ${skill.name} 未找到或未启用；用户可用 /skills 管理，模型请用 request_skill 申请。`,
-							"error",
-						);
-						return { handled: true };
+			const decision = classifyProductInput(
+				{ text: event.text, source: event.source },
+				{
+					agentMenu: true,
+					selectedSkills: state.resources ? state.resources.skills.map(item => item.name) : [],
+					availableSkills: (state.skillAccess?.list() ?? []).filter(item => !item.error).map(item => item.name),
+				},
+			);
+			switch (decision.kind) {
+				case "handled":
+					if (decision.notice) notifySurface(state, ctx, decision.notice);
+					return { handled: true };
+				case "menu":
+					await openAgentMenu(ctx);
+					return { handled: true };
+				case "prompt":
+					if (decision.userTask) state.policy.setUserTask(decision.userTask);
+					return;
+				case "command":
+					return handleProductCommand(decision.text, state, ctx, api, getSession);
+				case "skill": {
+					if (decision.userTask) state.policy.setUserTask(decision.userTask);
+					if (decision.mode === "temporary") {
+						const access = state.skillAccess;
+						if (!access) {
+							notifySurface(state, ctx, { message: "当前没有可用的技能授权入口。", level: "error" });
+							return { handled: true };
+						}
+						try {
+							await access.prepare(
+								decision.skill.name,
+								decision.skill.args,
+								"用户手动调用已登记技能",
+								ctx.signal,
+							);
+							await getSession()?.setSkills(access.effectiveSkills());
+						} catch (error) {
+							notifySurface(state, ctx, {
+								message: replaceTabs(sanitizeText(error instanceof Error ? error.message : String(error))),
+								level: "error",
+							});
+							return { handled: true };
+						}
 					}
-					state.policy.setUserTask(event.text);
-					try {
-						await state.skillAccess.prepare(skill.name, skill.args, "用户手动调用已登记技能", ctx.signal);
-						await getSession()?.setSkills(state.skillAccess.effectiveSkills());
-					} catch (error) {
-						ctx.ui.notify(
-							replaceTabs(sanitizeText(error instanceof Error ? error.message : String(error))),
-							"error",
-						);
-						return { handled: true };
-					}
+					// Let the native skill dispatcher retain file loading, images and queued delivery.
+					return { text: `/skill:${decision.skill.name}${decision.skill.args ? ` ${decision.skill.args}` : ""}` };
 				}
-				if (event.source !== "extension") state.policy.setUserTask(event.text);
-				// Let the native skill dispatcher retain file loading, images and queued delivery.
-				return { text: `/skill:${skill.name}${skill.args ? ` ${skill.args}` : ""}` };
 			}
-			if (event.text.trim() === "$") {
-				ctx.ui.notify("用法：$技能名称 [需求]；输入 $ 后选择一个已启用技能。", "info");
-				return { handled: true };
-			}
-			if (event.source !== "extension" && !parseProductCommand(event.text)) state.policy.setUserTask(event.text);
-			if (parseProductCommand(event.text)?.name === "agent" && !parseProductCommand(event.text)?.args) {
-				await openAgentMenu(ctx);
-				return { handled: true };
-			}
-			return handleProductCommand(event.text, state, ctx, api, getSession);
-		});
-		// Native user shell hooks do not forward their cancellation token. Do not
-		// run a replacement shell here until that lifecycle can be controlled.
-		api.on("user_bash", () => ({
-			result: {
-				output: "此入口未接入产品沙箱，命令未执行。请让 agent 使用受控 bash 工具。",
-				exitCode: 1,
-				cancelled: false,
-				truncated: false,
-				totalLines: 1,
-				totalBytes: 0,
-				outputLines: 1,
-				outputBytes: 0,
-			},
-		}));
-		api.on("user_python", () => ({
-			result: {
-				output: "Python 直达入口未接入产品沙箱，代码未执行。",
-				exitCode: 1,
-				cancelled: false,
-				truncated: false,
-				totalLines: 1,
-				totalBytes: 0,
-				outputLines: 1,
-				outputBytes: 0,
-				displayOutputs: [],
-				stdinRequested: false,
-			},
-		}));
-		const cancelTransition = (_event: unknown, ctx: ExtensionContext) => {
-			ctx.ui.notify("产品会话需要独立启动：请退出后重新运行；恢复时使用 --resume 会话文件。", "info");
-			return { cancel: true };
-		};
-		api.on("session_before_switch", (event, ctx) => {
-			if (event.reason === "resume" && isSessionSwitchAllowed(event.targetSessionFile)) return;
-			return cancelTransition(event, ctx);
-		});
-		api.on("session_before_branch", cancelTransition);
-		api.on("session_before_tree", cancelTransition);
-		api.on("session_shutdown", async () => {
-			state.toolAccess?.close();
-			state.skillAccess?.close();
-			state.access?.close();
-			await state.mcpAccess?.close();
-			const session = getSession();
-			if (session) await saveSessionSnapshot(state, session);
-			await state.liveResources?.close();
-			await state.sessions?.close();
-			state.policy.clearGrants();
-			await state.mcp.close();
-			await state.jobs.close();
-			if (state.snapshotWritable !== false)
-				await atomicJson(path.join(state.stateDir, "audit.json"), state.policy.audit);
-			await onShutdown();
 		});
 		api.registerCommand("agent-plan", {
 			description: "切换产品只读计划与执行模式",

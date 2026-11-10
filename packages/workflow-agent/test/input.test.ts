@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
-import { fixture } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 for (const scenario of [
 	{ name: "full access submits an absolute path before the instruction", mode: "full", leading: true },
@@ -39,32 +39,40 @@ for (const scenario of [
 				await f.close();
 			}
 		},
-		30000,
+		HOST_TEST_TIMEOUT,
 	);
 
-test("a root-level filename is a task rather than an unknown command", async () => {
-	const f = await fixture();
-	try {
-		const input = "/手写卡.txt 给这个文件末尾增加一行test";
-		const run = await f.run({ action: "input", command: input });
-		expect(run.code, run.stderr).toBe(0);
-		expect(run.result.actionResult.handled).not.toBe(true);
-		expect(run.result.userTask).toBe(input);
-	} finally {
-		await f.close();
-	}
-}, 30000);
+test(
+	"a root-level filename is a task rather than an unknown command",
+	async () => {
+		const f = await fixture();
+		try {
+			const input = "/手写卡.txt 给这个文件末尾增加一行test";
+			const run = await f.run({ action: "input", command: input });
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.result.actionResult.handled).not.toBe(true);
+			expect(run.result.userTask).toBe(input);
+		} finally {
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
 
-test("unadapted colon-form commands remain blocked when their arguments contain paths", async () => {
-	const f = await fixture();
-	try {
-		const commands = ["/ssh:host/path", "/cd:/private/tmp", "/mcp: reload", "/skill:missing/path"];
-		const run = await f.run({ action: "commands", commands });
-		expect(run.code, run.stderr).toBe(0);
-		expect(run.result.actionResult).toEqual(commands.map(() => ({ handled: true })));
-		expect(run.result.userTask).toBe("");
-		expect(f.requests).toHaveLength(0);
-	} finally {
-		await f.close();
-	}
-}, 30000);
+test(
+	"unadapted colon-form commands remain blocked when their arguments contain paths",
+	async () => {
+		const f = await fixture();
+		try {
+			const commands = ["/ssh:host/path", "/cd:/private/tmp", "/mcp: reload", "/skill:missing/path"];
+			const run = await f.run({ action: "commands", commands });
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.result.actionResult).toEqual(commands.map(() => ({ handled: true })));
+			expect(run.result.userTask).toBe("");
+			expect(f.requests).toHaveLength(0);
+		} finally {
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);

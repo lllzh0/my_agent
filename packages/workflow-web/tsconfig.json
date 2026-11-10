@@ -1,0 +1,9 @@
+{
+	"extends": "../tsconfig.workspace.json",
+	"compilerOptions": {
+		"lib": ["ESNext", "DOM", "DOM.Iterable"],
+		"types": ["bun"],
+		"noEmit": true
+	},
+	"include": ["src", "test"]
+}

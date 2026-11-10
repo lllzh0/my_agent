@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { fixture } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 const sandboxTest = process.env.MY_AGENT_SANDBOX_TEST === "1" && process.platform === "darwin" ? test : test.skip;
 
@@ -28,7 +28,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 sandboxTest(
@@ -61,7 +61,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 sandboxTest(
@@ -86,7 +86,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
@@ -131,7 +131,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 sandboxTest(
@@ -200,7 +200,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 sandboxTest(
@@ -254,7 +254,7 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );
 
 sandboxTest(
@@ -275,5 +275,5 @@ sandboxTest(
 			await f.close();
 		}
 	},
-	30000,
+	HOST_TEST_TIMEOUT,
 );

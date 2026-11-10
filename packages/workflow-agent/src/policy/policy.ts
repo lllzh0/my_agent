@@ -25,7 +25,7 @@ export interface ReviewResult {
 }
 export type Reviewer = (request: Request, signal: AbortSignal) => Promise<ReviewResult>;
 export type Approval = "once" | "session" | "deny";
-export type Approver = (request: Request) => Promise<Approval>;
+export type Approver = (request: Request, signal?: AbortSignal) => Promise<Approval>;
 
 export async function canonicalPath(path: string): Promise<string> {
 	if (process.platform === "win32") {
@@ -196,9 +196,9 @@ export class Policy {
 				this.assertCurrent(revision);
 				if (review.decision === "deny") decision = "deny";
 				else if (review.decision !== "allow" || review.risk === "high" || review.risk === "unknown")
-					decision = await untilAborted(signal, () => this.#approver({ ...request, review }));
+					decision = await untilAborted(signal, () => this.#approver({ ...request, review }, signal));
 			} else if (this.#approvalMode === "manual" && !["read", "network"].includes(request.kind))
-				decision = await untilAborted(signal, () => this.#approver(request));
+				decision = await untilAborted(signal, () => this.#approver(request, signal));
 		}
 		signal?.throwIfAborted();
 		this.checkMode(request);

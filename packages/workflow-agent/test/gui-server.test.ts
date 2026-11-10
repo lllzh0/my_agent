@@ -1,0 +1,456 @@
+import { expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import type {
+	CommandResult,
+	GuiCommand,
+	GuiEvent,
+	GuiInteractionAnswer,
+	GuiSnapshot,
+	RuntimeScope,
+} from "@my-agent/workflow-ui-protocol";
+import { startGuiServer, type GuiServer, type GuiWorkerHandle } from "../src/gui/server";
+
+const snapshot: GuiSnapshot = {
+	v: 1,
+	serverEpoch: "worker-epoch",
+	cursor: 7,
+	workspace: {
+		projectId: "project-1",
+		cwd: "E:/workspace",
+		sessions: [],
+		presets: [],
+		resources: [],
+		tracesEnabled: false,
+	},
+	pending: [],
+};
+
+class FakeWorker implements GuiWorkerHandle {
+	readonly #listeners = new Set<(event: GuiEvent) => void>();
+	commands: GuiCommand[] = [];
+	answers: { requestId: string; scope: RuntimeScope; answer: GuiInteractionAnswer }[] = [];
+	cancelled: string[] = [];
+	closed = false;
+	/** Lets tests keep a command in flight long enough to observe duplicate frames. */
+	delayMs = 0;
+
+	async snapshot(): Promise<GuiSnapshot> {
+		return snapshot;
+	}
+
+	async execute(command: GuiCommand): Promise<CommandResult> {
+		this.commands.push(command);
+		if (this.delayMs) await Bun.sleep(this.delayMs);
+		return { commandId: command.commandId, ok: true, data: { echoed: command.type } };
+	}
+
+	answerInteraction(requestId: string, scope: RuntimeScope, answer: GuiInteractionAnswer): void {
+		this.answers.push({ requestId, scope, answer });
+	}
+
+	cancelInteraction(requestId: string): void {
+		this.cancelled.push(requestId);
+	}
+
+	onEvent(listener: (event: GuiEvent) => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
+
+	emit(event: GuiEvent): void {
+		for (const listener of this.#listeners) listener(event);
+	}
+
+	async close(): Promise<void> {
+		this.closed = true;
+	}
+}
+
+interface Frame {
+	type: string;
+	[key: string]: unknown;
+}
+
+interface SocketClient {
+	socket: WebSocket;
+	frames: Frame[];
+	next(match?: (frame: Frame) => boolean, timeoutMs?: number): Promise<Frame>;
+	close(): void;
+}
+
+async function connect(url: string, protocols: string[]): Promise<SocketClient> {
+	const socket = new WebSocket(url, protocols);
+	const frames: Frame[] = [];
+	const waiting: { match: (frame: Frame) => boolean; resolve: (frame: Frame) => void }[] = [];
+	const push = (frame: Frame) => {
+		const index = waiting.findIndex(entry => entry.match(frame));
+		if (index >= 0) {
+			const [entry] = waiting.splice(index, 1);
+			entry!.resolve(frame);
+		} else frames.push(frame);
+	};
+	socket.onmessage = event => push(JSON.parse(String(event.data)) as Frame);
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error("websocket connect timeout")), 5_000);
+		socket.onopen = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		socket.onerror = () => {
+			clearTimeout(timer);
+			reject(new Error("websocket error"));
+		};
+		socket.onclose = () => {
+			clearTimeout(timer);
+			reject(new Error("websocket closed before open"));
+		};
+	});
+	const client: SocketClient = {
+		socket,
+		frames,
+		next(match = () => true, timeoutMs = 5_000) {
+			const existing = frames.findIndex(match);
+			if (existing >= 0) return Promise.resolve(frames.splice(existing, 1)[0]!);
+			return new Promise<Frame>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("等待 WebSocket 帧超时")), timeoutMs);
+				waiting.push({
+					match,
+					resolve: frame => {
+						clearTimeout(timer);
+						resolve(frame);
+					},
+				});
+			});
+		},
+		close() {
+			socket.close();
+		},
+	};
+	return client;
+}
+
+async function redeem(server: GuiServer, origin: string, ticket = server.ticket): Promise<Response> {
+	return fetch(`http://127.0.0.1:${server.port}/api/session`, {
+		method: "POST",
+		headers: { "content-type": "application/json", origin },
+		body: JSON.stringify({ ticket }),
+	});
+}
+
+const originOf = (server: GuiServer) => `http://127.0.0.1:${server.port}`;
+
+async function withServer(run: (server: GuiServer, worker: FakeWorker) => Promise<void>): Promise<void> {
+	const worker = new FakeWorker();
+	const server = await startGuiServer({ worker });
+	try {
+		await run(server, worker);
+	} finally {
+		await server.stop();
+	}
+}
+
+test("ticket exchange requires a loopback Origin and is single-use", async () => {
+	await withServer(async (server, worker) => {
+		expect(worker.closed).toBe(false);
+		const badOrigin = await redeem(server, "https://evil.example");
+		expect(badOrigin.status).toBe(403);
+		const noTicket = await redeem(server, originOf(server), "wrong");
+		expect(noTicket.status).toBe(401);
+		const response = await redeem(server, originOf(server));
+		expect(response.status).toBe(200);
+		const session = (await response.json()) as { token: string; epoch: string; cursor: number };
+		expect(session.token.length).toBeGreaterThan(20);
+		expect(session.epoch).toBe(server.events.epoch);
+		const replay = await redeem(server, originOf(server));
+		expect(replay.status).toBe(401);
+	});
+});
+
+test("a websocket connection receives the snapshot and executes commands", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		try {
+			const hello = await client.next(frame => frame.type === "hello");
+			expect(hello.epoch).toBe(server.events.epoch);
+			const initial = await client.next(frame => frame.type === "event");
+			expect((initial.event as GuiEvent).type).toBe("snapshot");
+			const command: GuiCommand = {
+				v: 1,
+				commandId: "command-1",
+				controllerId: "controller-1",
+				type: "sessions.list",
+				target: { kind: "workspace", projectId: "project-1" },
+			};
+			client.socket.send(JSON.stringify({ type: "command", command }));
+			const result = await client.next(frame => frame.type === "result");
+			expect(result.result).toMatchObject({ commandId: "command-1", ok: true });
+			expect(worker.commands).toHaveLength(1);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("worker events are broadcast with the server epoch and monotonic seq", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		try {
+			await client.next(frame => frame.type === "event");
+			worker.emit({
+				v: 1,
+				serverEpoch: "worker-epoch",
+				seq: 999,
+				target: { kind: "workspace", projectId: "project-1" },
+				type: "notice",
+				payload: { message: "hi", level: "info" },
+			});
+			const frame = await client.next(
+				entry => entry.type === "event" && (entry.event as GuiEvent).type === "notice",
+			);
+			const event = frame.event as GuiEvent;
+			expect(event.serverEpoch).toBe(server.events.epoch);
+			expect(event.seq).toBeGreaterThan(0);
+			expect(event.payload).toEqual({ message: "hi", level: "info" });
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("an unauthenticated websocket is refused", async () => {
+	await withServer(async server => {
+		await expect(connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1"])).rejects.toThrow();
+	});
+});
+
+test("answers are forwarded to the worker, not executed as commands", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		try {
+			await client.next(frame => frame.type === "event");
+			const scope: RuntimeScope = {
+				kind: "runtime",
+				projectId: "project-1",
+				presetId: "legacy",
+				sessionId: "s1",
+				generation: 0,
+			};
+			client.socket.send(
+				JSON.stringify({
+					type: "answer",
+					requestId: "interaction-1",
+					scope,
+					answer: { kind: "approval", decision: "deny" },
+				}),
+			);
+			await Bun.sleep(20);
+			expect(worker.answers).toEqual([
+				{ requestId: "interaction-1", scope, answer: { kind: "approval", decision: "deny" } },
+			]);
+			expect(worker.commands).toHaveLength(0);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("a duplicate command id is executed once even while the first copy is in flight", async () => {
+	await withServer(async (server, worker) => {
+		worker.delayMs = 80;
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		try {
+			await client.next(frame => frame.type === "event");
+			const command = {
+				v: 1,
+				commandId: "duplicate-1",
+				controllerId: "controller-1",
+				type: "jobs.list",
+				target: { kind: "workspace", projectId: "project-1" },
+			};
+			client.socket.send(JSON.stringify({ type: "command", command }));
+			client.socket.send(JSON.stringify({ type: "command", command }));
+			const first = await client.next(frame => frame.type === "result");
+			const second = await client.next(frame => frame.type === "result");
+			expect((first.result as CommandResult).commandId).toBe("duplicate-1");
+			expect((second.result as CommandResult).commandId).toBe("duplicate-1");
+			expect((first.result as CommandResult).ok).toBe(true);
+			expect(worker.commands.filter(item => item.commandId === "duplicate-1")).toHaveLength(1);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("an answer without its runtime scope is rejected instead of approving anything", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		try {
+			await client.next(frame => frame.type === "event");
+			client.socket.send(
+				JSON.stringify({
+					type: "answer",
+					requestId: "interaction-1",
+					answer: { kind: "approval", decision: "deny" },
+				}),
+			);
+			const error = await client.next(frame => frame.type === "error");
+			expect(error.code).toBe("bad_answer");
+			expect(worker.answers).toHaveLength(0);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("healthz is served without credentials but unknown paths are not", async () => {
+	await withServer(async server => {
+		expect(await (await fetch(`http://127.0.0.1:${server.port}/healthz`)).text()).toBe("ok");
+		expect((await fetch(`http://127.0.0.1:${server.port}/nope`)).status).toBe(404);
+		expect((await fetch(`http://127.0.0.1:${server.port}/`)).status).toBe(200);
+	});
+});
+
+test("only the control window may command and another window can take over", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const first = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		const second = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		const command: GuiCommand = {
+			v: 1,
+			commandId: "command-readonly",
+			controllerId: "controller-readonly",
+			type: "sessions.list",
+			target: { kind: "workspace", projectId: "project-1" },
+		};
+		try {
+			expect((await first.next(frame => frame.type === "hello")).control).toBe(true);
+			expect((await second.next(frame => frame.type === "hello")).control).toBe(false);
+
+			second.socket.send(JSON.stringify({ type: "command", command }));
+			expect((await second.next(frame => frame.type === "error")).code).toBe("read_only");
+			expect(worker.commands).toHaveLength(0);
+
+			second.socket.send(JSON.stringify({ type: "takeControl" }));
+			expect((await second.next(frame => frame.type === "hello" && frame.control === true)).control).toBe(true);
+
+			first.socket.send(JSON.stringify({ type: "command", command }));
+			expect((await first.next(frame => frame.type === "error")).code).toBe("read_only");
+
+			second.socket.send(JSON.stringify({ type: "command", command }));
+			expect((await second.next(frame => frame.type === "result")).result).toMatchObject({ ok: true });
+			expect(worker.commands).toHaveLength(1);
+		} finally {
+			first.close();
+			second.close();
+		}
+	});
+});
+
+test("duplicate command ids execute once and replay the cached result", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		const command: GuiCommand = {
+			v: 1,
+			commandId: "command-dedupe",
+			controllerId: "controller-dedupe",
+			type: "sessions.list",
+			target: { kind: "workspace", projectId: "project-1" },
+		};
+		try {
+			await client.next(frame => frame.type === "hello");
+			client.socket.send(JSON.stringify({ type: "command", command }));
+			client.socket.send(JSON.stringify({ type: "command", command }));
+			const first = await client.next(frame => frame.type === "result");
+			const second = await client.next(frame => frame.type === "result");
+			expect(first.result).toMatchObject({ commandId: "command-dedupe", ok: true });
+			expect(second.result).toEqual(first.result);
+			expect(worker.commands).toHaveLength(1);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("losing the control window cancels pending interactions", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		const scope = {
+			kind: "runtime" as const,
+			projectId: "project-1",
+			presetId: "legacy",
+			sessionId: "session-1",
+			generation: 0,
+		};
+		await client.next(frame => frame.type === "hello");
+		worker.emit({
+			v: 1,
+			serverEpoch: "worker-epoch",
+			seq: 1,
+			target: scope,
+			type: "interaction",
+			payload: { requestId: "interaction-9", scope, kind: "approval", title: "允许？", createdAt: 1 },
+		});
+		await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "interaction");
+		client.close();
+		await Bun.sleep(200);
+		expect(worker.cancelled).toContain("interaction-9");
+	});
+});
+
+test("an authenticated window can mint a fresh one-shot ticket", async () => {
+	await withServer(async server => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const unauthorized = await fetch(`http://127.0.0.1:${server.port}/api/ticket`, {
+			method: "POST",
+			headers: { origin: originOf(server) },
+		});
+		expect(unauthorized.status).toBe(401);
+		const minted = await fetch(`http://127.0.0.1:${server.port}/api/ticket`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${session.token}`, origin: originOf(server) },
+		});
+		expect(minted.status).toBe(200);
+		const { ticket } = (await minted.json()) as { ticket: string };
+		expect((await redeem(server, originOf(server), ticket)).status).toBe(200);
+	});
+});
+
+test("the built workbench is served from the configured web root", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "gui-web-"));
+	await Bun.write(path.join(dir, "index.html"), "<html><body>workbench-shell</body></html>");
+	await Bun.write(path.join(dir, "app-abc123.js"), "console.log('ok')");
+	const worker = new FakeWorker();
+	const server = await startGuiServer({ worker, webRoot: dir });
+	try {
+		const page = await fetch(`http://127.0.0.1:${server.port}/`);
+		expect(await page.text()).toContain("workbench-shell");
+		const asset = await fetch(`http://127.0.0.1:${server.port}/app-abc123.js`);
+		expect(asset.headers.get("content-type")).toContain("javascript");
+		expect((await fetch(`http://127.0.0.1:${server.port}/missing.js`)).status).toBe(404);
+	} finally {
+		await server.stop();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("without a built workbench the server falls back to the bootstrap page", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "gui-empty-"));
+	const worker = new FakeWorker();
+	const server = await startGuiServer({ worker, webRoot: dir });
+	try {
+		const page = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+		expect(page).toContain("本地 GUI 服务已启动");
+	} finally {
+		await server.stop();
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});

@@ -5,8 +5,10 @@ import type { Config } from "../src/config/config";
 
 // Windows source SDK import currently costs about 46 s before model IO.
 // Integration cases may start several isolated hosts; keep their finite startup budget explicit.
-export const HOST_TEST_TIMEOUT = process.platform === "win32" ? 240_000 : 30_000;
+export const HOST_TEST_TIMEOUT = process.platform === "win32" ? 360_000 : 30_000;
 export const HOST_STARTUP_ATTEMPTS = process.platform === "win32" ? 9_000 : 200;
+/** A second host has to load the SDK source before it can claim a session. */
+export const HOST_READY_TIMEOUT = process.platform === "win32" ? 120_000 : 10_000;
 
 export interface WireRequest {
 	model: string;

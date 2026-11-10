@@ -19,6 +19,7 @@ import type { TemporaryTools } from "./temporary-tools";
 import type { TemporaryAccess } from "./temporary-access";
 import type { TemporarySkills } from "../skills/temporary";
 import type { TemporaryMcp } from "../mcp/temporary";
+import type { ProductUI } from "../control/interactions";
 
 export interface RunState {
 	home: string;
@@ -47,6 +48,8 @@ export interface RunState {
 	skillAccess?: TemporarySkills;
 	mcpAccess?: TemporaryMcp;
 	traces?: ModelTraces;
+	/** Non-terminal interaction surface; absent keeps the original terminal behavior. */
+	ui?: ProductUI;
 	handoff?: PresetHandoff;
 	snapshotWritable?: boolean;
 }

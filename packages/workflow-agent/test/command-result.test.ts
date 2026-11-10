@@ -6,6 +6,7 @@ import { Supervisor, type Job } from "../src/processes/supervisor";
 import { quoteCommand } from "../src/processes/shell";
 import { formatCommandOutput, formatCommandResult } from "../src/tui/command-result";
 import { toolFixture } from "./tool-fixture";
+import { HOST_TEST_TIMEOUT } from "./helpers";
 
 beforeAll(() => initTheme());
 
@@ -87,60 +88,64 @@ test("missing and invalid timing never manufactures duration or a successful exi
 	expect(page).toContain("无法通过展开恢复");
 });
 
-test("real foreground, background log and stop tools share display without changing model-facing contracts", async () => {
-	const f = await toolFixture();
-	// Exercise real shell/lifecycle with a harness backend, not OS isolation acceptance.
-	const jobs = new Supervisor(f.runtime.stateDir, f.cwd, f.policy, {
-		wrap: async command => command,
-		close: async () => {},
-	});
-	f.state.jobs = jobs;
-	try {
-		const command = quoteCommand([
-			process.execPath,
-			"--no-env-file",
-			"-e",
-			"console.log('START'); console.log('progress\\n'.repeat(30)); console.error('FINAL_FAILURE'); process.exit(7)",
-		]);
-		const output = await f.run("bash", { command });
-		const job = JSON.parse(textResult(output)) as Job;
-		expect(job.exitCode).toBe(7);
-		const bash = f.tools.find(tool => tool.name === "bash")!;
-		for (const width of [24, 80]) {
-			const rows = bash.renderResult!(output, { expanded: false, isPartial: false }, theme).render(width);
-			expect(rows.map(row => Bun.stripANSI(row)).join("\n")).toContain("FINAL_FAILURE");
-			expect(rows.every(row => visibleWidth(row) <= width)).toBe(true);
-		}
-		const cursor = job.log.indexOf("FINAL_FAILURE");
-		const page = await f.run("job_output", { id: job.id, cursor });
-		expect(JSON.parse(textResult(page))).toEqual(jobs.output(job.id, cursor));
-		const read = f.tools.find(tool => tool.name === "job_output")!;
-		const display = read.renderResult!(page, { expanded: false, isPartial: false }, theme).render(100).join("\n");
-		expect(display).toContain("FINAL_FAILURE");
-		expect(display.slice(display.indexOf("日志游标"))).not.toContain("START");
-		expect(display).toContain("日志游标");
-		const waiting = await f.run("bash", {
-			command: quoteCommand([process.execPath, "--no-env-file", "-e", "setInterval(()=>{},1000)"]),
-			background: true,
+test(
+	"real foreground, background log and stop tools share display without changing model-facing contracts",
+	async () => {
+		const f = await toolFixture();
+		// Exercise real shell/lifecycle with a harness backend, not OS isolation acceptance.
+		const jobs = new Supervisor(f.runtime.stateDir, f.cwd, f.policy, {
+			wrap: async command => command,
+			close: async () => {},
 		});
-		const pending = JSON.parse(textResult(waiting)) as Job;
-		const stopped = await f.run("job_stop", { id: pending.id });
-		expect(JSON.parse(textResult(stopped))).toEqual(jobs.list());
-		const stop = f.tools.find(tool => tool.name === "job_stop")!;
-		expect(
-			stop.renderResult!(stopped, { expanded: false, isPartial: false }, theme).render(100).join("\n"),
-		).toContain("已取消");
-		const fallback = bash.renderResult!(
-			{ content: [{ type: "text", text: "\x1b[2JFAIL\tcheck" }], details: {} },
-			{ expanded: false, isPartial: false },
-			theme,
-		)
-			.render(80)
-			.join("\n");
-		expect(Bun.stripANSI(fallback)).toContain("FAIL");
-		expect(fallback).not.toContain("\t");
-	} finally {
-		await jobs.close();
-		await f.close();
-	}
-}, 30_000);
+		f.state.jobs = jobs;
+		try {
+			const command = quoteCommand([
+				process.execPath,
+				"--no-env-file",
+				"-e",
+				"console.log('START'); console.log('progress\\n'.repeat(30)); console.error('FINAL_FAILURE'); process.exit(7)",
+			]);
+			const output = await f.run("bash", { command });
+			const job = JSON.parse(textResult(output)) as Job;
+			expect(job.exitCode).toBe(7);
+			const bash = f.tools.find(tool => tool.name === "bash")!;
+			for (const width of [24, 80]) {
+				const rows = bash.renderResult!(output, { expanded: false, isPartial: false }, theme).render(width);
+				expect(rows.map(row => Bun.stripANSI(row)).join("\n")).toContain("FINAL_FAILURE");
+				expect(rows.every(row => visibleWidth(row) <= width)).toBe(true);
+			}
+			const cursor = job.log.indexOf("FINAL_FAILURE");
+			const page = await f.run("job_output", { id: job.id, cursor });
+			expect(JSON.parse(textResult(page))).toEqual(jobs.output(job.id, cursor));
+			const read = f.tools.find(tool => tool.name === "job_output")!;
+			const display = read.renderResult!(page, { expanded: false, isPartial: false }, theme).render(100).join("\n");
+			expect(display).toContain("FINAL_FAILURE");
+			expect(display.slice(display.indexOf("日志游标"))).not.toContain("START");
+			expect(display).toContain("日志游标");
+			const waiting = await f.run("bash", {
+				command: quoteCommand([process.execPath, "--no-env-file", "-e", "setInterval(()=>{},1000)"]),
+				background: true,
+			});
+			const pending = JSON.parse(textResult(waiting)) as Job;
+			const stopped = await f.run("job_stop", { id: pending.id });
+			expect(JSON.parse(textResult(stopped))).toEqual(jobs.list());
+			const stop = f.tools.find(tool => tool.name === "job_stop")!;
+			expect(
+				stop.renderResult!(stopped, { expanded: false, isPartial: false }, theme).render(100).join("\n"),
+			).toContain("已取消");
+			const fallback = bash.renderResult!(
+				{ content: [{ type: "text", text: "\x1b[2JFAIL\tcheck" }], details: {} },
+				{ expanded: false, isPartial: false },
+				theme,
+			)
+				.render(80)
+				.join("\n");
+			expect(Bun.stripANSI(fallback)).toContain("FAIL");
+			expect(fallback).not.toContain("\t");
+		} finally {
+			await jobs.close();
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);

@@ -1,0 +1,19 @@
+{
+	"name": "@my-agent/workflow-ui-protocol",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"description": "Browser-safe protocol types and validators for the My Agent local GUI",
+	"exports": { ".": "./src/index.ts" },
+	"types": "./src/index.ts",
+	"scripts": {
+		"test": "bun test test",
+		"check": "oxlint src test && oxfmt --check src test && tsgo --noEmit"
+	},
+	"devDependencies": {
+		"@types/bun": "catalog:",
+		"@typescript/native-preview": "catalog:",
+		"oxlint": "catalog:",
+		"oxfmt": "catalog:"
+	}
+}

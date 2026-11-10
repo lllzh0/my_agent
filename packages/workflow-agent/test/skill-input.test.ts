@@ -4,7 +4,7 @@ import * as os from "node:os";
 import { CombinedAutocompleteProvider, Editor } from "@oh-my-pi/pi-tui";
 import type { Resources } from "../src/runtime/resources";
 import { productCommandCatalog } from "../src/tui/commands";
-import { fixture } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 import type { Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { createSkillAutocompleteProvider } from "../src/tui/skill-input";
 import { defaultEditorTheme } from "../../tui/test/test-themes";
@@ -113,128 +113,144 @@ test("slash suggestions exclude selected skills", async () => {
 	expect(suggestions?.items.some(item => item.value.startsWith("skill:"))).toBe(false);
 });
 
-test("dollar skill input resolves only active skills and legacy slash skills cannot run", async () => {
-	const f = await fixture();
-	try {
-		const skill = path.join(f.root, "brainstorming/SKILL.md");
-		await Bun.write(skill, "---\nname: brainstorming\ndescription: Plan a feature\n---\nBRAINSTORMING_BODY\n");
-		f.config.resources.skills = [skill];
-		const run = await f.run({
-			action: "commands",
-			commands: [
-				"$brainstorming 小功能需求",
-				"/skill:brainstorming",
-				"/resources off skill:brainstorming",
-				"$brainstorming 不应运行",
-				"/resources on skill:brainstorming",
-				"$brainstorming 已重新启用",
-				"$missing 不应运行",
-				"请使用 /skill:brainstorming 旧语法",
-			],
-		});
-		expect(run.code, run.stderr).toBe(0);
-		expect(run.result.actionResult[0]).toMatchObject({ text: "/skill:brainstorming 小功能需求" });
-		expect(run.result.actionResult[1].handled).toBe(true);
-		expect(run.result.actionResult[3].handled).toBe(true);
-		expect(run.result.actionResult[5]).toMatchObject({ text: "/skill:brainstorming 已重新启用" });
-		expect(run.result.actionResult[6].handled).toBe(true);
-		expect(run.result.actionResult[7].handled).toBe(true);
-		expect(run.result.notifications.some((text: string) => text.includes("$brainstorming"))).toBe(true);
-		expect(run.result.notifications.some((text: string) => text.includes("missing"))).toBe(true);
-		expect(f.requests).toHaveLength(0);
-	} finally {
-		await f.close();
-	}
-}, 30_000);
-
-test("inline dollar text and shell expressions remain ordinary prompts", async () => {
-	const f = await fixture();
-	try {
-		const commands = ["解释 $HOME 的作用", "请说明 $brainstorming 的用法", "$50 是价格", `\${HOME}/project`];
-		const run = await f.run({ action: "commands", commands });
-		expect(run.code, run.stderr).toBe(0);
-		for (const result of run.result.actionResult) {
-			expect(result.handled).not.toBe(true);
-			expect(result.text).toBeUndefined();
+test(
+	"dollar skill input resolves only active skills and legacy slash skills cannot run",
+	async () => {
+		const f = await fixture();
+		try {
+			const skill = path.join(f.root, "brainstorming/SKILL.md");
+			await Bun.write(skill, "---\nname: brainstorming\ndescription: Plan a feature\n---\nBRAINSTORMING_BODY\n");
+			f.config.resources.skills = [skill];
+			const run = await f.run({
+				action: "commands",
+				commands: [
+					"$brainstorming 小功能需求",
+					"/skill:brainstorming",
+					"/resources off skill:brainstorming",
+					"$brainstorming 不应运行",
+					"/resources on skill:brainstorming",
+					"$brainstorming 已重新启用",
+					"$missing 不应运行",
+					"请使用 /skill:brainstorming 旧语法",
+				],
+			});
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.result.actionResult[0]).toMatchObject({ text: "/skill:brainstorming 小功能需求" });
+			expect(run.result.actionResult[1].handled).toBe(true);
+			expect(run.result.actionResult[3].handled).toBe(true);
+			expect(run.result.actionResult[5]).toMatchObject({ text: "/skill:brainstorming 已重新启用" });
+			expect(run.result.actionResult[6].handled).toBe(true);
+			expect(run.result.actionResult[7].handled).toBe(true);
+			expect(run.result.notifications.some((text: string) => text.includes("$brainstorming"))).toBe(true);
+			expect(run.result.notifications.some((text: string) => text.includes("missing"))).toBe(true);
+			expect(f.requests).toHaveLength(0);
+		} finally {
+			await f.close();
 		}
-		expect(run.result.userTask).toBe(`\${HOME}/project`);
-	} finally {
-		await f.close();
-	}
-}, 30_000);
+	},
+	HOST_TEST_TIMEOUT,
+);
 
-test("selected digit-leading skill names work without treating currency as a missing skill", async () => {
-	const f = await fixture();
-	try {
-		for (const name of ["3d-plan", "123"]) {
-			const skill = path.join(f.root, name, "SKILL.md");
-			await Bun.write(skill, `---\nname: ${name}\ndescription: Selected skill\n---\nSKILL_BODY\n`);
-			f.config.resources.skills.push(skill);
+test(
+	"inline dollar text and shell expressions remain ordinary prompts",
+	async () => {
+		const f = await fixture();
+		try {
+			const commands = ["解释 $HOME 的作用", "请说明 $brainstorming 的用法", "$50 是价格", `\${HOME}/project`];
+			const run = await f.run({ action: "commands", commands });
+			expect(run.code, run.stderr).toBe(0);
+			for (const result of run.result.actionResult) {
+				expect(result.handled).not.toBe(true);
+				expect(result.text).toBeUndefined();
+			}
+			expect(run.result.userTask).toBe(`\${HOME}/project`);
+		} finally {
+			await f.close();
 		}
-		const run = await f.run({ action: "commands", commands: ["$3d-plan 需求", "$123 需求", "$50 是价格"] });
-		expect(run.code, run.stderr).toBe(0);
-		expect(run.result.actionResult[0]).toMatchObject({ text: "/skill:3d-plan 需求" });
-		expect(run.result.actionResult[1]).toMatchObject({ text: "/skill:123 需求" });
-		expect(run.result.actionResult[2].handled).not.toBe(true);
-		expect(run.result.actionResult[2].text).toBeUndefined();
-	} finally {
-		await f.close();
-	}
-}, 30_000);
+	},
+	HOST_TEST_TIMEOUT,
+);
 
-test("native TUI dispatch expands dollar skills and rejects disabled, unknown and legacy calls without model requests", async () => {
-	const f = await fixture();
-	try {
-		const skill = path.join(f.root, "brainstorming/SKILL.md");
-		await Bun.write(skill, "---\nname: brainstorming\ndescription: Plan a feature\n---\nBRAINSTORMING_BODY\n");
-		f.config.resources.skills = [skill];
-		await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
-		const resultFile = path.join(f.home, "skill-input-result.json");
-		const child = Bun.spawn(
-			[
-				process.execPath,
-				path.join(import.meta.dir, "skill-input-worker.ts"),
-				JSON.stringify({ home: f.home, cwd: f.cwd, resultFile }),
-			],
-			{
-				cwd: f.cwd,
-				env: {
-					PATH: process.env.PATH,
-					HOME: os.homedir(),
-					TERM: "dumb",
-					PRODUCT_TEST_KEY: "fake-local-key",
-					PI_CONFIG_DIR: path.relative(os.homedir(), path.join(f.home, "omp")),
-					PI_CODING_AGENT_DIR: path.join(f.home, "omp/agent"),
-					PI_NATIVES_DIR: path.join(f.home, "natives"),
-					OMP_PROFILE: "",
-					PI_PROFILE: "",
-					OMP_APP_NAME: "my-agent",
+test(
+	"selected digit-leading skill names work without treating currency as a missing skill",
+	async () => {
+		const f = await fixture();
+		try {
+			for (const name of ["3d-plan", "123"]) {
+				const skill = path.join(f.root, name, "SKILL.md");
+				await Bun.write(skill, `---\nname: ${name}\ndescription: Selected skill\n---\nSKILL_BODY\n`);
+				f.config.resources.skills.push(skill);
+			}
+			const run = await f.run({ action: "commands", commands: ["$3d-plan 需求", "$123 需求", "$50 是价格"] });
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.result.actionResult[0]).toMatchObject({ text: "/skill:3d-plan 需求" });
+			expect(run.result.actionResult[1]).toMatchObject({ text: "/skill:123 需求" });
+			expect(run.result.actionResult[2].handled).not.toBe(true);
+			expect(run.result.actionResult[2].text).toBeUndefined();
+		} finally {
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
+
+test(
+	"native TUI dispatch expands dollar skills and rejects disabled, unknown and legacy calls without model requests",
+	async () => {
+		const f = await fixture();
+		try {
+			const skill = path.join(f.root, "brainstorming/SKILL.md");
+			await Bun.write(skill, "---\nname: brainstorming\ndescription: Plan a feature\n---\nBRAINSTORMING_BODY\n");
+			f.config.resources.skills = [skill];
+			await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
+			const resultFile = path.join(f.home, "skill-input-result.json");
+			const child = Bun.spawn(
+				[
+					process.execPath,
+					path.join(import.meta.dir, "skill-input-worker.ts"),
+					JSON.stringify({ home: f.home, cwd: f.cwd, resultFile }),
+				],
+				{
+					cwd: f.cwd,
+					env: {
+						PATH: process.env.PATH,
+						HOME: os.homedir(),
+						TERM: "dumb",
+						PRODUCT_TEST_KEY: "fake-local-key",
+						PI_CONFIG_DIR: path.relative(os.homedir(), path.join(f.home, "omp")),
+						PI_CODING_AGENT_DIR: path.join(f.home, "omp/agent"),
+						PI_NATIVES_DIR: path.join(f.home, "natives"),
+						OMP_PROFILE: "",
+						PI_PROFILE: "",
+						OMP_APP_NAME: "my-agent",
+					},
+					stdout: "pipe",
+					stderr: "pipe",
 				},
-				stdout: "pipe",
-				stderr: "pipe",
-			},
-		);
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-			child.exited,
-		]);
-		expect(code, `${stderr}\n${stdout}`).toBe(0);
-		const result = await Bun.file(resultFile).json();
-		expect(f.requests).toHaveLength(2);
-		expect(JSON.stringify(f.requests[0].messages)).toContain("BRAINSTORMING_BODY");
-		expect(JSON.stringify(f.requests[0].messages)).toContain("FIRST_SKILL_ARGS");
-		expect(JSON.stringify(f.requests[1].messages)).toContain("SECOND_SKILL_ARGS");
-		for (const marker of ["DISABLED_MUST_NOT_SEND", "UNKNOWN_MUST_NOT_SEND", "LEGACY_MUST_NOT_SEND"])
-			expect(JSON.stringify(f.requests)).not.toContain(marker);
-		expect(
-			result.messages.filter(
-				(message: { role: string; customType?: string }) =>
-					message.role === "custom" && message.customType === "skill-prompt",
-			),
-		).toHaveLength(2);
-		expect(result.userTask).toBe("$brainstorming SECOND_SKILL_ARGS");
-	} finally {
-		await f.close();
-	}
-}, 30_000);
+			);
+			const [stdout, stderr, code] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+				child.exited,
+			]);
+			expect(code, `${stderr}\n${stdout}`).toBe(0);
+			const result = await Bun.file(resultFile).json();
+			expect(f.requests).toHaveLength(2);
+			expect(JSON.stringify(f.requests[0].messages)).toContain("BRAINSTORMING_BODY");
+			expect(JSON.stringify(f.requests[0].messages)).toContain("FIRST_SKILL_ARGS");
+			expect(JSON.stringify(f.requests[1].messages)).toContain("SECOND_SKILL_ARGS");
+			for (const marker of ["DISABLED_MUST_NOT_SEND", "UNKNOWN_MUST_NOT_SEND", "LEGACY_MUST_NOT_SEND"])
+				expect(JSON.stringify(f.requests)).not.toContain(marker);
+			expect(
+				result.messages.filter(
+					(message: { role: string; customType?: string }) =>
+						message.role === "custom" && message.customType === "skill-prompt",
+				),
+			).toHaveLength(2);
+			expect(result.userTask).toBe("$brainstorming SECOND_SKILL_ARGS");
+		} finally {
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);

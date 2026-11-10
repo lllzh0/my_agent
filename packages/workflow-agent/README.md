@@ -1,8 +1,10 @@
 # My Agent · OMP 入口
 
-面向编程与资料研究的产品入口，使用当前 fork 内的 OMP SDK 和终端界面。当前版本是 **0.2.0、本地源码试用版**。已提供显式资源、受控工具、研究来源、后台任务、直接文本恢复、MCP 与预设终端交接；GUI 尚未接入。
+面向编程与资料研究的产品入口，使用当前 fork 内的 OMP SDK 和终端界面。当前版本是 **0.2.0、本地源码试用版**。已提供显式资源、受控工具、研究来源、后台任务、直接文本恢复、MCP 与预设终端交接；本地浏览器 GUI 首版已实现（源码未提交），详见下方 GUI 说明。
 
 本地 `main` 保持单 agent；多角色协作保留在独立分支，当前源码未发布。
+
+2026-11-09 增量：新增 `--gui` 本地浏览器工作台与独立 `workflow-web` 前端包、GUI 协议包和宿主 worker；提供流式聊天/停止、会话历史与只读预览、审批问答、项目任务与人工验收、按会话草稿、侧聊、轨迹和运行时管理。服务只监听 `127.0.0.1`，票据只用于换取内存凭证，浏览器不接触模型密钥；权限档位与命令沙箱/MCP 联动。Windows 协议级 E2E 与 headless 浏览器走查（发送消息、1440/1024/768 响应式、明暗模式）已通过，证据见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md)；真实浏览器人工试用、受控真实模型审批和 Windows 隔离实机证据仍待补齐。
 
 2026-10-28 增量：编辑审批使用共享差异预览，命令结果显示状态和日志首尾；命名预设使用独立会话及 SDK 目录，资源清单在启动时冻结。启动版历史证据见 [验证记录](../../docs/verification/batches-1-3-2026-10-28.md)。
 
@@ -17,6 +19,8 @@
 目标模式与旁问已复用 OMP 原生实现：`/goal set 目标` 启动持续工作，`/goal pause` 暂停，恢复旧会话后需主动 `/goal resume`；`/btw 问题` 在独立面板回答，不执行工具、不写入主聊天。用法、预算和权限边界见 [目标模式与旁问](../../docs/workflow-agent-goal-btw.md)。
 
 ## 在当前工作区启动
+
+本地浏览器 GUI（首版，源码未提交）：运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，页面用其换取内存凭证后从 URL 移除）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前验收证据和未验证项见 [本地 GUI 验证](../../docs/verification/local-gui-2026-11-09.md)，E2E 可运行 `bun run gui:e2e`。
 
 新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 
