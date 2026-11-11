@@ -206,3 +206,22 @@ test("legacy task records get stable numbers and new tasks continue that sequenc
 		await fs.rm(root, { recursive: true, force: true });
 	}
 });
+
+test("a task persists nonconsecutive fragments once and removing one preserves the rest", async () => {
+	const { root, store } = await fixture();
+	try {
+		let snapshot = await created(store, "回看需求和测试");
+		const taskId = snapshot.tasks[0]!.id;
+		const session = { presetId: "default", sessionId: "session" };
+		const later = { session, sourceId: "c", at: 30, role: "assistant" as const, snippet: "测试通过" };
+		const earlier = { session, sourceId: "a", at: 10, role: "user" as const, snippet: "需求" };
+		for (const fragment of [later, earlier, earlier]) {
+			snapshot = await store.apply({ type: "attachFragment", taskId, fragment }, snapshot.revision);
+		}
+		expect((await store.read()).tasks[0]?.fragments).toEqual([earlier, later]);
+		snapshot = await store.apply({ type: "detachFragment", taskId, fragment: earlier }, snapshot.revision);
+		expect((await store.read()).tasks[0]?.fragments).toEqual([later]);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});

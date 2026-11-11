@@ -47,7 +47,7 @@ import { openHost, type Host } from "../runtime/host";
 import { redact } from "../storage";
 import type { PreparedSkill } from "../skills/temporary";
 import { GuiController, type RuntimePort, type WorkspacePort } from "./controller";
-import { listSessions, readTranscriptPage, resolveSessionFile, type SessionRoot } from "./history";
+import { listSessions, readTaskFragment, readTranscriptPage, resolveSessionFile, type SessionRoot } from "./history";
 import { SessionSearch } from "./search";
 import { InteractionBroker, type InteractionRequest } from "./interaction-broker";
 import { jobSummaries, transcriptEntriesFromMessages } from "./projection";
@@ -111,15 +111,18 @@ function projectWire(snapshot: ProjectSnapshot): ProjectSnapshotWire {
 			acceptance: task.acceptance,
 			evidence: task.evidence.map(item => ({ kind: item.kind, summary: item.summary, at: item.at })),
 			sessions: task.sessions.map(link => ({ presetId: link.presetId, sessionId: link.sessionId })),
+			fragments: task.fragments?.map(({ session, sourceId, role, snippet, at }) => ({
+				session: { presetId: session.presetId, sessionId: session.sessionId },
+				sourceId,
+				role,
+				snippet,
+				at,
+			})),
 			...(task.waiting ? { waiting: { kind: task.waiting.kind, reason: task.waiting.reason } } : {}),
 			updatedAt: task.updatedAt,
 			revision: task.revision,
 		})),
 	};
-}
-
-function projectCommandOf(command: ProjectApplyCommandWire): ProjectCommand {
-	return structuredClone(command) as ProjectCommand;
 }
 
 function uiWire(state: WorkspaceUiState): WorkspaceUiStateWire {
@@ -599,7 +602,7 @@ class WorkerWorkspace implements WorkspacePort {
 		this.#changed();
 	}
 
-	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch) {
+	async #readableSessionRoot(key: SessionKey): Promise<SessionRoot> {
 		if (
 			key.presetId !== this.#presetId() &&
 			!(await listPresets(this.#host.state.home)).some(
@@ -607,7 +610,11 @@ class WorkerWorkspace implements WorkspacePort {
 			)
 		)
 			throw new Error("会话不属于有效预设");
-		return readTranscriptPage({ root: this.#root(key.presetId), key, cursor, match });
+		return this.#root(key.presetId);
+	}
+
+	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string) {
+		return readTranscriptPage({ root: await this.#readableSessionRoot(key), key, cursor, match, sourceId });
 	}
 
 	async searchSessions(query: string, cursor?: string) {
@@ -706,9 +713,15 @@ class WorkerWorkspace implements WorkspacePort {
 	}
 
 	async applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire> {
-		const snapshot = projectWire(
-			await (await this.#stores()).project.apply(projectCommandOf(command), expectedRevision),
-		);
+		let change: ProjectCommand;
+		if (command.type === "attachFragment") {
+			const { session, sourceId } = command.fragment;
+			const root = await this.#readableSessionRoot(session);
+			change = { ...command, fragment: await readTaskFragment(root, session, sourceId) };
+		} else {
+			change = command;
+		}
+		const snapshot = projectWire(await (await this.#stores()).project.apply(change, expectedRevision));
 		this.#channel.event(this.workspaceScope(), "project", snapshot);
 		return snapshot;
 	}

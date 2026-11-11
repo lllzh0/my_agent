@@ -1,6 +1,12 @@
 import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils";
+import {
+	MAX_TASK_FRAGMENTS,
+	MAX_TASK_FRAGMENT_SNIPPET,
+	type ProjectFragmentRef,
+	type ProjectFragmentWire,
+} from "@my-agent/workflow-ui-protocol";
 import { canonicalPath } from "../policy/policy";
 import { digest } from "../storage";
 import { ProjectCorruptFileError, readJsonDocument, writeJsonDocument } from "./files";
@@ -43,6 +49,30 @@ export function projectSummary(snapshot: ProjectSnapshot): ProjectSummary {
 
 function sameSession(left: { presetId: string; sessionId: string }, right: { presetId: string; sessionId: string }) {
 	return left.presetId === right.presetId && left.sessionId === right.sessionId;
+}
+
+function sameFragment(left: ProjectFragmentRef, right: ProjectFragmentRef): boolean {
+	return left.sourceId === right.sourceId && sameSession(left.session, right.session);
+}
+
+function isFragment(value: unknown): value is ProjectFragmentWire {
+	if (!value || typeof value !== "object") return false;
+	const fragment = value as Partial<ProjectFragmentWire>;
+	return (
+		typeof fragment.sourceId === "string" &&
+		fragment.sourceId.length > 0 &&
+		fragment.sourceId.length <= 200 &&
+		typeof fragment.session?.presetId === "string" &&
+		!!fragment.session.presetId &&
+		typeof fragment.session?.sessionId === "string" &&
+		!!fragment.session.sessionId &&
+		(fragment.role === "user" || fragment.role === "assistant") &&
+		typeof fragment.at === "number" &&
+		Number.isFinite(fragment.at) &&
+		typeof fragment.snippet === "string" &&
+		fragment.snippet.length > 0 &&
+		fragment.snippet.length <= MAX_TASK_FRAGMENT_SNIPPET
+	);
 }
 
 function requireText(value: string | undefined, label: string): string {
@@ -146,6 +176,27 @@ export function applyProjectCommand(
 			touch(task, now);
 			break;
 		}
+		case "attachFragment": {
+			const task = findTask(next, command.taskId);
+			const fragment = command.fragment;
+			if (!isFragment(fragment)) throw new ProjectStorageError("invalid", "任务片段无效");
+			const fragments = (task.fragments ??= []);
+			if (fragments.some(item => sameFragment(item, fragment))) return snapshot;
+			if (fragments.length >= MAX_TASK_FRAGMENTS)
+				throw new ProjectStorageError("invalid", `每个任务最多保存 ${MAX_TASK_FRAGMENTS} 条片段`);
+			fragments.push(fragment);
+			fragments.sort((left, right) => left.at - right.at);
+			touch(task, now);
+			break;
+		}
+		case "detachFragment": {
+			const task = findTask(next, command.taskId);
+			const remaining = task.fragments?.filter(item => !sameFragment(item, command.fragment));
+			if (remaining?.length === task.fragments?.length) return snapshot;
+			task.fragments = remaining;
+			touch(task, now);
+			break;
+		}
 		case "accept": {
 			const task = findTask(next, command.taskId);
 			const summary = requireText(command.evidence.summary, "验收依据");
@@ -179,6 +230,13 @@ function parseTask(value: unknown, index: number): ProjectTask {
 		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务字段无效`);
 	if (task.number !== undefined && (!Number.isSafeInteger(task.number) || task.number < 1))
 		throw new ProjectStorageError("corrupt", `任务 ${index + 1} 的编号无效`);
+	if (
+		task.fragments !== undefined &&
+		(!Array.isArray(task.fragments) ||
+			task.fragments.length > MAX_TASK_FRAGMENTS ||
+			!task.fragments.every(isFragment))
+	)
+		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务片段无效`);
 	return task as ProjectTask;
 }
 
@@ -263,7 +321,7 @@ export class ProjectStore {
 			if (current.revision !== expectedRevision)
 				throw new ProjectStorageError("conflict", "项目已被其他窗口修改", { current });
 			const next = applyProjectCommand(current, command);
-			await writeJsonDocument(this.#file(), next);
+			if (next !== current) await writeJsonDocument(this.#file(), next);
 			return next;
 		});
 	}

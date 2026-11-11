@@ -85,6 +85,8 @@ export interface GoalSnapshot {
 }
 
 export interface TranscriptEntry {
+	/** Persisted message ID, present only for linkable history. */
+	sourceId?: string;
 	id: string;
 	role: "user" | "assistant" | "tool" | "notice" | "custom";
 	text: string;
@@ -100,7 +102,7 @@ export interface TranscriptPage {
 	cursor: string | null;
 	entries: TranscriptEntry[];
 	newerCursor?: string;
-	focus?: { entryId: string; start: number; end: number };
+	focus?: { entryId: string; start: number; end: number; sourceId?: string };
 }
 
 export interface TranscriptMatch {
@@ -195,12 +197,27 @@ export interface ProjectWaitingWire {
 	reason: string;
 }
 
+export interface ProjectFragmentRef {
+	session: SessionKey;
+	sourceId: string;
+}
+
+export interface ProjectFragmentWire extends ProjectFragmentRef {
+	role: "user" | "assistant";
+	snippet: string;
+	at: number;
+}
+
+export const MAX_TASK_FRAGMENTS = 100;
+export const MAX_TASK_FRAGMENT_SNIPPET = 240;
+
 export interface ProjectTaskWire extends ProjectTaskSnapshot {
 	number?: number;
 	description?: string;
 	acceptance: string[];
 	evidence: ProjectEvidenceWire[];
 	sessions: SessionKey[];
+	fragments?: ProjectFragmentWire[];
 	waiting?: ProjectWaitingWire;
 	updatedAt: number;
 }
@@ -222,6 +239,8 @@ export type ProjectApplyCommandWire =
 	| { type: "waiting"; taskId: string; waiting?: ProjectWaitingWire }
 	| { type: "linkSession"; taskId: string; session: SessionKey }
 	| { type: "unlinkSession"; taskId: string; session: SessionKey }
+	| { type: "attachFragment"; taskId: string; fragment: ProjectFragmentRef }
+	| { type: "detachFragment"; taskId: string; fragment: ProjectFragmentRef }
 	| { type: "accept"; taskId: string; evidence: { kind: "user"; summary: string } };
 
 export interface DraftKeyWire extends SessionKey {
@@ -326,7 +345,14 @@ export interface GuiCommandMeta {
 export type GuiCommand = GuiCommandMeta &
 	(
 		| { type: "sessions.list"; target: WorkspaceScope }
-		| { type: "sessions.read"; target: WorkspaceScope; session: SessionKey; cursor?: string; match?: TranscriptMatch }
+		| {
+				type: "sessions.read";
+				target: WorkspaceScope;
+				session: SessionKey;
+				cursor?: string;
+				match?: TranscriptMatch;
+				sourceId?: string;
+		  }
 		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string }
 		| { type: "sessions.new"; target: WorkspaceScope }
 		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }

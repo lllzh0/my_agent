@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { expect, test } from "bun:test";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { Message } from "@oh-my-pi/pi-ai";
-import { listSessions, readTranscriptPage } from "../src/gui/history";
+import { listSessions, readTaskFragment, readTranscriptPage } from "../src/gui/history";
 import { SessionSearch } from "../src/gui/search";
 
 interface SeededSession {
@@ -186,6 +186,85 @@ test("search across presets requires both workspace and manifest ownership", asy
 			JSON.stringify({ cwd: seeded.rootDir, sessionId: seeded.sessionId, preset: { id: "chat" } }),
 		);
 		expect((await searchBody()).hits).toEqual([]);
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
+test("task fragments distinguish timestamps and survive transcript appends and compaction", async () => {
+	const seeded = await seedSession(() => [
+		userMessage("需求", 100),
+		assistantMessage("无关消息", 101),
+		userMessage("验收依据", 100),
+	]);
+	try {
+		const key = { presetId: "default", sessionId: seeded.sessionId };
+		const root = { sessionDir: seeded.sessionDir, blobRoots: [] };
+		const page = await readTranscriptPage({ root, key });
+		const sourceId = page.entries[0]?.sourceId;
+		expect(sourceId).toBeTruthy();
+		expect(page.entries[2]?.sourceId).not.toBe(sourceId);
+		const manager = await SessionManager.open(seeded.file);
+		try {
+			const retained = manager.appendMessage(assistantMessage("后来追加的回复", 102));
+			manager.appendCompaction("更早的对话摘要", undefined, retained, 200);
+			await manager.ensureOnDisk();
+		} finally {
+			await manager.close();
+		}
+		const latest = await readTranscriptPage({ root, key });
+		expect(latest.entries.some(entry => entry.sourceId === sourceId)).toBe(false);
+		const original = await readTranscriptPage({ root, key, sourceId, limit: 1 });
+		expect(original.entries.map(entry => entry.text)).toEqual(["需求"]);
+		expect(original.focus?.entryId).toBe(original.entries[0]?.id);
+		await expect(readTranscriptPage({ root, key, sourceId: "missing" })).rejects.toThrow("找不到片段原文");
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
+test("legacy read-only history does not offer temporary IDs as permanent fragment links", async () => {
+	const seeded = await seedSession(() => [userMessage("早期会话", 1)]);
+	try {
+		const timestamp = new Date().toISOString();
+		const header = {
+			type: "session",
+			version: 1,
+			id: seeded.sessionId,
+			cwd: path.join(seeded.rootDir, "workspace"),
+			timestamp,
+		};
+		const message = { type: "message", timestamp, message: userMessage("早期会话", 1) };
+		await fs.writeFile(seeded.file, [header, message].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+		const page = await readTranscriptPage({
+			root: { sessionDir: seeded.sessionDir, blobRoots: [] },
+			key: { presetId: "default", sessionId: seeded.sessionId },
+		});
+		expect(page.entries[0]?.text).toBe("早期会话");
+		expect(page.entries[0]?.sourceId).toBeUndefined();
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
+test("a fragment captures every text block in the saved assistant message", async () => {
+	const base = assistantMessage("第一段", 2);
+	if (base.role !== "assistant") throw new Error("assistant fixture required");
+	base.content.push({ type: "text", text: "第二段" });
+	const seeded = await seedSession(() => [userMessage("请回答", 1), base]);
+	try {
+		const key = { presetId: "default", sessionId: seeded.sessionId };
+		const root = { sessionDir: seeded.sessionDir, blobRoots: [] };
+		const page = await readTranscriptPage({ root, key });
+		const sourceId = page.entries[1]?.sourceId;
+		expect(page.entries[2]?.sourceId).toBe(sourceId);
+		expect(await readTaskFragment(root, key, sourceId!)).toMatchObject({ snippet: "第一段 第二段" });
+		const original = await readTranscriptPage({ root, key, sourceId });
+		expect(original.focus?.sourceId).toBe(sourceId);
+		expect(original.entries.filter(entry => entry.sourceId === sourceId).map(entry => entry.text)).toEqual([
+			"第一段",
+			"第二段",
+		]);
 	} finally {
 		await cleanup(seeded);
 	}

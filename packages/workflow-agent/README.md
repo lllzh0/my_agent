@@ -6,7 +6,7 @@
 
 2026-11-10 修复：PDF 字体目录使用跨平台本地路径格式，grep 以最多 16 文件并发减少大目录搜索等待，保留逐次授权、稳定分页和 15 秒上限。Windows 研究/搜索 31 项及真实 Host 的 620 文件搜索通过；Mac 实机与完整 Windows 套件尚未复验，见 [PDF 与搜索验收](../../docs/verification/windows-pdf-search-2026-11-10.md)。
 
-2026-11-09/10 增量：新增 `--gui` 本地浏览器工作台与独立 `workflow-web` 前端包、GUI 协议包和宿主 worker；提供流式聊天/停止、会话历史与只读预览、审批问答、项目任务与人工验收、按会话草稿、侧聊、轨迹和运行时管理。服务只监听 `127.0.0.1`，票据换取短期会话凭证（浏览器用 sessionStorage 支持刷新），浏览器不接触模型密钥；权限档位与命令沙箱/MCP 联动。快速套件、headless 浏览器走查及真实模型审批批准/拒绝有记录，见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md)；人工试用、Windows GUI 隔离全流程与 Mac GUI 实机仍待验收。项目任务目前关联整个会话，尚未支持按不连续聊天轮次聚合阅读。
+2026-11-09/10 增量：新增 `--gui` 本地浏览器工作台与独立 `workflow-web` 前端包、GUI 协议包和宿主 worker；提供流式聊天/停止、会话历史与只读预览、审批问答、项目任务与人工验收、按会话草稿、侧聊、轨迹和运行时管理。服务只监听 `127.0.0.1`，票据换取短期会话凭证（浏览器用 sessionStorage 支持刷新），浏览器不接触模型密钥；权限档位与命令沙箱/MCP 联动。快速套件、headless 浏览器走查及真实模型审批批准/拒绝有记录，见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md)；人工试用、Windows GUI 隔离全流程与 Mac GUI 实机仍待验收。
 
 2026-10-28 增量：编辑审批使用共享差异预览，命令结果显示状态和日志首尾；命名预设使用独立会话及 SDK 目录，资源清单在启动时冻结。启动版历史证据见 [验证记录](../../docs/verification/batches-1-3-2026-10-28.md)。
 
@@ -23,6 +23,8 @@
 ## 在当前工作区启动
 
 本地浏览器 GUI（首版）：首次或更新源码后先运行 `bun run agent:prepare`，冻结安装依赖并生成工作台，再运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，兑换后从 URL 移除；会话凭证按浏览器标签页保存，支持刷新）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前证据和边界见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md) 与 [交付基线](../../docs/verification/gui-delivery-baseline-2026-11-10.md)，E2E 可运行 `bun run gui:e2e`。
+
+在浏览器聊天区打开「历史消息」，在已保存的用户或助手消息上点「添加到任务」，选择现有任务并点「保存片段」。任务卡按原文时间排列片段，点击片段可在只读预览中定位，点击「返回任务」恢复任务卡的滚动位置和焦点。「移除」仅删除关联。原文离开当前分支或已删除时，任务卡仍可查看摘要。 [任务片段验收](../../docs/verification/gui-task-fragments-2026-11-11.md)
 
 新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 

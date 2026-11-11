@@ -3,7 +3,14 @@ import * as path from "node:path";
 import { listSessionsReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import { loadSessionMessagesReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import type { SessionKey, SessionSummary, TranscriptMatch, TranscriptPage } from "@my-agent/workflow-ui-protocol";
+import {
+	MAX_TASK_FRAGMENT_SNIPPET,
+	type ProjectFragmentWire,
+	type SessionKey,
+	type SessionSummary,
+	type TranscriptMatch,
+	type TranscriptPage,
+} from "@my-agent/workflow-ui-protocol";
 import { sessionStateDirectory } from "../runtime/session-state";
 import { digest, readJson, record } from "../storage";
 import { MAX_ENTRY_CHARS, sessionSummaries, transcriptEntriesFromMessages } from "./projection";
@@ -29,6 +36,7 @@ export interface TranscriptRequest {
 	cursor?: string;
 	limit?: number;
 	match?: TranscriptMatch;
+	sourceId?: string;
 }
 
 interface ParsedCursor {
@@ -128,10 +136,44 @@ export async function sessionFileRevision(file: string): Promise<string> {
 	return digest(`${file}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
 }
 
+async function readHistoryEntries(file: string, full: boolean) {
+	const sources = new Map<number, string>();
+	const messages = await loadSessionMessagesReadOnly(file, {
+		hydrateImages: false,
+		collapseCompactedHistory: !full,
+		onTranscriptSource: (index, id) => sources.set(index, id),
+	});
+	return transcriptEntriesFromMessages(messages, full, sources);
+}
+
 export async function readSearchEntries(file: string, revision: string) {
-	const messages = await loadSessionMessagesReadOnly(file, { hydrateImages: false, collapseCompactedHistory: false });
-	if ((await sessionFileRevision(file)) !== revision) throw new Error("会话已变化，请重新搜索");
-	return transcriptEntriesFromMessages(messages, true);
+	const entries = await readHistoryEntries(file, true);
+	if ((await sessionFileRevision(file)) !== revision) throw new Error("会话已变化，请重新读取历史");
+	return entries;
+}
+
+export async function readTaskFragment(
+	root: SessionRoot,
+	session: SessionKey,
+	sourceId: string,
+): Promise<ProjectFragmentWire> {
+	const file = await resolveSessionFile(root, session.sessionId);
+	const entries = await readSearchEntries(file, await sessionFileRevision(file));
+	const parts = entries.filter(entry => entry.sourceId === sourceId);
+	const original = parts[0];
+	if (original?.role !== "user" && original?.role !== "assistant") throw new Error("找不到片段原文");
+	return {
+		session,
+		sourceId,
+		role: original.role,
+		at: original.at,
+		snippet: parts
+			.map(entry => entry.text)
+			.join(" ")
+			.replace(/\s+/g, " ")
+			.trim()
+			.slice(0, MAX_TASK_FRAGMENT_SNIPPET),
+	};
 }
 
 /**
@@ -146,24 +188,28 @@ export async function readTranscriptPage(request: TranscriptRequest): Promise<Tr
 	if (parsed && parsed.revision !== revision) throw new Error("会话已变化，请重新读取最新历史");
 	const match = request.match;
 	if (match && match.revision !== revision) throw new Error("会话已变化，请重新搜索");
-	const full = !!match?.entryId || parsed?.mode.startsWith("full-") === true;
-	const entries = full
-		? await readSearchEntries(file, revision)
-		: transcriptEntriesFromMessages(await loadSessionMessagesReadOnly(file, { hydrateImages: false }));
+	const full = !!request.sourceId || !!match?.entryId || parsed?.mode.startsWith("full-") === true;
+	const entries = full ? await readSearchEntries(file, revision) : await readHistoryEntries(file, false);
 	const limit = pageLimit(request.limit);
-	const found = match ? entries.findIndex(entry => entry.id === match.entryId) : -1;
+	const found = request.sourceId
+		? entries.findIndex(entry => entry.sourceId === request.sourceId)
+		: match
+			? entries.findIndex(entry => entry.id === match.entryId)
+			: -1;
+	if (request.sourceId && found < 0) throw new Error("找不到片段原文，消息可能已删除或不在当前分支");
 	const hit =
 		match && found >= 0 ? new RegExp(RegExp.escape(match.query.trim()), "iu").exec(entries[found]!.text) : null;
 	if (match?.entryId && !hit) throw new Error("命中消息已变化，请重新搜索");
 
 	const forward = parsed?.mode.endsWith("newer");
 	let end = parsed && !forward ? Math.min(parsed.index, entries.length) : entries.length;
-	const start = hit
-		? Math.max(0, found - Math.floor(limit / 2))
-		: forward && parsed
-			? Math.min(parsed.index, entries.length)
-			: Math.max(0, end - limit);
-	if (hit || forward) end = Math.min(start + limit, entries.length);
+	const start =
+		found >= 0
+			? Math.max(0, found - Math.floor(limit / 2))
+			: forward && parsed
+				? Math.min(parsed.index, entries.length)
+				: Math.max(0, end - limit);
+	if (found >= 0 || forward) end = Math.min(start + limit, entries.length);
 	const focusStart = hit && entries[found]!.text.length > MAX_ENTRY_CHARS ? Math.max(0, hit.index - 500) : 0;
 	const prefix = full ? "full-" : "";
 	return {
@@ -171,12 +217,13 @@ export async function readTranscriptPage(request: TranscriptRequest): Promise<Tr
 		session: request.key,
 		cursor: start > 0 ? `${revision}|${start}|${prefix}older` : null,
 		...(end < entries.length ? { newerCursor: `${revision}|${end}|${prefix}newer` } : {}),
-		...(hit
+		...(found >= 0
 			? {
 					focus: {
 						entryId: entries[found]!.id,
-						start: hit.index - focusStart,
-						end: hit.index - focusStart + hit[0].length,
+						sourceId: request.sourceId,
+						start: hit ? hit.index - focusStart : 0,
+						end: hit ? hit.index - focusStart + hit[0].length : 0,
 					},
 				}
 			: {}),

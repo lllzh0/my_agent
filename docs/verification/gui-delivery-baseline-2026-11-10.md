@@ -103,4 +103,4 @@ bun --no-env-file packages/workflow-agent/scripts/gui-e2e.ts --report /绝对路
 - 目前仍有上述 Windows 产品缺陷和夹具问题；先处理 PDF 路径与搜索，再完成统一跨平台命令/权限测试。
 - Mac 本批准备/GUI 实机、Windows GUI 隔离全流程、人工 IME/焦点/草稿竞态、DOM 与快照并发压力尚未验收。
 - 本轮独立目录安装不修复主目录既有 helper 标签。依赖重装后 Low 继承风险、隔离 stdio MCP、长期/断网/限流另列；没有自动关闭隔离或修改系统权限。
-- 原始任务需求的“不连续消息片段按任务聚合”仍未实现；预设 GUI 交接、worker 自动恢复及桌面封装不在本批内。
+- 本批完成时，任务只能关联整个会话。11-11 已加入手动收录不连续消息的功能，Windows 实机待复验。预设 GUI 交接、worker 自动恢复及桌面封装仍待开发。 [任务片段验收](gui-task-fragments-2026-11-11.md)

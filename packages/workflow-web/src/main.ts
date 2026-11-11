@@ -4,6 +4,7 @@ import type {
 	GuiCommand,
 	GuiInteractionAnswer,
 	ProjectApplyCommandWire,
+	ProjectFragmentWire,
 	ProjectTaskWire,
 	SessionKey,
 	SessionSearchHit,
@@ -43,6 +44,12 @@ import {
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 
 type PanelId = "project" | "sidechat" | "trace" | "runtime";
+
+interface TaskReadingPosition {
+	filter: string | undefined;
+	scrollTop: number;
+	buttonId: string;
+}
 
 interface SideChatMessage {
 	role: "user" | "assistant";
@@ -97,7 +104,18 @@ let skillIndex = 0;
 let skillCursor = 0;
 let skillHidden = false;
 let skillExpanded = false;
-let previewCommand: { id: string; direction?: "older" | "newer" } | undefined;
+let previewCommand:
+	| {
+			id: string;
+			direction?: "older" | "newer";
+			title?: string;
+			returnToTask?: TaskReadingPosition;
+	  }
+	| undefined;
+let taskReadingPosition: TaskReadingPosition | undefined;
+let fragmentSelection: { sourceId: string; taskId: string } | undefined;
+let fragmentBusy = false;
+let fragmentFeedback: { text: string; error?: boolean } | undefined;
 const pendingResults = new Map<string, (result: CommandResult) => void>();
 
 function nextCommandId(): string {
@@ -222,8 +240,10 @@ function receive(raw: unknown): void {
 	}
 	if (frame.type === "hello") {
 		control = frame.control !== false;
-		if (!control) appRoot.dataset.readonly = "1";
-		else delete appRoot.dataset.readonly;
+		if (!control) {
+			previewCommand = undefined;
+			appRoot.dataset.readonly = "1";
+		} else delete appRoot.dataset.readonly;
 		render();
 		return;
 	}
@@ -232,7 +252,10 @@ function receive(raw: unknown): void {
 		return;
 	}
 	if (frame.type === "error") {
-		if (frame.code === "read_only") control = false;
+		if (frame.code === "read_only") {
+			control = false;
+			previewCommand = undefined;
+		}
 		pushNotice("error", String(frame.message ?? "未知错误"));
 	}
 }
@@ -305,7 +328,7 @@ function handleResult(result: CommandResult): void {
 		return;
 	}
 	if (previewCommand && result.commandId === previewCommand.id) {
-		const { direction } = previewCommand;
+		const { direction, returnToTask, title } = previewCommand;
 		previewCommand = undefined;
 		const page = result.ok ? (result.data as { page?: TranscriptPage } | undefined)?.page : undefined;
 		if (page) {
@@ -320,15 +343,24 @@ function handleResult(result: CommandResult): void {
 			} else {
 				previewSession = page.session;
 				previewPage = page;
+				previewTitle = title;
+				fragmentSelection = undefined;
+				fragmentFeedback = undefined;
+				taskReadingPosition = returnToTask;
+				if (returnToTask) activePanel = undefined;
 				closeSearch();
 			}
 			render();
 			const scroller = appRoot.querySelector(".preview-transcript");
 			if (direction === "older" && scroller) scroller.scrollTop = oldTop + scroller.scrollHeight - anchor;
-			if (page.focus) appRoot.querySelector(".preview-transcript mark")?.scrollIntoView({ block: "center" });
-			else if (!direction) appRoot.querySelector<HTMLButtonElement>("#close-preview")?.focus();
+			if (page.focus)
+				appRoot
+					.querySelector(".preview-transcript mark, .preview-transcript .entry-focused")
+					?.scrollIntoView({ block: "center" });
+			if (!direction) appRoot.querySelector<HTMLButtonElement>("#close-preview")?.focus({ preventScroll: true });
 		} else {
-			if (searchOpen) searchError = result.message ?? "读取会话预览失败";
+			if (returnToTask) fragmentFeedback = { text: result.message ?? "找不到片段原文", error: true };
+			else if (searchOpen) searchError = result.message ?? "读取会话预览失败";
 			else pushNotice("error", result.message ?? "读取会话预览失败");
 			render();
 		}
@@ -501,6 +533,11 @@ function render(): void {
 	const searchSelection =
 		focusedId === "session-search" ? (document.activeElement as HTMLInputElement).selectionStart : null;
 	const previewTop = appRoot.querySelector(".preview-transcript")?.scrollTop;
+	const previousPanel = appRoot.querySelector<HTMLElement>(".project-panel");
+	const panelTop =
+		previousPanel?.dataset.panelView === activePanel && previousPanel?.dataset.taskFilter === (selectedTask ?? "")
+			? previousPanel?.scrollTop
+			: undefined;
 	const searchTop = appRoot.querySelector(".session-search-panel")?.scrollTop;
 	const skillTop = appRoot.querySelector("#skill-list")?.scrollTop;
 	const selection = focused
@@ -515,6 +552,8 @@ function render(): void {
 	if (transcriptAfter) {
 		transcriptAfter.scrollTop = wasAtBottom ? transcriptAfter.scrollHeight : scrollTop;
 	}
+	const projectPanel = appRoot.querySelector(".project-panel");
+	if (projectPanel && panelTop !== undefined) projectPanel.scrollTop = panelTop;
 	const preview = appRoot.querySelector(".preview-transcript");
 	if (preview && previewTop !== undefined) preview.scrollTop = previewTop;
 	const searchPanel = appRoot.querySelector(".session-search-panel");
@@ -600,6 +639,7 @@ function shell(): string {
 				<div class="composer-actions">
 					<button type="submit" class="primary" ${runtime ? "" : "disabled"}>${running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" ${running ? "" : "disabled"}>停止</button>
+					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
 					<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : ""}</span>
 				</div>
 			</form>
@@ -607,8 +647,7 @@ function shell(): string {
 	</div>
 	${
 		state.projectError
-			? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button>
-			${selectedTask ? '<button id="all-tasks">全部任务</button>' : ""}</div>`
+			? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button></div>`
 			: ""
 	}
 	${previewSession ? renderPreview() : ""}
@@ -642,9 +681,15 @@ function renderSessionTasks(session: SessionKey | undefined): string {
 
 function renderPreview(): string {
 	const title = previewTitle ?? state.sessions.find(item => sameSession(item.key, previewSession))?.title;
+	const displayedSources = new Set<string>();
 	const entries =
-		previewPage?.entries.map(entry => renderEntry(entry, previewPage?.focus)).join("") ||
-		'<p class="empty">这个会话还没有可显示的记录。</p>';
+		previewPage?.entries
+			.map(entry => {
+				const firstPart = entry.sourceId !== undefined && !displayedSources.has(entry.sourceId);
+				if (entry.sourceId !== undefined) displayedSources.add(entry.sourceId);
+				return renderEntry(entry, previewPage?.focus, firstPart);
+			})
+			.join("") || '<p class="empty">这个会话还没有可显示的记录。</p>';
 	return `<section class="preview-overlay" aria-label="只读预览">
 		<header class="preview-head">
 			<strong>只读预览${title ? `：${esc(title)}` : ""}</strong>
@@ -655,15 +700,35 @@ function renderPreview(): string {
 					? `<button id="preview-activate" ${isRunning(state) ? "disabled" : ""}>切换到该会话</button>`
 					: ""
 			}
-			<button id="close-preview">关闭预览</button>
+			<button id="close-preview">${taskReadingPosition ? "返回任务" : "关闭预览"}</button>
 		</header>
 		${renderSessionTasks(previewSession)}
+		${renderFragmentForm()}
+		${renderFragmentFeedback()}
 		<div class="preview-transcript transcript">
 			${previewPage?.cursor ? `<button id="preview-older" ${previewCommand ? "disabled" : ""}>更早消息</button>` : ""}
 			${entries}
 			${previewPage?.newerCursor ? `<button id="preview-newer" ${previewCommand ? "disabled" : ""}>更新消息</button>` : ""}
 		</div>
 	</section>`;
+}
+
+function renderFragmentForm(): string {
+	if (!fragmentSelection || !previewSession || !control) return "";
+	const tasks = orderedProjectTasks(state.project);
+	return `<form id="fragment-form" class="fragment-form">
+		<label for="fragment-task">添加到任务</label>
+		<select id="fragment-task" ${fragmentBusy ? "disabled" : ""}>
+			${tasks.map(task => `<option value="${esc(task.id)}" ${task.id === fragmentSelection?.taskId ? "selected" : ""}>${esc(taskLabel(task))}</option>`).join("")}
+		</select>
+		<button type="submit" ${fragmentBusy ? "disabled" : ""}>保存片段</button>
+		<button type="button" id="cancel-fragment" ${fragmentBusy ? "disabled" : ""}>取消</button>
+	</form>`;
+}
+
+function renderFragmentFeedback(): string {
+	if (!fragmentFeedback) return "";
+	return `<p class="notice ${fragmentFeedback.error ? "notice-error" : "notice-success"}" role="status">${esc(fragmentFeedback.text)}</p>`;
 }
 
 function highlighted(text: string, start: number, end: number): string {
@@ -730,7 +795,7 @@ function panelTabs(): string {
 }
 
 function renderPanel(): string {
-	return `<aside class="project-panel">
+	return `<aside class="project-panel" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
 		<header><div class="panel-tabs">${panelTabs()}</div><button id="close-panel">关闭</button></header>
 		${panelContent()}
 	</aside>`;
@@ -755,8 +820,10 @@ function renderProjectPanel(): string {
 	return `<p class="project-summary">已完成 ${progress.done}/${progress.total} · 关注 ${progress.focused} · 等你处理 ${progress.waiting}</p>
 		<div class="project-actions">
 			<button id="create-task">＋ 新任务</button>
+			${selectedTask ? '<button id="all-tasks">全部任务</button>' : ""}
 			<button id="reload-project">重新读取</button>
 		</div>
+		${renderFragmentFeedback()}
 		<ul class="project-tasks">
 			${(selectedTask ? tasks.filter(task => task.id === selectedTask) : tasks).map(renderProjectTask).join("") || `<li class="empty">还没有项目任务；用“新任务”记录。</li>`}
 		</ul>`;
@@ -836,6 +903,24 @@ function renderTracePanel(): string {
 		${traceCompareResult ? `<pre class="trace-detail">${esc(traceCompareResult.diff)}${traceCompareResult.truncated ? "\n（存在截断：比较仅覆盖保留部分）" : ""}</pre>` : ""}`;
 }
 
+function renderTaskFragments(task: ProjectTaskWire): string {
+	if (!task.fragments?.length) return "";
+	return `<div class="task-fragments">
+		<strong>任务片段</strong>
+		<ol>${task.fragments
+			.map(
+				(fragment, index) => `<li>
+			<button id="fragment-${esc(JSON.stringify([task.id, fragment.session.presetId, fragment.session.sessionId, fragment.sourceId]))}" class="fragment-open" data-open-fragment="${esc(task.id)}" data-fragment-index="${index}" ${control ? "" : "disabled"}>
+				<span>${roleLabel(fragment.role)} · ${esc(new Date(fragment.at).toLocaleString())}</span>
+				<span>${esc(fragment.snippet)}</span>
+			</button>
+			${control ? `<button data-remove-fragment="${esc(task.id)}" data-fragment-index="${index}" aria-label="移除片段 ${index + 1}" ${fragmentBusy ? "disabled" : ""}>移除</button>` : ""}
+		</li>`,
+			)
+			.join("")}</ol>
+	</div>`;
+}
+
 function renderProjectTask(task: ProjectTaskWire): string {
 	const evidence = task.evidence.at(-1);
 	return `<li class="project-task stage-${esc(projectStageClass(task.stage))}">
@@ -851,6 +936,7 @@ function renderProjectTask(task: ProjectTaskWire): string {
 			<div class="task-actions">${task.sessions.map(key => `<button data-task-session="${esc(key.sessionId)}" data-task-preset="${esc(key.presetId)}">${esc(state.sessions.find(item => sameSession(item.key, key))?.title ?? key.sessionId)}</button>`).join("")}</div>`
 				: ""
 		}
+		${renderTaskFragments(task)}
 		${evidence ? `<div class="task-meta">依据（${evidence.kind}）：${esc(evidence.summary)}</div>` : ""}
 		<div class="task-actions">
 			${
@@ -896,14 +982,20 @@ function applyProject(command: ProjectApplyCommandWire): void {
 	else pushNotice("warning", "项目记录尚未加载，请稍后重试。");
 }
 
-function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"]): string {
+function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], offerFragment = false): string {
+	const focused = focus?.entryId === entry.id;
+	const fragmentFocused = focus?.sourceId !== undefined && focus.sourceId === entry.sourceId;
+	const attach =
+		offerFragment && control && entry.sourceId && state.project?.tasks.length
+			? `<button class="fragment-attach" data-attach-fragment="${esc(entry.sourceId)}" ${fragmentBusy ? "disabled" : ""}>添加到任务</button>`
+			: "";
 	const truncated = entry.truncated ? `<span class="badge">已截断</span>` : "";
 	const tool = entry.tool
 		? `<span class="badge tool-${entry.tool.status}">${esc(entry.tool.name)} · ${entry.tool.status}</span>`
 		: "";
-	return `<article class="entry role-${entry.role}${entry.error ? " is-error" : ""}">
-		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time></div>
-		<pre class="entry-text">${focus?.entryId === entry.id ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>
+	return `<article class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
+		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
+		<pre class="entry-text">${focus && focused && focus.start < focus.end ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>
 	</article>`;
 }
 
@@ -961,11 +1053,14 @@ function manualCommand(partial: Record<string, unknown>): GuiCommand {
 
 function awaitCommand(command: GuiCommand, timeoutMs = 20_000): Promise<CommandResult | undefined> {
 	const result = new Promise<CommandResult | undefined>(resolve => {
-		pendingResults.set(command.commandId, resolve);
-		setTimeout(() => {
+		const timeout = setTimeout(() => {
 			pendingResults.delete(command.commandId);
 			resolve(undefined);
 		}, timeoutMs);
+		pendingResults.set(command.commandId, reply => {
+			clearTimeout(timeout);
+			resolve(reply);
+		});
 	});
 	send(command);
 	return result;
@@ -1095,17 +1190,30 @@ function updateSearch(value: string): void {
 	render();
 }
 
+function cancelTaskFragmentRead(): void {
+	if (previewCommand?.returnToTask) previewCommand = undefined;
+}
+
 function closePreview(): void {
 	navigationVersion++;
 	previewCommand = undefined;
 	previewSession = undefined;
 	previewPage = undefined;
 	previewTitle = undefined;
+	taskReadingPosition = undefined;
+	fragmentSelection = undefined;
+	fragmentFeedback = undefined;
 }
 
 function openPreview(
 	session: SessionKey,
-	options: { match?: TranscriptMatch; title?: string; direction?: "older" | "newer" } = {},
+	options: {
+		match?: TranscriptMatch;
+		sourceId?: string;
+		title?: string;
+		direction?: "older" | "newer";
+		returnToTask?: TaskReadingPosition;
+	} = {},
 ): void {
 	if (!state.projectId || state.status !== "open" || !control) return;
 	navigationVersion++;
@@ -1117,9 +1225,13 @@ function openPreview(
 				? previewPage?.newerCursor
 				: undefined;
 	if (options.direction && (!cursor || previewCommand)) return;
-	if (!options.direction) previewTitle = options.title;
-	previewCommand = { id: commandId, direction: options.direction };
-	send({
+	previewCommand = {
+		id: commandId,
+		direction: options.direction,
+		title: options.title,
+		returnToTask: options.returnToTask,
+	};
+	const command: GuiCommand = {
 		v: 1,
 		controllerId,
 		commandId,
@@ -1128,8 +1240,41 @@ function openPreview(
 		target: { kind: "workspace", projectId: state.projectId },
 		cursor: cursor ?? undefined,
 		match: options.match,
-	} satisfies GuiCommand);
+		sourceId: options.sourceId,
+	};
+	void awaitCommand(command, 120_000).then(result => {
+		if (!result && previewCommand?.id === commandId)
+			handleResult({ commandId, ok: false, code: "timeout", message: "读取原文超时，请重试" });
+	});
 	if (options.direction) render();
+}
+
+async function changeFragment(
+	type: "attachFragment" | "detachFragment",
+	taskId: string,
+	session: SessionKey,
+	sourceId: string,
+): Promise<void> {
+	if (!control || fragmentBusy || state.status !== "open") return;
+	const command = projectApplyCommand(state, { type, taskId, fragment: { session, sourceId } }, context());
+	if (!command) return;
+	const selection = fragmentSelection;
+	fragmentBusy = true;
+	fragmentFeedback = undefined;
+	render();
+	const result = await awaitCommand(command);
+	fragmentBusy = false;
+	if (result?.ok) {
+		if (fragmentSelection === selection) fragmentSelection = undefined;
+		fragmentFeedback = { text: type === "attachFragment" ? "已添加到任务" : "已移除片段" };
+	} else {
+		fragmentFeedback = { text: result?.message ?? "未收到保存结果，请重新读取任务后再试", error: true };
+	}
+	render();
+}
+
+function taskFragment(button: HTMLButtonElement, taskId: string | undefined): ProjectFragmentWire | undefined {
+	return state.project?.tasks.find(task => task.id === taskId)?.fragments?.[Number(button.dataset.fragmentIndex)];
 }
 
 function activateViewedSession(key: SessionKey): void {
@@ -1219,9 +1364,57 @@ function bind(): void {
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task-view]")) {
 		button.addEventListener("click", () => {
 			navigationVersion++;
+			cancelTaskFragmentRead();
 			selectedTask = button.dataset.taskView || undefined;
 			activePanel = "project";
 			render();
+		});
+	}
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-attach-fragment]")) {
+		button.addEventListener("click", () => {
+			const sourceId = button.dataset.attachFragment;
+			const tasks = orderedProjectTasks(state.project);
+			const task = tasks.find(item => item.id === selectedTask) ?? tasks[0];
+			if (!sourceId || !task) return;
+			fragmentSelection = { sourceId, taskId: task.id };
+			fragmentFeedback = undefined;
+			render();
+			appRoot.querySelector<HTMLSelectElement>("#fragment-task")?.focus();
+		});
+	}
+	appRoot.querySelector("#fragment-task")?.addEventListener("change", event => {
+		if (fragmentSelection) fragmentSelection.taskId = (event.target as HTMLSelectElement).value;
+	});
+	appRoot.querySelector("#fragment-form")?.addEventListener("submit", event => {
+		event.preventDefault();
+		if (fragmentSelection && previewSession)
+			void changeFragment("attachFragment", fragmentSelection.taskId, previewSession, fragmentSelection.sourceId);
+	});
+	appRoot.querySelector("#cancel-fragment")?.addEventListener("click", () => {
+		fragmentSelection = undefined;
+		render();
+	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-open-fragment]")) {
+		button.addEventListener("click", () => {
+			const fragment = taskFragment(button, button.dataset.openFragment);
+			if (!fragment) return;
+			fragmentFeedback = undefined;
+			openPreview(fragment.session, {
+				sourceId: fragment.sourceId,
+				returnToTask: {
+					filter: selectedTask,
+					scrollTop: appRoot.querySelector(".project-panel")?.scrollTop ?? 0,
+					buttonId: button.id,
+				},
+			});
+			render();
+		});
+	}
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-remove-fragment]")) {
+		button.addEventListener("click", () => {
+			const taskId = button.dataset.removeFragment;
+			const fragment = taskFragment(button, taskId);
+			if (taskId && fragment) void changeFragment("detachFragment", taskId, fragment.session, fragment.sourceId);
 		});
 	}
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task-session]")) {
@@ -1234,6 +1427,7 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#all-tasks")?.addEventListener("click", () => {
+		cancelTaskFragmentRead();
 		selectedTask = undefined;
 		render();
 	});
@@ -1246,6 +1440,7 @@ function bind(): void {
 	});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-panel]")) {
 		button.addEventListener("click", () => {
+			cancelTaskFragmentRead();
 			const panel = button.dataset.panel as PanelId;
 			activePanel = activePanel === panel ? undefined : panel;
 			if (activePanel === "trace" && !traceList.length) void loadTraces();
@@ -1253,10 +1448,12 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#close-panel")?.addEventListener("click", () => {
+		cancelTaskFragmentRead();
 		activePanel = undefined;
 		render();
 	});
 	appRoot.querySelector("#project-capsule")?.addEventListener("click", () => {
+		cancelTaskFragmentRead();
 		activePanel = activePanel === "project" ? undefined : "project";
 		selectedTask = undefined;
 		render();
@@ -1372,9 +1569,27 @@ function bind(): void {
 			}
 		});
 	}
-	appRoot.querySelector("#close-preview")?.addEventListener("click", () => {
-		closePreview();
+	appRoot.querySelector("#open-history")?.addEventListener("click", () => {
+		if (!state.session) return;
+		activePanel = undefined;
+		openPreview(state.session);
 		render();
+	});
+	appRoot.querySelector("#close-preview")?.addEventListener("click", () => {
+		const position = taskReadingPosition;
+		closePreview();
+		if (position) {
+			activePanel = "project";
+			selectedTask = position.filter;
+		}
+		render();
+		if (position) {
+			const panel = appRoot.querySelector(".project-panel");
+			if (panel) panel.scrollTop = position.scrollTop;
+			const button =
+				document.getElementById(position.buttonId) ?? appRoot.querySelector<HTMLElement>("#close-panel");
+			button?.focus({ preventScroll: true });
+		}
 	});
 	appRoot.querySelector("#preview-activate")?.addEventListener("click", () => {
 		if (previewSession) activateViewedSession(previewSession);

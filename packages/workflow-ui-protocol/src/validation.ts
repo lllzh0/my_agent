@@ -204,6 +204,11 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "workspace");
 			requireSession(input, "");
 			optionalString(input, "cursor", "", MAX_ID_CHARS);
+			if (input.sourceId !== undefined) {
+				requireString(input, "sourceId", "", MAX_ID_CHARS);
+				if (input.cursor !== undefined || input.match !== undefined)
+					fail("bad_field", "sourceId", "片段定位不能同时分页或搜索");
+			}
 			if (input.match !== undefined) {
 				if (input.cursor !== undefined || !isObject(input.match))
 					fail("bad_field", "match", "历史定位与分页只能使用一种");
@@ -378,6 +383,17 @@ export function parseProjectApplyCommand(input: unknown): ProjectApplyCommandWir
 			requireString(input, "taskId", "command", MAX_ID_CHARS);
 			requireSessionRecord(input.session, "command.session");
 			return { ...input } as ProjectApplyCommandWire;
+		case "attachFragment":
+		case "detachFragment": {
+			requireOnlyKeys(input, ["type", "taskId", "fragment"], "command");
+			requireString(input, "taskId", "command", MAX_ID_CHARS);
+			const fragment = input.fragment;
+			if (!isObject(fragment)) fail("bad_field", "command.fragment", "任务片段必须是对象");
+			requireOnlyKeys(fragment, ["session", "sourceId"], "command.fragment");
+			requireSessionRecord(fragment.session, "command.fragment.session");
+			requireString(fragment, "sourceId", "command.fragment", MAX_ID_CHARS);
+			return { ...input } as ProjectApplyCommandWire;
+		}
 		case "accept":
 			requireString(input, "taskId", "command", MAX_ID_CHARS);
 			if (!isObject(input.evidence)) fail("bad_field", "command.evidence", "验收依据必须是对象");

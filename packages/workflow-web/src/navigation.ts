@@ -2,7 +2,11 @@ import type { ProjectTaskWire, ResourceSummary, SessionKey, SessionSummary } fro
 import { sameSession, type WorkbenchState } from "./state";
 
 export function tasksForSession(tasks: readonly ProjectTaskWire[], session: SessionKey | undefined): ProjectTaskWire[] {
-	return tasks.filter(task => task.sessions.some(link => sameSession(link, session)));
+	return tasks.filter(
+		task =>
+			task.sessions.some(link => sameSession(link, session)) ||
+			task.fragments?.some(fragment => sameSession(fragment.session, session)),
+	);
 }
 
 export function skillOptions(resources: ResourceSummary[], value: string, cursor: number): ResourceSummary[] {

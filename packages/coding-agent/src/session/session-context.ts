@@ -166,6 +166,8 @@ export interface BuildSessionContextOptions {
 	 * latest compacted tail.
 	 */
 	transcript?: boolean;
+	/** In transcript mode, report the persisted source for each emitted message. */
+	onTranscriptSource?: (messageIndex: number, entryId: string) => void;
 	/** In transcript mode, elide entries replaced by the latest compaction. */
 	collapseCompactedHistory?: boolean;
 	/**
@@ -388,9 +390,10 @@ export function buildSessionContext(
 		return cacheMissExplained;
 	};
 
-	const pushMessage = (msg: AgentMessage) => {
+	const pushMessage = (msg: AgentMessage, sourceId?: string) => {
 		messages.push(msg);
 		if (!options?.transcript) return;
+		if (sourceId !== undefined) options.onTranscriptSource?.(messages.length - 1, sourceId);
 		cacheMissExplainedAt.push(trackMessageCacheState(msg));
 	};
 
@@ -404,7 +407,7 @@ export function buildSessionContext(
 			) {
 				return;
 			}
-			pushMessage(entry.message);
+			pushMessage(entry.message, entry.id);
 		} else if (entry.type === "custom_message") {
 			if (
 				!options?.transcript &&
@@ -413,7 +416,7 @@ export function buildSessionContext(
 				return;
 			}
 			const message = customMessageEntryMessage(entry);
-			if (message) pushMessage(message);
+			if (message) pushMessage(message, entry.id);
 		} else if (entry.type === "branch_summary" && entry.summary) {
 			pushMessage(createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp));
 		}

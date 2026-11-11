@@ -75,6 +75,7 @@ interface ToolOutcome {
 export function transcriptEntriesFromMessages(
 	messages: readonly AgentMessage[],
 	searchText = false,
+	sources?: ReadonlyMap<number, string>,
 ): TranscriptEntry[] {
 	const outcomes = new Map<string, ToolOutcome>();
 	for (const raw of messages) {
@@ -173,6 +174,13 @@ export function transcriptEntriesFromMessages(
 		// Custom agent messages carry product-specific bookkeeping; show the type only.
 		const customType = typeof message.customType === "string" ? message.customType : String(message.role ?? "custom");
 		entries.push(entry(`${base}:custom`, "custom", `[${customType}]`, messageAt));
+	}
+	if (sources) {
+		for (const entry of entries) {
+			if (entry.role !== "user" && entry.role !== "assistant") continue;
+			const source = sources.get(Number(entry.id.split(":", 1)[0]));
+			if (source !== undefined) entry.sourceId = source;
+		}
 	}
 	return entries;
 }

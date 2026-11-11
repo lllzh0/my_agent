@@ -661,22 +661,32 @@ export function resolveBlobRefsInEntriesSync(entries: FileEntry[], blobStore: Bl
  */
 export async function loadSessionMessagesReadOnly(
 	filePath: string,
-	options: { hydrateImages?: boolean; collapseCompactedHistory?: boolean } = {},
+	options: {
+		hydrateImages?: boolean;
+		collapseCompactedHistory?: boolean;
+		onTranscriptSource?: (messageIndex: number, entryId: string) => void;
+	} = {},
 ): Promise<AgentMessage[]> {
 	const entries = await loadEntriesFromFile(filePath);
 	if (entries.length === 0) return [];
+	// V1 files only acquire random message IDs during migration. A read-only
+	// preview cannot offer permanent links until those IDs are saved.
+	const header = entries.find(entry => entry.type === "session");
+	const hasSavedSources = (header?.version ?? 1) >= 2;
 	migrateToCurrentVersion(entries);
 	for (const entry of entries) repairTruncatedSnapcompactFrames(entry);
 	const sessionEntries = entries.filter((e): e is SessionEntry => e.type !== "session");
-	const collapseCompactedHistory = options.collapseCompactedHistory ?? true;
+	const contextOptions = {
+		transcript: true,
+		collapseCompactedHistory: options.collapseCompactedHistory ?? true,
+		onTranscriptSource: hasSavedSources ? options.onTranscriptSource : undefined,
+	};
 	// Text-only readers can inspect another preset without touching its image store.
 	if (options.hydrateImages === false)
-		return buildSessionContext(sessionEntries, undefined, undefined, { transcript: true, collapseCompactedHistory })
-			.messages;
+		return buildSessionContext(sessionEntries, undefined, undefined, contextOptions).messages;
 	const blobs = new BlobStore(getBlobsDir());
 	const { messages } = buildSessionContext(sessionEntries, undefined, undefined, {
-		transcript: true,
-		collapseCompactedHistory,
+		...contextOptions,
 		resolveFrameData: data => lazyImageDataSync(blobs, data),
 	});
 	// A collapsed summary carries the remote-compaction replacement history for

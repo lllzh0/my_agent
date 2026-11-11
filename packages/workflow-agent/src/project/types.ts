@@ -1,4 +1,4 @@
-import type { SessionKey } from "@my-agent/workflow-ui-protocol";
+import type { ProjectFragmentRef, ProjectFragmentWire, SessionKey } from "@my-agent/workflow-ui-protocol";
 
 export const PROJECT_SCHEMA_VERSION = 1;
 export const UI_STATE_SCHEMA_VERSION = 1;
@@ -36,6 +36,7 @@ export interface ProjectTask {
 	acceptance: string[];
 	evidence: ProjectEvidence[];
 	sessions: SessionLink[];
+	fragments?: ProjectFragmentWire[];
 	waiting?: ProjectWaiting;
 	createdAt: number;
 	updatedAt: number;
@@ -68,6 +69,8 @@ export type ProjectCommand =
 	| { type: "waiting"; taskId: string; waiting?: ProjectWaiting }
 	| { type: "linkSession"; taskId: string; session: SessionKey }
 	| { type: "unlinkSession"; taskId: string; session: SessionKey }
+	| { type: "attachFragment"; taskId: string; fragment: ProjectFragmentWire }
+	| { type: "detachFragment"; taskId: string; fragment: ProjectFragmentRef }
 	| { type: "accept"; taskId: string; evidence: { kind: "user"; summary: string } };
 
 export interface DraftKey extends SessionKey {

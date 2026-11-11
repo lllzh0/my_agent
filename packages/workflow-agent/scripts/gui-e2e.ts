@@ -522,6 +522,102 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		);
 		pass("浏览器: 真实技能审批、徽标和标签页计数");
 
+		await cdp.waitFor(
+			`document.querySelector(".session.active .status-idle") !== null && document.querySelector("#draft")?.value === ""`,
+			15_000,
+			"等待保存最后一条回复",
+		);
+		await cdp.evaluate(`window.fragmentSession = document.querySelector(".session.active").dataset.session;
+			document.querySelector("#open-history")?.click()`);
+		await cdp.waitFor(
+			`document.querySelectorAll(".preview-transcript .role-user [data-attach-fragment]").length >= 3`,
+			15_000,
+			"历史显示不同轮次的已保存消息",
+		);
+		// Add in reverse order to test chronological grouping across intervening messages.
+		for (const body of ["$browser-gated 审批用例", "请用一句话确认收到。"]) {
+			await cdp.evaluate(`Array.from(document.querySelectorAll(".preview-transcript .role-user"))
+				.find(entry => entry.querySelector(".entry-text")?.textContent === ${JSON.stringify(body)})
+				?.querySelector("[data-attach-fragment]")?.click()`);
+			await cdp.waitFor(
+				`document.querySelector("#fragment-task")?.selectedOptions[0]?.textContent.includes("T1")`,
+				15_000,
+				"选择任务 T1",
+			);
+			await cdp.evaluate(`document.querySelector("#fragment-form")?.requestSubmit()`);
+			await cdp.waitFor(
+				`!document.querySelector("#fragment-form") && document.querySelector(".preview-overlay [role=status]")?.textContent.includes("已添加到任务")`,
+				15_000,
+				"保存任务片段",
+			);
+		}
+		await cdp.evaluate(
+			`document.querySelector("#close-preview")?.click(); document.querySelector("#new-session")?.click()`,
+		);
+		await cdp.waitFor(
+			`document.querySelector(".session.active")?.dataset.session !== undefined
+				&& document.querySelector(".session.active")?.dataset.session !== window.fragmentSession`,
+			15_000,
+			"切到另一条执行会话",
+		);
+		await cdp.evaluate(`window.fragmentExecution = document.querySelector(".session.active").dataset.session;
+			document.querySelector("[data-panel=project]")?.click()`);
+		await cdp.waitFor(
+			`(() => {
+			const fragments = Array.from(document.querySelectorAll(".task-fragments .fragment-open span:last-child"));
+			return fragments.length === 2 && fragments[0].textContent === "请用一句话确认收到。"
+				&& fragments[1].textContent === "$browser-gated 审批用例";
+		})()`,
+			15_000,
+			"任务卡只汇集两个选中的片段并按原文时间排序",
+		);
+		await cdp.evaluate(`(() => {
+			const original = WebSocket.prototype.send;
+			WebSocket.prototype.send = function(data) {
+				const command = JSON.parse(data).command;
+				if (command?.type !== "sessions.read" || !command.sourceId) return original.call(this, data);
+				WebSocket.prototype.send = original;
+				const listener = event => {
+					if (JSON.parse(event.data).result?.commandId !== command.commandId) return;
+					window.fragmentReadFinished = true;
+					this.removeEventListener("message", listener);
+				};
+				this.addEventListener("message", listener);
+				window.releaseFragmentRead = () => original.call(this, data);
+			};
+			document.querySelector(".task-fragments .fragment-open")?.click();
+			document.querySelector("#close-panel")?.click();
+			window.releaseFragmentRead?.();
+		})()`);
+		await cdp.waitFor(
+			`window.fragmentReadFinished && !document.querySelector(".preview-overlay")`,
+			15_000,
+			"关闭任务面板后迟到的原文读取不会抢回界面",
+		);
+		await cdp.evaluate(`document.querySelector("[data-panel=project]")?.click()`);
+		await cdp.evaluate(`document.querySelector(".task-fragments .fragment-open")?.click()`);
+		await cdp.waitFor(
+			`document.querySelector(".preview-transcript .entry-focused .entry-text")?.textContent === "请用一句话确认收到。"
+				&& document.querySelector(".session.active")?.dataset.session === window.fragmentExecution`,
+			15_000,
+			"从任务定位旧会话且保留执行会话",
+		);
+		await cdp.evaluate(`document.querySelector("#close-preview")?.click()`);
+		await cdp.waitFor(
+			`document.activeElement === document.querySelector(".task-fragments .fragment-open")`,
+			15_000,
+			"返回任务卡恢复阅读焦点",
+		);
+		await cdp.evaluate(`document.querySelector("[data-remove-fragment]")?.click()`);
+		await cdp.waitFor(
+			`document.querySelectorAll(".task-fragments .fragment-open").length === 1
+				&& document.querySelector(".task-fragments .fragment-open")?.textContent.includes("$browser-gated 审批用例")`,
+			15_000,
+			"移除关联后保留另一条片段",
+		);
+		await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
+		pass("浏览器: 添加非连续任务片段、跨会话跳转、返回及移除");
+
 		for (const width of [1440, 1024, 768]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
 				width,
