@@ -2,6 +2,8 @@
 
 日期：2026-11-09。关联证据：[local-gui-2026-11-09.md](./local-gui-2026-11-09.md)。本清单覆盖自动化难以替代的部分：真实浏览器交互、输入法、键盘焦点、Windows 隔离实机与人工接受。请在 Windows 实机逐个勾选并记录失败步骤；不要录制或粘贴模型密钥。
 
+可先运行[本地 GUI 自动化验收](./local-gui-automated-checks.md)。本页用于补充实机和人工体验证据。
+
 ## 准备
 
 - [ ] `bun run agent:prepare` 已执行；`bun run agent:sandbox status` 返回 `srt-win` 且 `errors: []`

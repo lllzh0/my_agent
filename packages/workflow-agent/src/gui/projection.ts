@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import { operatorTitleText } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { isUserInterruptAbort, operatorTitleText } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { SessionInfo } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import type { JobSummary, SessionSummary, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
 import type { Job } from "../processes/supervisor";
@@ -158,6 +158,8 @@ export function transcriptEntriesFromMessages(
 				message.errorMessage.trim()
 			)
 				entries.push(entry(`${base}:error`, "notice", message.errorMessage, messageAt, { error: true }));
+			else if (!searchText && raw.role === "assistant" && raw.stopReason === "aborted" && isUserInterruptAbort(raw))
+				entries.push(entry(`${base}:stopped`, "notice", "回答已停止", messageAt));
 			continue;
 		}
 		if (message.role === "toolResult") {

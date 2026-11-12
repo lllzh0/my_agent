@@ -18,6 +18,7 @@ export interface WireRequest {
 export interface WireReply {
 	call?: { name: string; arguments: unknown };
 	text?: string;
+	pendingStream?: readonly ({ reasoning_content: string } | { content: string })[];
 	delayMs?: number;
 	usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 }
@@ -98,6 +99,21 @@ export async function fixture(homeInsideWorkspace = false) {
 						content: reply?.text ?? (reviewing ? reviewReply : "LOCAL_PRODUCT_OK"),
 					};
 			const base = { id: "product", object: "chat.completion.chunk", created: 1, model: body.model };
+			if (reply?.pendingStream) {
+				const chunks = reply.pendingStream.map(part =>
+					new TextEncoder().encode(
+						`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", ...part }, finish_reason: null }] })}\n\n`,
+					),
+				);
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							for (const chunk of chunks) controller.enqueue(chunk);
+						},
+					}),
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			}
 			const childStalled =
 				stallChild &&
 				JSON.stringify(body.messages.findLast(message => message.role === "user")?.content).includes("STALL_CHILD");

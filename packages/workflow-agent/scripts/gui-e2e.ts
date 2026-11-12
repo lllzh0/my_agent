@@ -2,7 +2,7 @@
 /**
  * Local GUI end-to-end check.
  *
- * Starts a fresh `--gui` instance with the offline demo model, then drives the
+ * Starts a fresh `--gui` instance with a local fixture model, then drives the
  * browser-facing protocol over the real WebSocket: snapshot, sessions, chat
  * roundtrip, stop, reconnect, project records, drafts, side chat, traces and
  * the control lease. When `MY_AGENT_TEST_BROWSER` points at a Chromium-based
@@ -24,9 +24,11 @@ import {
 	type GuiCommand,
 	type GuiEvent,
 	type GuiSnapshot,
+	type TranscriptPage,
 } from "@my-agent/workflow-ui-protocol";
 
-import { defaultConfig, saveConfig } from "../src/config/config";
+import { saveConfig, type Config } from "../src/config/config";
+import { fixture } from "../test/helpers";
 
 const repo = path.resolve(import.meta.dir, "../../..");
 const launcher = path.join(repo, "packages/workflow-agent/src/launcher.ts");
@@ -40,7 +42,6 @@ interface StepResult {
 	name: string;
 	ok: boolean;
 	detail?: string;
-	skipped?: boolean;
 }
 
 const results: StepResult[] = [];
@@ -54,11 +55,6 @@ function pass(name: string, detail?: string): void {
 function fail(name: string, detail: string): void {
 	results.push({ name, ok: false, detail });
 	console.log(`FAIL  ${name} — ${detail}`);
-}
-
-function skip(name: string, detail: string): void {
-	results.push({ name, ok: true, skipped: true, detail });
-	console.log(`SKIP  ${name} — ${detail}`);
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -216,6 +212,7 @@ function runtimeScopeOf(snapshot: GuiSnapshot) {
 }
 interface CdpResult<T> {
 	result?: { value?: T };
+	exceptionDetails?: { text: string; exception?: { description?: string } };
 }
 
 class CdpSession {
@@ -246,8 +243,14 @@ class CdpSession {
 	async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
 		const id = ++this.#id;
 		const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
-			this.#pending.set(id, resolve);
-			setTimeout(() => reject(new Error(`CDP ${method} 超时`)), 30_000);
+			const timer = setTimeout(() => {
+				this.#pending.delete(id);
+				reject(new Error(`CDP ${method} 超时`));
+			}, 30_000);
+			this.#pending.set(id, message => {
+				clearTimeout(timer);
+				resolve(message);
+			});
 			this.#socket.send(JSON.stringify({ id, method, params }));
 		});
 		if (response.error) throw new Error(`CDP ${method} 失败：${JSON.stringify(response.error)}`);
@@ -260,6 +263,8 @@ class CdpSession {
 			returnByValue: true,
 			awaitPromise,
 		});
+		if (result.exceptionDetails)
+			throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
 		return result.result?.value;
 	}
 
@@ -330,31 +335,57 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await cdp.call("Page.enable");
 		await cdp.call("Runtime.enable");
 		await cdp.call("Page.navigate", { url: browserUrl });
-		await cdp.waitFor(`document.querySelector(".status-open") !== null`, 90_000, "工作台完成认证并连上 WebSocket");
+		await cdp.waitFor(
+			`document.querySelector(".status-open") !== null && !location.hash.includes("ticket")`,
+			90_000,
+			"工作台完成认证并移除地址栏中的一次性票据",
+		);
 		evidence.steps.push({ name: "浏览器: 页面认证与连接", ok: true });
 		pass("浏览器: 页面认证与连接");
 
+		const baseline =
+			(await cdp.evaluate<number>(`document.querySelectorAll(".entry.role-assistant .entry-text").length`)) ?? 0;
+		await cdp.evaluate(`(() => {
+			const original = WebSocket.prototype.send;
+			window.chatSubmits = 0;
+			WebSocket.prototype.send = function(data) {
+				if (JSON.parse(data).command?.type === "chat.submit") window.chatSubmits++;
+				return original.call(this, data);
+			};
+			window.restoreChatSend = () => { WebSocket.prototype.send = original; };
+			const draft = document.querySelector("#draft");
+			draft.focus();
+			draft.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+			draft.value = "请用一句话确认收到。";
+			draft.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+			draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }));
+			document.querySelector("#composer").requestSubmit();
+		})()`);
+		if ((await cdp.evaluate<number>(`window.chatSubmits`)) !== 0) throw new Error("输入法选词阶段发送了聊天命令");
 		await cdp.evaluate(`(() => {
 			const draft = document.querySelector("#draft");
-			if (!draft) return false;
-			draft.value = "请用一句话确认收到。";
-			draft.dispatchEvent(new Event("input", { bubbles: true }));
-			document.querySelector("#composer")?.requestSubmit();
-			return true;
+			draft.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+			const currentDraft = document.querySelector("#draft");
+			currentDraft.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
 		})()`);
-		const baseline = (await cdp.evaluate<number>(`document.querySelectorAll(".entry.role-assistant").length`)) ?? 0;
+		if ((await cdp.evaluate<number>(`window.chatSubmits`)) !== 0) throw new Error("Shift+Enter 发送了聊天命令");
+		await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Enter", bubbles: true, cancelable: true,
+		}))`);
+		if ((await cdp.evaluate<number>(`window.chatSubmits`)) !== 1)
+			throw new Error("输入法确认后的 Enter 没有恰好发送一次");
+		await cdp.evaluate(`window.restoreChatSend()`);
+		pass("浏览器: 中文输入法合成、Shift+Enter 和确认后发送");
 		await cdp.waitFor(
 			`(() => {
-				const entries = [...document.querySelectorAll(".entry.role-assistant")];
-				return entries.length > ${baseline} && entries.at(-1).innerText.trim().length > 0;
+				const entries = [...document.querySelectorAll(".entry.role-assistant .entry-text")];
+				return entries.length > ${baseline} && entries.at(-1).textContent === "LOCAL_GUI_OK";
 			})()`,
 			180_000,
 			"浏览器内收到助手回复",
 		);
-		const reply =
-			(await cdp.evaluate<string>(`document.querySelector(".entry.role-assistant")?.innerText ?? ""`)) ?? "";
-		evidence.steps.push({ name: "浏览器: 发送消息并收到回复", ok: true, detail: reply.slice(0, 60) });
-		pass("浏览器: 发送消息并收到回复", reply.slice(0, 60));
+		evidence.steps.push({ name: "浏览器: 发送消息并收到回复", ok: true });
+		pass("浏览器: 发送消息并收到回复", "LOCAL_GUI_OK");
 
 		await cdp.waitFor(
 			`document.querySelector(".session.active .session-badge.status-idle") !== null`,
@@ -618,6 +649,11 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
 		pass("浏览器: 添加非连续任务片段、跨会话跳转、返回及移除");
 
+		await verifyDraftRecovery(cdp);
+		await verifySideChat(cdp);
+		await verifyTracePanel(cdp);
+		await verifyInterruptedReply(cdp);
+
 		for (const width of [1440, 1024, 768]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
 				width,
@@ -665,7 +701,170 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 	return evidence;
 }
 
-async function startInstance(): Promise<{
+async function enterDraft(cdp: CdpSession, text: string): Promise<void> {
+	await cdp.evaluate(`(() => {
+		const draft = document.querySelector("#draft");
+		draft.value = ${JSON.stringify(text)};
+		draft.dispatchEvent(new Event("input", { bubbles: true }));
+	})()`);
+	await cdp.waitFor(`document.querySelector(".draft-status")?.textContent === "草稿已保存"`, 15_000, "等待草稿写入");
+}
+
+async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
+	const active = `document.querySelector(".session.active")?.dataset.session`;
+	const current = await cdp.evaluate<string>(active);
+	const previous = await cdp.evaluate<string>(`window.fragmentSession`);
+	if (!current || !previous || current === previous) throw new Error("草稿验收需要两个不同会话");
+	const originalDraft = "GUI 验收：旧会话未发送草稿";
+	const currentDraft = "GUI 验收：当前会话待发送草稿";
+	const activate = async (session: string, text: string): Promise<void> => {
+		await cdp.evaluate(`Array.from(document.querySelectorAll(".session"))
+			.find(button => button.dataset.session === ${JSON.stringify(session)}).click()`);
+		await cdp.waitFor(
+			`${active} === ${JSON.stringify(session)} && document.querySelector("#draft")?.value === ${JSON.stringify(text)}`,
+			15_000,
+			"等待目标会话恢复自己的草稿",
+		);
+	};
+	const reload = async (expectedDraft: string, submittedCount: number): Promise<void> => {
+		await cdp.evaluate(`window.beforeDraftReload = true`);
+		await cdp.call("Page.reload");
+		await cdp.waitFor(
+			`!window.beforeDraftReload && document.querySelector(".status-open") && !location.hash.includes("ticket")
+			&& ${active} === ${JSON.stringify(current)} && document.querySelector("#draft")?.value === ${JSON.stringify(expectedDraft)}
+			&& Array.from(document.querySelectorAll(".entry.role-user .entry-text")).filter(entry => entry.textContent === ${JSON.stringify(currentDraft)}).length === ${submittedCount}`,
+			20_000,
+			"刷新后检查会话、草稿和已发送消息数",
+		);
+	};
+
+	await enterDraft(cdp, currentDraft);
+	await activate(previous, "");
+	await enterDraft(cdp, originalDraft);
+	await activate(current, currentDraft);
+	await reload(currentDraft, 0);
+	await cdp.evaluate(`document.querySelector("[data-panel=project]").click()`);
+	await cdp.waitFor(
+		`document.querySelector(".project-panel .task-fragments .fragment-open")?.textContent.includes("$browser-gated 审批用例")`,
+		15_000,
+		"刷新后任务片段仍在任务卡上",
+	);
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	pass("浏览器: 刷新恢复任务卡与已保存片段");
+	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+	await cdp.waitFor(
+		`document.querySelector("#draft")?.value === ""
+		&& document.querySelector(".session.active .status-idle")
+		&& Array.from(document.querySelectorAll(".entry.role-user .entry-text")).some(entry => entry.textContent === ${JSON.stringify(currentDraft)})`,
+		20_000,
+		"发送成功后清空当前草稿",
+	);
+	await reload("", 1);
+	await activate(previous, originalDraft);
+	pass("浏览器: 两个会话的草稿隔离、刷新恢复及已发消息去重");
+}
+
+async function verifySideChat(cdp: CdpSession): Promise<void> {
+	const prompt = "GUI fixture: side chat only";
+	await cdp.evaluate(`(() => {
+		document.querySelector("[data-panel=sidechat]").click();
+		document.querySelector("#side-input").value = ${JSON.stringify(prompt)};
+		document.querySelector("#side-form").requestSubmit();
+	})()`);
+	await cdp.waitFor(
+		`document.querySelector(".side-assistant")?.textContent === "LOCAL_GUI_SIDE_REPLY"`,
+		15_000,
+		"旁问回复显示在侧聊",
+	);
+	await cdp.evaluate(`document.querySelector("#side-insert").click()`);
+	await cdp.waitFor(
+		`document.querySelector("#draft")?.value === "LOCAL_GUI_SIDE_REPLY"
+		&& !Array.from(document.querySelectorAll(".chat .entry-text")).some(entry =>
+			entry.textContent === ${JSON.stringify(prompt)} || entry.textContent === "LOCAL_GUI_SIDE_REPLY")`,
+		15_000,
+		"插入侧聊回复后只更新草稿",
+	);
+	pass("浏览器: 旁问隔离，插入回复只更新主草稿");
+}
+
+async function verifyTracePanel(cdp: CdpSession): Promise<void> {
+	const first = "GUI fixture: trace first";
+	const second = "GUI fixture: trace second";
+	await cdp.evaluate(`document.querySelector("[data-panel=runtime]").click()`);
+	if ((await cdp.evaluate<boolean>(`document.querySelector("#traces-toggle").checked`)) !== false)
+		throw new Error("新实例默认开启了轨迹记录");
+	await cdp.evaluate(`document.querySelector("#traces-toggle").click()`);
+	await cdp.waitFor(`document.querySelector("#traces-toggle")?.checked`, 15_000, "开启轨迹记录");
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	for (const prompt of [first, second]) {
+		await enterDraft(cdp, prompt);
+		await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+		await cdp.waitFor(
+			`document.querySelector("#draft")?.value === ""
+			&& document.querySelector(".session.active .status-idle")
+			&& Array.from(document.querySelectorAll(".entry.role-user .entry-text")).at(-1)?.textContent === ${JSON.stringify(prompt)}`,
+			15_000,
+			"等待待对比的对话结束",
+		);
+	}
+	await cdp.evaluate(`document.querySelector("[data-panel=trace]").click()`);
+	await cdp.evaluate(`document.querySelector("#load-traces").click()`);
+	await cdp.waitFor(`document.querySelectorAll("[data-trace]").length === 2`, 15_000, "读取两次请求轨迹");
+	const list = await cdp.evaluate<string>(`document.querySelector(".trace-list").textContent`);
+	if (list?.includes(first) || list?.includes(second)) throw new Error("轨迹列表显示了请求正文");
+	await cdp.evaluate(`document.querySelector("[data-trace]").click()`);
+	await cdp.waitFor(
+		`document.querySelector(".trace-detail")?.textContent.includes(${JSON.stringify(second)})`,
+		15_000,
+		"点开较新的轨迹后显示请求正文",
+	);
+	for (const index of [0, 1]) {
+		await cdp.evaluate(`document.querySelectorAll("[data-compare]")[${index}].click()`);
+	}
+	await cdp.evaluate(`document.querySelector("#compare-traces").click()`);
+	await cdp.waitFor(
+		`Array.from(document.querySelectorAll(".trace-detail")).some(entry =>
+			entry.textContent.includes("request-A") && entry.textContent.includes("request-B")
+			&& entry.textContent.includes(${JSON.stringify(second)}))`,
+		15_000,
+		"对比两次请求并显示差异",
+	);
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	pass("浏览器: 轨迹默认关闭、列表无正文、详情和两条请求对比");
+}
+
+async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
+	const bodyCount = `Array.from(document.querySelectorAll(".chat .role-assistant .entry-text"))
+		.filter(entry => entry.textContent === ${JSON.stringify(stoppedText)}).length`;
+	const stoppedCount = `Array.from(document.querySelectorAll(".chat .role-notice .entry-text"))
+		.filter(entry => entry.textContent === "回答已停止").length`;
+	const initialBodyCount = (await cdp.evaluate<number>(bodyCount)) ?? 0;
+	const initialStoppedCount = (await cdp.evaluate<number>(stoppedCount)) ?? 0;
+	await enterDraft(cdp, `${stopPrompt} (browser)`);
+	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+	await cdp.waitFor(
+		`document.querySelector("#stop:not([disabled])") && ${bodyCount} === ${initialBodyCount + 1}`,
+		15_000,
+		"正文元素显示了完整的已流出片段，且停止按钮可用",
+	);
+	await cdp.evaluate(`document.querySelector("#stop").click()`);
+	const expected = `${bodyCount} === ${initialBodyCount + 1} && ${stoppedCount} === ${initialStoppedCount + 1}`;
+	await cdp.waitFor(
+		`document.querySelector("#stop[disabled]") && ${expected}`,
+		15_000,
+		"停止后保留正文并显示中文提示",
+	);
+	await cdp.evaluate(`window.beforeStopReload = true`);
+	await cdp.call("Page.reload");
+	await cdp.waitFor(
+		`!window.beforeStopReload && document.querySelector(".status-open") && ${expected}`,
+		15_000,
+		"刷新后恢复已停止的正文和提示",
+	);
+	pass("浏览器: 正文开始后停止，刷新后仍保留正文和中文提示");
+}
+
+async function startInstance(modelConfig: Config): Promise<{
 	url: string;
 	base: string;
 	ticket: string;
@@ -688,37 +887,55 @@ async function startInstance(): Promise<{
 	const gated = path.join(workspace, "browser-gated", "SKILL.md");
 	await fs.mkdir(path.dirname(gated), { recursive: true });
 	await Bun.write(gated, "---\nname: browser-gated\ndescription: Requires approval.\n---\nConfirm the request.\n");
-	const config = defaultConfig();
+	const config = modelConfig;
 	config.resources.skills = [skill, gated];
 	config.resources.disabled = ["skill:browser-gated"];
 	await saveConfig(home, config);
 	await Bun.write(log, "");
 	const bun = toPosix(process.execPath);
-	const script = `exec '${bun}' --no-env-file '${toPosix(launcher)}' --gui --demo --home '${toPosix(home)}' --cwd '${toPosix(workspace)}' > '${toPosix(log)}' 2>&1`;
+	const script = `exec '${bun}' --no-env-file '${toPosix(launcher)}' --gui --home '${toPosix(home)}' --cwd '${toPosix(workspace)}' > '${toPosix(log)}' 2>&1`;
+	const env = { ...process.env, PRODUCT_TEST_KEY: "local-fixture-key" };
 	const child =
 		process.platform === "win32"
 			? Bun.spawn(["C:/Program Files/Git/bin/bash.exe", "-c", script], {
 					cwd: repo,
+					env,
 					stdin: "ignore",
 					stdout: "ignore",
 					stderr: "ignore",
 				})
-			: Bun.spawn(["bash", "-c", script], { cwd: repo, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+			: Bun.spawn(["bash", "-c", script], { cwd: repo, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+	const stop = async (): Promise<void> => {
+		if (child.exitCode === null) {
+			// Windows needs taskkill for grandchildren. On Unix the launcher forwards SIGTERM.
+			if (process.platform === "win32") killTree(child.pid);
+			else child.kill("SIGTERM");
+			await Promise.race([child.exited, Bun.sleep(3_000)]);
+			if (child.exitCode === null) child.kill("SIGKILL");
+		}
+		await child.exited.catch(() => {});
+		if (!keep) await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+	};
 	const deadline = Date.now() + stepTimeout;
 	let url = "";
-	while (Date.now() < deadline) {
-		const text = await Bun.file(log)
-			.text()
-			.catch(() => "");
-		const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/#ticket=[A-Za-z0-9_-]+/);
-		if (match) {
-			url = match[0];
-			break;
+	try {
+		while (Date.now() < deadline) {
+			const text = await Bun.file(log)
+				.text()
+				.catch(() => "");
+			const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/#ticket=[A-Za-z0-9_-]+/);
+			if (match) {
+				url = match[0];
+				break;
+			}
+			if (child.exitCode !== null) throw new Error(`launcher 提前退出：${text.slice(-800)}`);
+			await Bun.sleep(250);
 		}
-		if (child.exitCode !== null) throw new Error(`launcher 提前退出：${text.slice(-800)}`);
-		await Bun.sleep(250);
+		if (!url) throw new Error(`等待 GUI URL 超时：${(await Bun.file(log).text()).slice(-800)}`);
+	} catch (error) {
+		await stop();
+		throw error;
 	}
-	if (!url) throw new Error(`等待 GUI URL 超时：${(await Bun.file(log).text()).slice(-800)}`);
 	const base = url.split("/#")[0]!;
 	const ticket = new URLSearchParams(url.split("#")[1]).get("ticket")!;
 	return {
@@ -728,22 +945,76 @@ async function startInstance(): Promise<{
 		home,
 		workspace,
 		log,
-		async stop() {
-			// Kill the whole tree while the launcher is still alive; once it exits its
-			// server/worker children are no longer findable via taskkill /T.
-			killTree(child.pid);
-			await Promise.race([child.exited, Bun.sleep(3_000)]);
-			if (child.exitCode === null) child.kill("SIGKILL");
-			await child.exited.catch(() => {});
-			if (!keep) await fs.rm(root, { recursive: true, force: true }).catch(() => {});
-		},
+		stop,
 	};
 }
 
-async function main(): Promise<void> {
-	const instance = await startInstance();
+const approvedFileContent = "gui fixture output\n";
+const stopPrompt = "GUI fixture: stop a pending reply";
+const stoppedText = "已经显示的正文。第二段也应保留。";
+const approvalCases = [
+	{ prompt: "GUI fixture: approve one write", file: "approved.txt", decision: "once" },
+	{ prompt: "GUI fixture: deny one write", file: "denied.txt", decision: "deny" },
+] as const;
+
+async function verifyToolApprovals(
+	client: ProtoClient,
+	runtime: ReturnType<typeof runtimeScopeOf>,
+	workspace: string,
+): Promise<void> {
+	for (const example of approvalCases) {
+		const cursor = client.events.at(-1)?.seq ?? 0;
+		const submission = command({ type: "chat.submit", target: runtime, text: example.prompt });
+		client.send({ type: "command", command: submission });
+		const event = await client.waitEvent(
+			entry => entry.seq > cursor && entry.type === "interaction" && entry.payload.kind === "approval",
+			stepTimeout,
+			"等待本地文件工具审批",
+		);
+		if (event.type !== "interaction") throw new Error("未收到审批请求");
+		const output = path.join(workspace, example.file);
+		const readOutput = () =>
+			fs.readFile(output, "utf8").catch(error => {
+				if (error.code === "ENOENT") return null;
+				throw error;
+			});
+		if ((await readOutput()) !== null) throw new Error("文件在审批前已被写入");
+		client.send({
+			type: "answer",
+			requestId: event.payload.requestId,
+			scope: event.payload.scope,
+			answer: { kind: "approval", decision: example.decision },
+		});
+		const submitted = await client.waitResult(submission.commandId);
+		if (!submitted.ok) throw new Error(submitted.message ?? "审批用例未接纳");
+		const result = await client.waitEvent(
+			entry =>
+				entry.seq > event.seq &&
+				entry.type === "transcript.append" &&
+				entry.payload.entries.some(
+					item =>
+						item.tool?.name === "write" &&
+						item.tool.status === (example.decision === "once" ? "succeeded" : "failed"),
+				),
+			stepTimeout,
+			"等待文件工具结果",
+		);
+		await client.waitEvent(
+			entry => entry.seq > result.seq && entry.type === "runtime" && entry.payload.status === "idle",
+		);
+		const actual = await readOutput();
+		const expected = example.decision === "once" ? approvedFileContent : null;
+		if (actual !== expected)
+			throw new Error(`${example.file}: 审批决定 ${example.decision} 后的文件内容为 ${JSON.stringify(actual)}`);
+		pass(example.decision === "once" ? "文件工具仅本次审批后写入" : "拒绝文件工具后保持未写入");
+	}
+}
+
+async function runWorkbench(modelConfig: Config): Promise<void> {
+	let instance: Awaited<ReturnType<typeof startInstance>> | undefined;
 	let client: ProtoClient | undefined;
 	try {
+		instance = await startInstance(modelConfig);
 		pass("启动 --gui 实例", instance.url.replace(/#.*$/, ""));
 
 		const page = await (await fetch(`${instance.base}/`)).text();
@@ -796,37 +1067,88 @@ async function main(): Promise<void> {
 		const reply = await client.waitEvent(
 			event =>
 				event.type === "transcript.append" &&
-				(event.payload as { entries: { role: string }[] }).entries.some(entry => entry.role === "assistant"),
+				event.payload.entries.some(entry => entry.role === "assistant" && entry.text === "LOCAL_GUI_OK"),
 			240_000,
 			"等待助手回复",
 		);
-		const entries = (reply.payload as { entries: { role: string; text: string }[] }).entries;
-		pass("真实对话回合", entries.find(entry => entry.role === "assistant")?.text?.slice(0, 60) ?? "");
+		pass("本地模拟模型对话回合", "LOCAL_GUI_OK");
+		await client.waitEvent(
+			event => event.seq > reply.seq && event.type === "runtime" && event.payload.status === "idle",
+		);
 
-		const stopSubmit = await request(client, {
+		const beforeStop = client.events.at(-1)?.seq ?? 0;
+		const stopSubmit = command({
 			type: "chat.submit",
 			target: runtime,
-			text: "请连续输出一段很长的说明。",
+			text: stopPrompt,
 		});
-		if (!stopSubmit.ok) throw new Error(stopSubmit.message ?? "停止用例提交失败");
+		client.send({ type: "command", command: stopSubmit });
+		const running = await client.waitEvent(
+			event => event.seq > beforeStop && event.type === "runtime" && event.payload.status === "running",
+			stepTimeout,
+			"等待进入运行中再停止",
+		);
+		const visible = await client.waitEvent(
+			event =>
+				event.seq > running.seq &&
+				event.type === "transcript.delta" &&
+				event.payload.entries.some(entry => entry.role === "assistant" && entry.text === stoppedText),
+			stepTimeout,
+			"等待思考结束、正文已流出再停止",
+		);
+		if (visible.type !== "transcript.delta") throw new Error("缺少流式正文");
+		const visibleId = visible.payload.entries.find(entry => entry.text === stoppedText)?.id;
 		const stopping = await request(client, { type: "chat.stop", target: runtime });
 		if (!stopping.ok) throw new Error(stopping.message ?? "chat.stop 失败");
+		const stopSubmission = await client.waitResult(stopSubmit.commandId);
+		if (!stopSubmission.ok) throw new Error(stopSubmission.message ?? "停止用例提交失败");
 		await client.waitEvent(
-			event => event.type === "runtime" && (event.payload as { status: string }).status === "idle",
-			60_000,
+			event =>
+				event.seq > running.seq &&
+				event.type === "runtime" &&
+				event.payload.status === "idle" &&
+				event.payload.outcome === "aborted",
+			stepTimeout,
 			"等待停止后空闲",
 		);
-		pass("停止主回答", "chat.stop → idle");
+		const stoppedEntries = client.events.flatMap(event =>
+			event.seq > visible.seq && event.type === "transcript.append" ? event.payload.entries : [],
+		);
+		if (!stoppedEntries.some(entry => entry.id === visibleId && entry.text === stoppedText))
+			throw new Error("停止事件没有保留已流出的正文");
+		pass("停止主回答后保留已流出的正文");
 
-		const cursor = client.events.at(-1)?.seq ?? 0;
 		client.close();
 		client = await ProtoClient.connect(socketUrl, token);
 		const replaySnapshot = await client.waitEvent(event => event.type === "snapshot");
 		pass("重连获取新快照", `cursor=${(replaySnapshot.payload as GuiSnapshot).cursor}`);
-		client.send({ type: "resume", cursor });
-		await Bun.sleep(200);
-		pass("重连后无重复执行", `保留游标=${cursor}`);
 		runtime = runtimeScopeOf(replaySnapshot.payload as GuiSnapshot);
+		client.send({ type: "resume", cursor: reply.seq - 1 });
+		await client.waitEvent(
+			event => event.type === reply.type && event.seq === reply.seq && event.serverEpoch === reply.serverEpoch,
+			stepTimeout,
+			"按游标重放上一轮回复",
+		);
+		const history = await request(client, {
+			type: "sessions.read",
+			target: { kind: "workspace", projectId: runtime.projectId },
+			session: { presetId: runtime.presetId, sessionId: runtime.sessionId },
+		});
+		const pageAfterReplay = (history.data as { page?: TranscriptPage } | undefined)?.page;
+		if (
+			!history.ok ||
+			pageAfterReplay?.entries.filter(
+				entry => entry.role === "user" && entry.text === "用一句话确认你收到了这条消息。",
+			).length !== 1
+		)
+			throw new Error("重连重放后原消息缺失或重复写入");
+		if (
+			pageAfterReplay.entries.filter(entry => entry.role === "assistant" && entry.text === stoppedText).length !== 1
+		)
+			throw new Error("停止的正文没有恰好保存一次");
+		if (!pageAfterReplay.entries.some(entry => entry.role === "notice" && entry.text === "回答已停止"))
+			throw new Error("历史记录中缺少中文停止提示");
+		pass("重连按游标重放并保留唯一已发消息");
 
 		const sessions = await request(client, {
 			type: "sessions.list",
@@ -837,25 +1159,24 @@ async function main(): Promise<void> {
 		pass("会话列表", `${sessionList.length} 个`);
 
 		const other = sessionList.find(session => session.key.sessionId !== runtime.sessionId);
-		if (other) {
-			const activated = await request(client, {
-				type: "sessions.activate",
-				target: { kind: "workspace", projectId: snapshot.workspace.projectId },
-				session: other.key,
-			});
-			if (!activated.ok) throw new Error(activated.message ?? "sessions.activate 失败");
-			const switched = await client.waitEvent(
-				event =>
-					event.type === "runtime" &&
-					(event.payload as { scope: { sessionId: string } }).scope.sessionId === other.key.sessionId,
-				stepTimeout,
-				"等待会话切换",
-			);
-			runtime = (switched.payload as { scope: typeof runtime }).scope;
-			pass("切换会话", other.key.sessionId);
-		} else {
-			skip("切换会话", "只有一个会话");
-		}
+		if (!other) throw new Error("会话列表缺少切换前的会话");
+		const switchCursor = client.events.at(-1)?.seq ?? 0;
+		const activated = await request(client, {
+			type: "sessions.activate",
+			target: { kind: "workspace", projectId: snapshot.workspace.projectId },
+			session: other.key,
+		});
+		if (!activated.ok) throw new Error(activated.message ?? "sessions.activate 失败");
+		const switched = await client.waitEvent(
+			event =>
+				event.seq > switchCursor &&
+				event.type === "runtime" &&
+				event.payload.scope.sessionId === other.key.sessionId,
+			stepTimeout,
+			"等待会话切换",
+		);
+		runtime = (switched.payload as { scope: typeof runtime }).scope;
+		pass("切换会话", other.key.sessionId);
 
 		const projectRead = await request(client, {
 			type: "project.read",
@@ -920,24 +1241,21 @@ async function main(): Promise<void> {
 			type: "traces.list",
 			target: { kind: "workspace", projectId: snapshot.workspace.projectId },
 		});
-		if (!traces.ok || !Array.isArray((traces.data as { traces?: unknown[] }).traces))
-			throw new Error(traces.message ?? "traces.list 失败");
-		pass("轨迹列表", `${(traces.data as { traces: unknown[] }).traces.length} 条`);
+		if (!traces.ok || (traces.data as { traces?: unknown[] } | undefined)?.traces?.length !== 0)
+			throw new Error(traces.message ?? "默认关闭时不应有请求轨迹");
+		pass("默认关闭时轨迹列表为空");
 
-		try {
-			const sidechat = await request(
-				client,
-				{ type: "sidechat.submit", target: runtime, channelId: "e2e", prompt: "用一句话回答：你好" },
-				240_000,
-			);
-			if (sidechat.ok) {
-				const replyText = (sidechat.data as { sidechat?: { replyText: string } }).sidechat?.replyText ?? "";
-				pass("侧聊回合", replyText.slice(0, 40));
-				await request(client, { type: "sidechat.stop", target: runtime, channelId: "e2e" });
-			} else skip("侧聊回合", `受控模型拒绝：${sidechat.message ?? "unknown"}`);
-		} catch (error) {
-			skip("侧聊回合", error instanceof Error ? error.message : String(error));
-		}
+		const sidechat = await request(client, {
+			type: "sidechat.submit",
+			target: runtime,
+			channelId: "e2e",
+			prompt: "用一句话回答：你好",
+		});
+		const sideReply = (sidechat.data as { sidechat?: { replyText: string } } | undefined)?.sidechat?.replyText;
+		if (!sidechat.ok || sideReply !== "LOCAL_GUI_OK") throw new Error(sidechat.message ?? "侧聊回复不符合预期");
+		pass("侧聊回合", sideReply);
+
+		await verifyToolApprovals(client, runtime, instance.workspace);
 
 		const second = await ProtoClient.connect(socketUrl, token);
 		try {
@@ -963,8 +1281,6 @@ async function main(): Promise<void> {
 		} finally {
 			second.close();
 		}
-
-		skip("工具审批/拒绝", "离线演示模型不产生工具调用；受控模型/MCP 下另行验收");
 
 		let browserEvidence: BrowserEvidence | undefined;
 		if (browserPath) {
@@ -997,8 +1313,33 @@ async function main(): Promise<void> {
 		process.exitCode = 1;
 	} finally {
 		client?.close();
-		await instance.stop();
+		await instance?.stop();
 	}
 }
 
-await main();
+const model = await fixture();
+try {
+	model.respond(request => {
+		const text = JSON.stringify(request.messages.findLast(message => message.role === "user")?.content);
+		if (text?.includes(stopPrompt))
+			return {
+				pendingStream: [
+					{ reasoning_content: "先整理一段思考，再开始输出正文。" },
+					{ content: "已经显示的正文。" },
+					{ content: "第二段也应保留。" },
+				],
+			};
+		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
+		const example = approvalCases.find(item => text?.includes(item.prompt));
+		if (
+			!example ||
+			!request.tools?.some(tool => tool.function.name === "write") ||
+			request.messages.at(-1)?.role === "tool"
+		)
+			return { text: "LOCAL_GUI_OK" };
+		return { call: { name: "write", arguments: { path: example.file, content: approvedFileContent } } };
+	});
+	await runWorkbench(model.config);
+} finally {
+	await model.close();
+}
