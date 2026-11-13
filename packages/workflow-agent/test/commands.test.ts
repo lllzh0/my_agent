@@ -202,7 +202,8 @@ test(
 			expect(first.code, first.stderr).toBe(0);
 			expect(await Bun.file(path.join(f.cwd, "existing.txt")).text()).toBe("first turn");
 			expect(await Bun.file(path.join(f.cwd, "created.txt")).exists()).toBe(false);
-			expect((await fs.stat(path.join(f.cwd, "existing.txt"))).mode & 0o777).toBe(0o755);
+			if (process.platform !== "win32") expect(first.result.undoExpectedMode).toBe(0o755);
+			expect((await fs.stat(path.join(f.cwd, "existing.txt"))).mode & 0o777).toBe(first.result.undoExpectedMode);
 			expect(first.result.changes.filter((item: { restored: boolean }) => item.restored)).toHaveLength(3);
 			expect(
 				first.result.messages.some(
@@ -356,6 +357,7 @@ test(
 			const run = await f.run({ action: "undo", undoScenario: "slow-ui" });
 			expect(run.code, run.stderr).toBe(0);
 			expect(run.result.actionResult).toEqual({ handled: true });
+			expect(run.result.displays.some((item: { title: string }) => item.title.includes("恢复预览"))).toBe(true);
 			expect(await Bun.file(path.join(f.cwd, "existing.txt")).text()).toBe("first turn");
 			expect(run.result.notifications.some((text: string) => text.includes("timed out"))).toBe(false);
 		} finally {

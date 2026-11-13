@@ -14,6 +14,7 @@ import type { TUI } from "@oh-my-pi/pi-tui";
 import { resourceScenario } from "./resource-scenarios";
 import { traceScenario } from "./trace-scenarios";
 import type { AccessRequest } from "../src/runtime/temporary-access";
+import { quoteCommand } from "../src/processes/quote";
 
 const options = JSON.parse(process.argv[2]) as {
 	home: string;
@@ -121,6 +122,7 @@ try {
 			});
 		}
 		let actionResult: unknown;
+		let undoExpectedMode: number | undefined;
 		const resumeChecks: string[] = [];
 		let closedChanges: Change[] | undefined;
 		for (const text of options.promptsBefore ?? []) await host.session.prompt(text);
@@ -358,7 +360,8 @@ try {
 			const existing = `${options.cwd}/existing.txt`;
 			const created = `${options.cwd}/created.txt`;
 			await Bun.write(existing, "user original");
-			await fs.chmod(existing, 0o755);
+			if (process.platform !== "win32") await fs.chmod(existing, 0o755);
+			undoExpectedMode = (await fs.stat(existing)).mode & 0o777;
 			await host.state.journal.capture("first", existing, async () => {
 				await Bun.write(existing, "first turn");
 			});
@@ -371,6 +374,7 @@ try {
 			await host.state.journal.capture("second", existing, async () => {
 				await Bun.write(existing, "second final");
 			});
+			if (!options.undoScenario && process.platform !== "win32") await fs.chmod(existing, 0o600);
 			if (options.undoScenario === "conflict") await Bun.write(created, "user continued editing");
 			if (options.undoScenario === "late-plan") {
 				const original = host.state.policy.resolvePath.bind(host.state.policy);
@@ -382,14 +386,17 @@ try {
 				};
 			}
 			if (options.undoScenario === "slow-ui") {
+				// Leave room for real path checks, backup and writes between dialogs.
+				const handlerBudgetMs = 1000;
+				const dialogWaitMs = handlerBudgetMs + 100;
 				const interactiveUI: ExtensionUIContext = Object.create(ui);
 				interactiveUI.editor = async (title, text) => {
 					displays.push({ title, text: text ?? "" });
-					await Bun.sleep(70);
+					await Bun.sleep(dialogWaitMs);
 					return undefined;
 				};
 				interactiveUI.select = async () => {
-					await Bun.sleep(70);
+					await Bun.sleep(dialogWaitMs);
 					return "仅本次允许";
 				};
 				await initializeExtensions(host.session, {
@@ -401,7 +408,7 @@ try {
 						notifications.push(error.error);
 					},
 				});
-				testSetExtensionHandlerTimeoutMs(20);
+				testSetExtensionHandlerTimeoutMs(handlerBudgetMs);
 			}
 			if (options.undoScenario === "plan-after-approval")
 				host.state.policy.setApprover(async () => {
@@ -418,7 +425,8 @@ try {
 					}
 					return "once";
 				});
-				const pendingJob = host.state.jobs.start("printf must-not-run").catch(error => String(error));
+				const command = quoteCommand([process.execPath, "--no-env-file", "-e", "console.log('must-not-run')"]);
+				const pendingJob = host.state.jobs.start(command).catch(error => String(error));
 				await starting.promise;
 				try {
 					actionResult = await host.session.extensionRunner!.emitInput("/undo", undefined, "interactive");
@@ -623,6 +631,7 @@ try {
 				modelName: host.session.model?.name,
 				mcp: host.state.mcp.status(),
 				actionResult,
+				undoExpectedMode,
 				displays,
 				notifications,
 				thinking: host.session.configuredThinkingLevel(),
