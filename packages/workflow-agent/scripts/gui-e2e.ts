@@ -952,6 +952,14 @@ async function startInstance(modelConfig: Config): Promise<{
 const approvedFileContent = "gui fixture output\n";
 const stopPrompt = "GUI fixture: stop a pending reply";
 const stoppedText = "已经显示的正文。第二段也应保留。";
+const jobCases = [
+	{ prompt: "GUI fixture: finish background job", marker: "GUI_JOB_DONE", seconds: 1, status: "succeeded" },
+	{ prompt: "GUI fixture: stop background job", marker: "GUI_JOB_STOP", seconds: 30, status: "cancelled" },
+] as const;
+const jobCommand = (example: (typeof jobCases)[number]) =>
+	process.platform === "win32"
+		? `Write-Output '${example.marker}'; Start-Sleep -Seconds ${example.seconds}`
+		: `echo ${example.marker}; sleep ${example.seconds}`;
 const approvalCases = [
 	{ prompt: "GUI fixture: approve one write", file: "approved.txt", decision: "once" },
 	{ prompt: "GUI fixture: deny one write", file: "denied.txt", decision: "deny" },
@@ -1008,6 +1016,63 @@ async function verifyToolApprovals(
 			throw new Error(`${example.file}: 审批决定 ${example.decision} 后的文件内容为 ${JSON.stringify(actual)}`);
 		pass(example.decision === "once" ? "文件工具仅本次审批后写入" : "拒绝文件工具后保持未写入");
 	}
+}
+
+async function verifyBackgroundJobs(client: ProtoClient, runtime: ReturnType<typeof runtimeScopeOf>): Promise<void> {
+	const target = { kind: "workspace", projectId: runtime.projectId };
+	// Exercise job management with fixed local commands in the disposable fixture.
+	// Isolation and tool approvals have their own checks and may be unavailable on the test host.
+	const full = await request(client, { type: "permissions.set", target: runtime, mode: "full" });
+	if (!full.ok) throw new Error(full.message ?? "无法准备后台任务测试");
+	for (const example of jobCases) {
+		const cursor = client.events.at(-1)?.seq ?? 0;
+		const submitted = await request(client, { type: "chat.submit", target: runtime, text: example.prompt });
+		if (!submitted.ok) throw new Error(submitted.message ?? "后台命令请求未接纳");
+		const started = await client.waitEvent(
+			event =>
+				event.seq > cursor &&
+				event.type === "jobs" &&
+				event.payload.jobs.some(job => job.command.includes(example.marker) && job.status === "running"),
+			stepTimeout,
+			"等待后台任务启动",
+		);
+		const job = started.type === "jobs" && started.payload.jobs.find(job => job.command.includes(example.marker));
+		if (!job) throw new Error("未收到后台任务");
+		const output = { type: "jobs.output", target, jobId: job.id };
+		if (example.status === "cancelled") {
+			await client.waitEvent(
+				event => event.seq > started.seq && event.type === "runtime" && event.payload.status === "idle",
+			);
+			const liveLog = await request(client, output);
+			if (!liveLog.ok || !String(liveLog.data?.text).includes(example.marker))
+				throw new Error(liveLog.message ?? "后台任务日志缺少运行中的输出");
+			const stopped = await request(client, { type: "jobs.stop", target, jobId: job.id });
+			if (!stopped.ok) throw new Error(stopped.message ?? "停止后台任务失败");
+		}
+		await client.waitEvent(
+			event =>
+				event.seq > started.seq &&
+				event.type === "jobs" &&
+				event.payload.jobs.some(entry => entry.id === job.id && entry.status !== "running"),
+			stepTimeout,
+			"等待后台任务结束状态",
+		);
+		await client.waitEvent(
+			event => event.seq > started.seq && event.type === "runtime" && event.payload.status === "idle",
+		);
+		const log = await request(client, output);
+		const lastJobs = client.events.findLast(event => event.type === "jobs");
+		const status = lastJobs?.payload.jobs.find(entry => entry.id === job.id)?.status;
+		if (status !== example.status)
+			throw new Error(
+				`后台任务状态为 ${status}，预期 ${example.status}。日志：${String(log.data?.text ?? log.message)}`,
+			);
+		if (!log.ok || !String(log.data?.text).includes(example.marker))
+			throw new Error(log.message ?? "后台任务结束后无法读取日志");
+		pass(example.status === "succeeded" ? "后台任务自然完成并推送状态" : "主回复结束后读取并停止后台任务");
+	}
+	const manual = await request(client, { type: "permissions.set", target: runtime, mode: "manual" });
+	if (!manual.ok) throw new Error(manual.message ?? "后台任务测试后未恢复手动授权");
 }
 
 async function runWorkbench(modelConfig: Config): Promise<void> {
@@ -1256,6 +1321,7 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		pass("侧聊回合", sideReply);
 
 		await verifyToolApprovals(client, runtime, instance.workspace);
+		await verifyBackgroundJobs(client, runtime);
 
 		const second = await ProtoClient.connect(socketUrl, token);
 		try {
@@ -1330,6 +1396,9 @@ try {
 				],
 			};
 		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
+		const job = jobCases.find(item => text?.includes(item.prompt));
+		if (job && request.tools?.some(tool => tool.function.name === "bash") && request.messages.at(-1)?.role !== "tool")
+			return { call: { name: "bash", arguments: { command: jobCommand(job), background: true } } };
 		const example = approvalCases.find(item => text?.includes(item.prompt));
 		if (
 			!example ||

@@ -213,6 +213,12 @@ test("jobs events update the runtime job list", () => {
 		}),
 	);
 	expect(updated.runtime?.jobs).toHaveLength(1);
+	const stale = applyEvent(
+		updated,
+		event({ type: "jobs", seq: 7, target: { ...scope, generation: 1 }, payload: { jobs: [] } }),
+	);
+	expect(stale.cursor).toBe(7);
+	expect(stale.runtime?.jobs).toEqual(updated.runtime?.jobs);
 });
 
 const project: ProjectSnapshotWire = {

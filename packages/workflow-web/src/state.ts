@@ -150,8 +150,16 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 				...(changed ? { transcript: [] } : {}),
 			};
 		}
-		case "jobs":
-			return state.runtime ? { ...next, runtime: { ...state.runtime, jobs: event.payload.jobs } } : next;
+		case "jobs": {
+			const runtime = state.runtime;
+			if (!runtime || event.target.projectId !== runtime.scope.projectId) return next;
+			if (
+				event.target.kind === "runtime" &&
+				(event.target.generation !== runtime.scope.generation || !sameSession(event.target, runtime.session))
+			)
+				return next;
+			return { ...next, runtime: { ...runtime, jobs: event.payload.jobs } };
+		}
 		case "interaction": {
 			const pending = state.pending.some(entry => entry.requestId === event.payload.requestId)
 				? state.pending

@@ -334,7 +334,10 @@ test("only the control window may command and another window can take over", asy
 			expect((await second.next(frame => frame.type === "hello")).control).toBe(false);
 
 			second.socket.send(JSON.stringify({ type: "command", command }));
-			expect((await second.next(frame => frame.type === "error")).code).toBe("read_only");
+			expect(await second.next(frame => frame.type === "error")).toMatchObject({
+				code: "read_only",
+				commandId: command.commandId,
+			});
 			expect(worker.commands).toHaveLength(0);
 
 			second.socket.send(JSON.stringify({ type: "takeControl" }));
@@ -343,6 +346,11 @@ test("only the control window may command and another window can take over", asy
 			first.socket.send(JSON.stringify({ type: "command", command }));
 			expect((await first.next(frame => frame.type === "error")).code).toBe("read_only");
 
+			second.socket.send(JSON.stringify({ type: "command", command: { ...command, type: "unknown" } }));
+			expect(await second.next(frame => frame.type === "error")).toMatchObject({
+				code: "bad_command",
+				commandId: command.commandId,
+			});
 			second.socket.send(JSON.stringify({ type: "command", command }));
 			expect((await second.next(frame => frame.type === "result")).result).toMatchObject({ ok: true });
 			expect(worker.commands).toHaveLength(1);

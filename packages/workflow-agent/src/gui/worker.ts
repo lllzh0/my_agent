@@ -840,6 +840,13 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		},
 	);
 	const presetId = () => host.state.preset?.id ?? "legacy";
+	const watchJobs = (): void => {
+		const supervisor = host.state.jobs;
+		supervisor.onJobsChanged = () => {
+			if (!process.connected || host.state.jobs !== supervisor) return;
+			channel.event(workspace.scope(), "jobs", { jobs: workspace.jobs() });
+		};
+	};
 	const workspace = new WorkerWorkspace(
 		host,
 		channel,
@@ -847,11 +854,13 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		presetId,
 		interactions,
 		() => {
+			watchJobs();
 			emitRuntime();
 			void emitSessions();
 		},
 		traceService,
 	);
+	watchJobs();
 	const sidechat = new SideChatService({
 		session: host.session as unknown as SideChatSession,
 		scope: () => workspace.scope(),

@@ -205,9 +205,20 @@ button.primary {
 	padding: 0.15rem 0.35rem;
 	border-radius: 5px;
 	background: var(--panel-2);
+}
+.job-command {
+	display: block;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+.job-log-command {
+	overflow-wrap: anywhere;
+}
+.job-log {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 .job-failed {
 	color: var(--danger);

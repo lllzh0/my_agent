@@ -85,9 +85,12 @@ test("full access actually bypasses the isolation backend while retaining manage
 		},
 		close: async () => {},
 	});
+	const states: string[] = [];
+	jobs.onJobsChanged = () => states.push(jobs.list()[0]!.status);
 	try {
 		const completed = await jobs.wait((await jobs.start(writeMarkerCommand("full.txt", "FULL_JOB_OK"))).id);
 		assert.equal(completed.status, "succeeded", completed.log);
+		assert.deepEqual(states, ["running", "succeeded"]);
 		assert.equal(await Bun.file(join(home, "full.txt")).text(), "FULL_JOB_OK");
 	} finally {
 		await jobs.close();

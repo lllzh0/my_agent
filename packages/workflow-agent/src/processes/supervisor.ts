@@ -51,6 +51,7 @@ export class Supervisor {
 	#running = new Map<string, Running>();
 	#starting = 0;
 	#closed = false;
+	onJobsChanged?: () => void;
 	constructor(home: string, cwd: string, policy: Policy, backend: ExecutionBackend, envNames: string[] = []) {
 		this.home = home;
 		this.cwd = cwd;
@@ -201,6 +202,7 @@ export class Supervisor {
 			void this.#persist()
 				.catch(() => undefined)
 				.finally(finish);
+			this.onJobsChanged?.();
 		};
 		child.once("exit", () => {
 			// A completed shell no longer owns a running job. Stop its descendants
@@ -234,6 +236,7 @@ export class Supervisor {
 			Math.min(Math.max(options.timeoutMs ?? 120_000, 10), 1_200_000),
 		);
 		if (options.signal?.aborted) abort();
+		this.onJobsChanged?.();
 		await this.#persist();
 		return { ...job };
 	}

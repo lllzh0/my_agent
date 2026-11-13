@@ -195,8 +195,8 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		for (const other of sockets) other.data.control = other === socket;
 		controller = socket;
 	};
-	const wsError = (socket: ServerWebSocket<SocketData>, code: string, message: string): void => {
-		socket.send(JSON.stringify({ type: "error", code, message }));
+	const wsError = (socket: ServerWebSocket<SocketData>, code: string, message: string, commandId?: string): void => {
+		socket.send(JSON.stringify({ type: "error", code, message, commandId }));
 	};
 	const broadcast = (entry: StreamedEvent): void => {
 		if (snapshotDepth > 0) {
@@ -364,21 +364,17 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 						return;
 					}
 					if (message.type === "command") {
+						const rawCommandId = (message.command as { commandId?: unknown } | null)?.commandId;
+						const commandId = typeof rawCommandId === "string" ? rawCommandId.slice(0, 200) : undefined;
 						if (!socket.data.control) {
-							wsError(socket, "read_only", "另一窗口持有控制权；请先接管控制");
+							wsError(socket, "read_only", "另一窗口持有控制权；请先接管控制", commandId);
 							return;
 						}
 						let command: GuiCommand;
 						try {
 							command = parseGuiCommand(message.command);
 						} catch (error) {
-							socket.send(
-								JSON.stringify({
-									type: "error",
-									code: "bad_command",
-									message: error instanceof Error ? error.message : String(error),
-								}),
-							);
+							wsError(socket, "bad_command", error instanceof Error ? error.message : String(error), commandId);
 							return;
 						}
 						if (command.type === "interaction.answer") {
@@ -393,16 +389,16 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 						}
 						const running = inFlightCommands.get(cacheKey);
 						if (running) {
-							const result = await running.catch(error => ({
-								commandId: command.commandId,
-								ok: false,
-								code: "internal",
-								message: error instanceof Error ? error.message : String(error),
-							}));
+							const result = await running;
 							socket.send(JSON.stringify({ type: "result", result }));
 							return;
 						}
-						const pending = options.worker.execute(command);
+						const pending = options.worker.execute(command).catch((error): CommandResult => ({
+							commandId: command.commandId,
+							ok: false,
+							code: "unconfirmed",
+							message: error instanceof Error ? error.message : String(error),
+						}));
 						inFlightCommands.set(cacheKey, pending);
 						try {
 							const result = await pending;
