@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { type AgentMessage, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import {
 	type CompactionPreparation,
 	compact,
 	createFileOps,
 	DEFAULT_COMPACTION_SETTINGS,
 } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Model, StopReason } from "@oh-my-pi/pi-ai";
+import { type AssistantMessage, Effort, type Model, type StopReason } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { logger } from "@oh-my-pi/pi-utils";
 
@@ -83,6 +83,24 @@ describe("compaction short summary isolation", () => {
 
 		expect(result.summary.startsWith(FULL_SUMMARY)).toBe(true);
 		expect(result.shortSummary).toBe("I fixed the thing.");
+	});
+
+	test("the short summary disables reasoning while the full summary keeps the session effort", async () => {
+		const seen: { reasoning?: Effort; disableReasoning?: boolean }[] = [];
+		const result = await compact(makePreparation(), getModel(), "key", undefined, undefined, {
+			completeImpl: async (_model, _ctx, options) => {
+				seen.push({ reasoning: options.reasoning, disableReasoning: options.disableReasoning });
+				return reply("stop", [{ type: "text", text: seen.length === 1 ? FULL_SUMMARY : "I fixed the thing." }]);
+			},
+			oneshotRetry: false,
+			thinkingLevel: ThinkingLevel.High,
+		});
+
+		expect(result.shortSummary).toBe("I fixed the thing.");
+		expect(seen).toEqual([
+			{ reasoning: Effort.High, disableReasoning: undefined },
+			{ reasoning: undefined, disableReasoning: true },
+		]);
 	});
 
 	test("a failed short summary keeps the full summary and omits shortSummary", async () => {

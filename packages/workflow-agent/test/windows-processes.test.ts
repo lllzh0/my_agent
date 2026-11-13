@@ -11,6 +11,12 @@ import { StdioTransport } from "@oh-my-pi/pi-coding-agent/mcp/transports/stdio";
 import { getBaseConfigRoot } from "@oh-my-pi/pi-utils/dirs";
 import { HOST_TEST_TIMEOUT } from "./helpers";
 
+test("PowerShell quotes preserve ASCII and typographic apostrophes in literal arguments", () => {
+	expect(quoteCommand(["C:\\用户\\O’Connor\\bun.exe", "a'b‘c’d‚e‛f"], "win32")).toBe(
+		"& 'C:\\用户\\O’’Connor\\bun.exe' 'a''b‘‘c’’d‚‚e‛‛f'",
+	);
+});
+
 // Tests the real Windows shell/lifecycle. This deliberately uses a harness backend,
 // not the OS isolation backend; real isolation has a separate opt-in acceptance.
 test.skipIf(process.platform !== "win32")(
@@ -65,12 +71,12 @@ test.skipIf(process.platform !== "win32")(
 				"--no-env-file",
 				"-e",
 				"console.log(process.argv[1]); process.exit(7)",
-				"中文 空格 ' $ &",
+				"中文 空格 ' ‘ ’ ‚ ‛ $ &",
 			]);
 			const result = await jobs.wait((await jobs.start(command)).id);
 			expect(result.status).toBe("failed");
 			expect(result.exitCode).toBe(7);
-			expect(result.log).toContain("中文 空格 ' $ &");
+			expect(result.log).toContain("中文 空格 ' ‘ ’ ‚ ‛ $ &");
 		} finally {
 			await jobs.close();
 			await fs.rm(root, { recursive: true, force: true });

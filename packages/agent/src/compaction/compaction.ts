@@ -1242,7 +1242,8 @@ async function generateShortSummary(
 					maxTokens,
 					signal,
 					apiKey,
-					reasoning: resolveCompactionEffort(model, options?.thinkingLevel),
+					// Reasoning can consume the entire 512-token display summary budget.
+					disableReasoning: true,
 					initiatorOverride: options?.initiatorOverride,
 					metadata: options?.metadata,
 					fetch: options?.fetch,

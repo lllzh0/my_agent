@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Windows PowerShell 可正确传递带弯单引号的路径和参数（参考 [ZCode v3.18.2](https://github.com/zai-org/ZCode/commit/fec975905a2abd4c07e35c40d51fa097a2258ec9)）。
 - 在浏览器工作台主动停止回答后，聊天记录会显示「回答已停止」。
 - 修复 macOS 新项目首次保存任务和草稿时的文件锁错误。
 

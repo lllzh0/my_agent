@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Stop retrying the same model after two consecutive retries for generic request aborts ([#18535](https://github.com/can1357/oh-my-pi/pull/18535) by [@nick-maderight](https://github.com/nick-maderight)).
+- Keep reasoning from consuming the display summary's token budget during compaction ([#18541](https://github.com/can1357/oh-my-pi/pull/18541) by [@phillipxkang](https://github.com/phillipxkang)).
 - A bare argument typed after an MCP prompt command (`/server:prompt value`) now fills the prompt's first free declared argument instead of being dropped, and a name already given as `key=value` is skipped rather than swallowing a positional ([#18473](https://github.com/can1357/oh-my-pi/pull/18473) by [@tatus9](https://github.com/tatus9))
 
 ## [18.18.1] - 2026-11-08

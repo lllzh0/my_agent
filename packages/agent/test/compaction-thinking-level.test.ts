@@ -161,10 +161,9 @@ describe("compaction thinking-level resolution (regression)", () => {
 // That gap is what dropped the field at compaction.ts:963 and 1056 — every
 // downstream summarizer saw `undefined` and fell back to Effort.High.
 //
-// These tests drive compact() with `isSplitTurn: true` so all three
-// summarizers fire, then assert the captured `reasoning` on each
-// `completeSimple` call. The contract is: every fan-out call receives the
-// SAME resolved effort as a single handoff call would.
+// Split-turn compaction calls all three summarizers. The history and
+// turn-prefix summaries inherit the resolved effort and the display summary
+// explicitly disables reasoning.
 // ============================================================================
 
 function makeUserMessage(text: string, timestamp = Date.now()): AgentMessage {
@@ -188,7 +187,19 @@ function makePreparation(overrides: Partial<CompactionPreparation> = {}): Compac
 	};
 }
 
-describe("compact() propagates thinkingLevel to all three summarizers (regression)", () => {
+// The history and turn-prefix summarizers carry the resolved session effort;
+// the 512-token display summary always runs with reasoning disabled.
+function expectSummarizerEfforts(calls: unknown[][], effort: ai.Effort): void {
+	expect(calls).toHaveLength(3);
+	const options = calls.map(call => call[2] as { reasoning?: ai.Effort; disableReasoning?: boolean } | undefined);
+	const display = options.filter(opts => opts?.disableReasoning === true);
+	expect(display).toHaveLength(1);
+	expect(display[0]?.reasoning).toBeUndefined();
+	const full = options.filter(opts => opts?.disableReasoning !== true);
+	expect(full.map(opts => opts?.reasoning)).toEqual([effort, effort]);
+}
+
+describe("compact() preserves effort for history and turn-prefix summaries", () => {
 	test("ThinkingLevel.Off → every fan-out call gets reasoning=undefined", async () => {
 		const spy = vi
 			.spyOn(ai, "completeSimple")
@@ -205,7 +216,7 @@ describe("compact() propagates thinkingLevel to all three summarizers (regressio
 		}
 	});
 
-	test("ThinkingLevel.Low → every fan-out call gets reasoning=low", async () => {
+	test("ThinkingLevel.Low → history and turn-prefix calls get reasoning=low", async () => {
 		const spy = vi
 			.spyOn(ai, "completeSimple")
 			.mockResolvedValue(createAssistantMessage([{ type: "text", text: "summary" }]));
@@ -214,23 +225,17 @@ describe("compact() propagates thinkingLevel to all three summarizers (regressio
 			thinkingLevel: ThinkingLevel.Low,
 		});
 
-		expect(spy).toHaveBeenCalledTimes(3);
-		for (const [, , opts] of spy.mock.calls) {
-			expect(opts?.reasoning).toBe(ai.Effort.Low);
-		}
+		expectSummarizerEfforts(spy.mock.calls, ai.Effort.Low);
 	});
 
-	test("undefined thinkingLevel → every fan-out call still gets reasoning=high (historical default)", async () => {
+	test("undefined thinkingLevel → history and turn-prefix calls still get reasoning=high (historical default)", async () => {
 		const spy = vi
 			.spyOn(ai, "completeSimple")
 			.mockResolvedValue(createAssistantMessage([{ type: "text", text: "summary" }]));
 
 		await compact(makePreparation(), getAnthropicModel(), "test-key", undefined, undefined);
 
-		expect(spy).toHaveBeenCalledTimes(3);
-		for (const [, , opts] of spy.mock.calls) {
-			expect(opts?.reasoning).toBe(ai.Effort.High);
-		}
+		expectSummarizerEfforts(spy.mock.calls, ai.Effort.High);
 	});
 
 	test("xai-oauth/grok-build + ThinkingLevel.High → every fan-out call gets reasoning=undefined (clamp)", async () => {
