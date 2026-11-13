@@ -11,6 +11,7 @@ import type {
 	RuntimeScope,
 } from "@my-agent/workflow-ui-protocol";
 import { startGuiServer, type GuiServer, type GuiWorkerHandle } from "../src/gui/server";
+import { applyEvent, initialState } from "../../workflow-web/src/state";
 
 const snapshot: GuiSnapshot = {
 	v: 1,
@@ -35,8 +36,10 @@ class FakeWorker implements GuiWorkerHandle {
 	closed = false;
 	/** Lets tests keep a command in flight long enough to observe duplicate frames. */
 	delayMs = 0;
+	snapshotHook?: () => void;
 
 	async snapshot(): Promise<GuiSnapshot> {
+		this.snapshotHook?.();
 		return snapshot;
 	}
 
@@ -215,6 +218,31 @@ test("worker events are broadcast with the server epoch and monotonic seq", asyn
 			expect(event.serverEpoch).toBe(server.events.epoch);
 			expect(event.seq).toBeGreaterThan(0);
 			expect(event.payload).toEqual({ message: "hi", level: "info" });
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("a client applies events produced while its opening snapshot is captured", async () => {
+	await withServer(async (server, worker) => {
+		worker.snapshotHook = () =>
+			worker.emit({
+				v: 1,
+				serverEpoch: "worker-epoch",
+				seq: 1,
+				target: { kind: "workspace", projectId: "project-1" },
+				type: "notice",
+				payload: { level: "info", message: "during snapshot" },
+			});
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+		try {
+			const first = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			const second = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			expect(first.type).toBe("snapshot");
+			const state = applyEvent(applyEvent(initialState(), first), second);
+			expect(state.notices.map(notice => notice.message)).toEqual(["during snapshot"]);
 		} finally {
 			client.close();
 		}

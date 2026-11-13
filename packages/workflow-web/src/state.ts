@@ -92,8 +92,11 @@ function fromSnapshot(previous: WorkbenchState, snapshot: GuiSnapshot): Workbenc
 		resources: snapshot.workspace.resources,
 		resourcesEnabled: snapshot.workspace.tracesEnabled,
 		models: snapshot.workspace.models ?? [],
-		...(runtime ? { runtime, session: runtime.session } : {}),
-		...(sessionChanged ? { transcript: [] } : {}),
+		runtime,
+		session: runtime?.session,
+		transcript: snapshot.transcript ?? (sessionChanged ? [] : previous.transcript),
+		project: snapshot.project,
+		ui: snapshot.ui,
 		pending: snapshot.pending,
 	};
 }
@@ -121,7 +124,7 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 	const next: WorkbenchState = { ...state, epoch: event.serverEpoch, cursor: event.seq };
 	switch (event.type) {
 		case "snapshot":
-			return fromSnapshot(next, event.payload);
+			return fromSnapshot(state, event.payload);
 		case "sessions":
 			return { ...next, sessions: event.payload.sessions };
 		case "resources":
@@ -129,13 +132,26 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 		case "transcript.append": {
 			if (state.session && !sameSession(state.session, event.payload.session)) return state;
 			// A finalized message updates the streamed entry with the same id.
-			return { ...next, transcript: mergeEntries(state.transcript, event.payload.entries) };
+			return {
+				...next,
+				transcript: mergeEntries(
+					state.transcript,
+					event.payload.entries.map(entry => ({ ...entry, streaming: false })),
+				),
+			};
 		}
 		case "transcript.delta": {
 			if (state.session && !sameSession(state.session, event.payload.session)) return state;
-			return { ...next, transcript: mergeEntries(state.transcript, event.payload.entries) };
+			return {
+				...next,
+				transcript: mergeEntries(
+					state.transcript,
+					event.payload.entries.map(entry => ({ ...entry, streaming: entry.role === "assistant" })),
+				),
+			};
 		}
 		case "transcript.replace":
+			if (state.runtime && !sameSession(state.runtime.session, event.payload.session)) return next;
 			return {
 				...next,
 				session: event.payload.session,

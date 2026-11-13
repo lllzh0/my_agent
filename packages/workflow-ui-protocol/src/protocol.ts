@@ -85,6 +85,8 @@ export interface GoalSnapshot {
 }
 
 export interface TranscriptEntry {
+	/** True only for a model reply that is still receiving text. */
+	streaming?: boolean;
 	/** Persisted message ID, present only for linkable history. */
 	sourceId?: string;
 	id: string;
@@ -171,6 +173,7 @@ export interface RuntimeSnapshot {
 	session: SessionKey;
 	status: RuntimeStatus;
 	model?: ModelSelection;
+	thinkingLevels?: string[];
 	plan: boolean;
 	permissions: ApprovalMode;
 	jobs: JobSummary[];
@@ -329,6 +332,8 @@ export interface GuiSnapshot {
 	cursor: number;
 	workspace: WorkspaceSnapshot;
 	runtime?: RuntimeSnapshot;
+	/** Recent entries in the active session, including any current partial reply. */
+	transcript?: TranscriptEntry[];
 	pending: PendingInteraction[];
 	/** Bootstrap copies so a first paint does not wait for a second round trip. */
 	project?: ProjectSnapshotWire;

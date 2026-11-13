@@ -49,6 +49,7 @@ type ClientMessage =
 interface SocketData {
 	token: string;
 	control: boolean;
+	resume?: { epoch: string; cursor: number };
 }
 
 function bootstrapPage(title: string): string {
@@ -188,9 +189,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 	let controller: ServerWebSocket<SocketData> | undefined;
 	const commandResults = new Map<string, CommandResult>();
 	const inFlightCommands = new Map<string, Promise<CommandResult>>();
-	/** Events published while a snapshot is being captured; flushed after it ships. */
-	let snapshotDepth = 0;
-	const snapshotBuffer: StreamedEvent[] = [];
+	const snapshotSockets = new Set<ServerWebSocket<SocketData>>();
 	const takeControl = (socket: ServerWebSocket<SocketData>): void => {
 		for (const other of sockets) other.data.control = other === socket;
 		controller = socket;
@@ -199,16 +198,11 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		socket.send(JSON.stringify({ type: "error", code, message, commandId }));
 	};
 	const broadcast = (entry: StreamedEvent): void => {
-		if (snapshotDepth > 0) {
-			snapshotBuffer.push(entry);
-			return;
-		}
 		const frame = JSON.stringify({ type: "event", event: entry.event });
 		for (const socket of sockets) {
+			if (snapshotSockets.has(socket)) continue;
 			try {
-				socket.send(frame);
-				const buffered = socket.getBufferedAmount?.() ?? 0;
-				if (buffered > 4_000_000) socket.close(1013, "客户端处理过慢");
+				sendFrame(socket, frame);
 			} catch {
 				sockets.delete(socket);
 			}
@@ -223,23 +217,34 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 	 * applies that replay instead of silently dropping it.
 	 */
 	const sendSnapshot = async (socket: ServerWebSocket<SocketData>): Promise<void> => {
-		const startCursor = events.cursor;
-		snapshotDepth++;
+		if (snapshotSockets.has(socket)) return;
+		snapshotSockets.add(socket);
 		try {
-			const snapshot = await options.worker.snapshot();
-			const entry = events.snapshotEvent(
-				value => ({ ...value, serverEpoch: events.epoch, cursor: startCursor + 1 }),
-				snapshot,
-			);
-			socket.send(JSON.stringify({ type: "event", event: entry.event }));
-		} finally {
-			snapshotDepth--;
-			if (snapshotDepth === 0) {
-				const buffered = snapshotBuffer.splice(0, snapshotBuffer.length);
-				for (const item of buffered) broadcast(item);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const cursor = events.cursor;
+				const epoch = events.epoch;
+				const snapshot = await options.worker.snapshot();
+				if (!sockets.has(socket)) return;
+				if (epoch !== events.epoch) continue;
+				const replay = events.resume(cursor);
+				if (replay.kind !== "events") continue;
+				if (sendEvent(socket, events.snapshotEvent(snapshot, cursor)))
+					for (const item of replay.events) if (!sendEvent(socket, item)) break;
+				return;
 			}
+			throw new Error("快照期间事件过多，请重新连接");
+		} finally {
+			snapshotSockets.delete(socket);
 		}
 	};
+	function sendFrame(socket: ServerWebSocket<SocketData>, frame: string): boolean {
+		if (socket.send(frame) !== 0 && (socket.getBufferedAmount?.() ?? 0) <= 4_000_000) return true;
+		socket.close(1013, "客户端处理过慢");
+		return false;
+	}
+	function sendEvent(socket: ServerWebSocket<SocketData>, entry: StreamedEvent): boolean {
+		return sendFrame(socket, JSON.stringify({ type: "event", event: entry.event }));
+	}
 
 	const redeemSession = async (req: Request, origin: string | null): Promise<Response> => {
 		if (!auth.originAllowed(origin, actualPortNow())) return new Response("forbidden", { status: 403 });
@@ -275,8 +280,14 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 					return new Response("forbidden", { status: 403 });
 				const token = tokenFromProtocols(req.headers.get("sec-websocket-protocol"));
 				if (!auth.authorize(token)) return new Response("unauthorized", { status: 401 });
+				const epoch = url.searchParams.get("epoch");
+				const cursor = url.searchParams.get("cursor");
 				const upgraded = bunServer.upgrade(req, {
-					data: { token: token!, control: false },
+					data: {
+						token: token!,
+						control: false,
+						...(epoch && cursor !== null ? { resume: { epoch, cursor: Number(cursor) } } : {}),
+					},
 					headers: { "sec-websocket-protocol": "gui.v1" },
 				});
 				return upgraded ? undefined : new Response("upgrade failed", { status: 500 });
@@ -301,7 +312,11 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 				sockets.add(socket);
 				if (!controller) takeControl(socket);
 				try {
-					await sendSnapshot(socket);
+					const resume = socket.data.resume;
+					const replay = resume?.epoch === events.epoch ? events.resume(resume.cursor) : undefined;
+					if (replay?.kind === "events") {
+						for (const entry of replay.events) if (!sendEvent(socket, entry)) return;
+					} else await sendSnapshot(socket);
 				} catch {
 					socket.close(1011, "快照失败");
 					return;
@@ -331,10 +346,9 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 					if (message.type === "resume") {
 						const cursor = typeof message.cursor === "number" ? message.cursor : -1;
 						const replay = events.resume(cursor);
-						if (replay.kind === "snapshot") await sendSnapshot(socket);
-						else
-							for (const entry of replay.events)
-								socket.send(JSON.stringify({ type: "event", event: entry.event }));
+						if (replay.kind === "snapshot")
+							await sendSnapshot(socket).catch(() => socket.close(1011, "快照失败"));
+						else for (const entry of replay.events) if (!sendEvent(socket, entry)) break;
 						return;
 					}
 					if (message.type === "takeControl") {

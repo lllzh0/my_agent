@@ -75,22 +75,20 @@ export class GuiEventStream {
 		return { kind: "events", events: this.#buffer.filter(entry => entry.cursor > cursor) };
 	}
 
-	/** A snapshot event always reflects the current cursor. */
-	snapshotEvent(stamp: (snapshot: GuiSnapshot) => GuiSnapshot, snapshot: GuiSnapshot): StreamedEvent {
-		const stamped = stamp(snapshot);
-		this.#lastCursor++;
-		const target = stamped.runtime
-			? stamped.runtime.scope
-			: { kind: "workspace" as const, projectId: stamped.workspace.projectId };
-		const event = {
+	/** A snapshot is private to one socket and does not advance the shared log. */
+	snapshotEvent(snapshot: GuiSnapshot, cursor = this.#lastCursor): StreamedEvent {
+		const target = snapshot.runtime
+			? snapshot.runtime.scope
+			: { kind: "workspace" as const, projectId: snapshot.workspace.projectId };
+		const event: GuiEvent = {
 			v: 1,
 			serverEpoch: this.#epoch,
-			seq: this.#lastCursor,
+			seq: cursor,
 			target,
 			type: "snapshot",
-			payload: { ...stamped, serverEpoch: this.#epoch, cursor: this.#lastCursor },
-		} as unknown as GuiEvent;
-		return { cursor: this.#lastCursor, event };
+			payload: { ...snapshot, serverEpoch: this.#epoch, cursor },
+		};
+		return { cursor, event };
 	}
 
 	/** A worker restart invalidates the old epoch and all retained cursors. */

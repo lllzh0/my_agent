@@ -56,7 +56,7 @@ export class SideChatService {
 	readonly #scope: () => RuntimeScope;
 	readonly #dir: string;
 	#channels = new Map<string, ChannelState>();
-	#active?: { channelKey: string; controller: AbortController };
+	#active?: { channelKey: string; controller: AbortController; settled: Promise<void> };
 	#records?: SideChatRecord[];
 	#loadError?: string;
 
@@ -153,7 +153,8 @@ export class SideChatService {
 			else signal.addEventListener("abort", onAbort, { once: true });
 		}
 		channel.controller = controller;
-		this.#active = { channelKey, controller };
+		const { promise: settled, resolve } = Promise.withResolvers<void>();
+		this.#active = { channelKey, controller, settled };
 		try {
 			const result = await this.#session.runEphemeralTurn({
 				promptText: text,
@@ -162,6 +163,7 @@ export class SideChatService {
 				conversationKey: channel.conversationKey,
 				signal: controller.signal,
 			});
+			controller.signal.throwIfAborted();
 			channel.history.push({ role: "user", content: text, timestamp: Date.now() }, result.assistantMessage);
 			const record: SideChatRecord = {
 				channelId,
@@ -189,19 +191,18 @@ export class SideChatService {
 			channel.controller = undefined;
 			this.#active = undefined;
 			signal?.removeEventListener("abort", onAbort);
+			resolve();
 		}
 	}
 
 	async stop(scope: RuntimeScope, channelId: string): Promise<void> {
 		const channelKey = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
-		if (this.#active?.channelKey === channelKey) {
-			this.#active.controller.abort();
-			this.#active = undefined;
-		}
-		const channel = this.#channels.get(channelKey);
-		if (!channel) return;
-		channel.controller?.abort();
-		channel.controller = undefined;
-		this.#rotate(scope, channelId);
+		if (this.#active?.channelKey === channelKey) await this.cancelActive();
+	}
+
+	async cancelActive(): Promise<void> {
+		const active = this.#active;
+		active?.controller.abort();
+		await active?.settled;
 	}
 }

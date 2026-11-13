@@ -7,6 +7,7 @@ import type {
 	ProjectApplyCommandWire,
 	ProjectFragmentWire,
 	ProjectTaskWire,
+	RuntimeScope,
 	SessionKey,
 	SessionSearchHit,
 	SessionSearchPage,
@@ -43,6 +44,7 @@ import {
 	type WorkbenchState,
 } from "./state";
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
+import { escapeHtml as esc, renderMarkdown } from "./markdown";
 
 type PanelId = "project" | "sidechat" | "trace" | "runtime" | "jobs";
 
@@ -58,6 +60,12 @@ interface SideChatMessage {
 	at: number;
 }
 
+interface SideChatView {
+	draft: string;
+	messages: SideChatMessage[];
+	error?: string;
+}
+
 const root = document.getElementById("app");
 if (!root) throw new Error("缺少 #app 容器");
 const controllerId = crypto.randomUUID();
@@ -68,34 +76,43 @@ let socket: WebSocket | undefined;
 let token = "";
 let draft = "";
 let submitPending: { commandId: string; text: string; key: DraftKeyWire | undefined } | undefined;
+let unconfirmedSession: SessionKey | undefined;
 let readerCommand: string | undefined;
 let reconnectAttempts = 0;
 let commandSeq = 0;
 let control: boolean | undefined;
 let activePanel: PanelId | undefined;
+let sidebarOpen = false;
+let panelOpener: string | undefined;
+let previewOpener: string | undefined;
 let sideChannelId = "main";
-let sideChatMessages: SideChatMessage[] = [];
-let sideChatBusy = false;
-let sideDraft = "";
+const sideChats = new Map<string, SideChatView>();
+let sideRequest: { scope: RuntimeScope; channelId: string; view: SideChatView; stopping: boolean } | undefined;
+let mainSelection: readonly [number, number] | undefined;
 const answerDrafts = new Map<string, string>();
 let jobLog: { id: string; text?: string; truncated?: boolean; loading: boolean; error?: string } | undefined;
 const stoppingJobs = new Set<string>();
+let hasNewMessages = false;
 let traceList: TraceSummaryWire[] = [];
 let traceDetail: TraceDetailWire | undefined;
 let traceCompareResult: TraceCompareWire | undefined;
 let compareSelection: string[] = [];
 let draftKey: DraftKeyWire | undefined;
 let draftDirty = false;
-let draftStatus: "idle" | "saving" | "saved" = "idle";
+let draftStatus: "idle" | "saving" | "saved" | "failed" = "idle";
 let draftTimer: Timer | undefined;
+let draftSave: Promise<boolean> | undefined;
+const unsavedDrafts = new Map<string, string>();
 let projectReader: string | undefined;
 let uiReader: string | undefined;
+let workspaceRefreshNeeded = false;
 let composing = false;
 let renderPending = false;
 let previewSession: SessionKey | undefined;
 let previewPage: TranscriptPage | undefined;
 let previewTitle: string | undefined;
 let navigationVersion = 0;
+let switchingSession = false;
 let selectedTask: string | undefined;
 let searchQuery = "";
 let searchOpen = false;
@@ -129,23 +146,6 @@ function nextCommandId(): string {
 
 function context(): { controllerId: string; commandId: string } {
 	return { controllerId, commandId: nextCommandId() };
-}
-
-function esc(text: string): string {
-	return text.replace(/[&<>"']/g, character => {
-		switch (character) {
-			case "&":
-				return "&amp;";
-			case "<":
-				return "&lt;";
-			case ">":
-				return "&gt;";
-			case '"':
-				return "&quot;";
-			default:
-				return "&#39;";
-		}
-	});
 }
 
 function fatal(message: string): void {
@@ -186,13 +186,15 @@ async function bootstrap(): Promise<void> {
 function connect(): void {
 	state = { ...state, status: "connecting" };
 	render();
-	const current = new WebSocket(`ws://${location.host}/ws`, ["gui.v1", token]);
+	const resume = state.epoch ? `?epoch=${encodeURIComponent(state.epoch)}&cursor=${state.cursor}` : "";
+	const current = new WebSocket(`ws://${location.host}/ws${resume}`, ["gui.v1", token]);
 	socket = current;
 	current.onopen = () => {
 		reconnectAttempts = 0;
-		if (state.cursor > 0) current.send(JSON.stringify({ type: "resume", cursor: state.cursor }));
 	};
-	current.onmessage = message => receive(message.data);
+	current.onmessage = message => {
+		if (socket === current) receive(message.data);
+	};
 	current.onerror = () => {
 		// onclose handles reconnect; an error before that has no extra state.
 	};
@@ -209,6 +211,7 @@ function connect(): void {
 		}
 		state = { ...state, status: "closed" };
 		const lostSubmitReceipt = submitPending !== undefined;
+		if (submitPending?.key) unconfirmedSession = submitPending.key;
 		submitPending = undefined;
 		previewCommand = undefined;
 		searchRequest = undefined;
@@ -244,6 +247,7 @@ function receive(raw: unknown): void {
 		if (next.runtime?.scope.generation !== state.runtime?.scope.generation || next.epoch !== state.epoch) {
 			jobLog = undefined;
 			stoppingJobs.clear();
+			hasNewMessages = false;
 			if (activePanel === "jobs") activePanel = undefined;
 		}
 		state = next;
@@ -254,8 +258,8 @@ function receive(raw: unknown): void {
 			for (const id of answerDrafts.keys()) if (!pendingIds.has(id)) answerDrafts.delete(id);
 		}
 		if (eventType === "snapshot") {
-			void hydrateTranscript();
-			hydrateWorkspace();
+			workspaceRefreshNeeded = true;
+			if (canSend()) hydrateSnapshot();
 			syncDraftFromServer();
 		}
 		if (eventType === "runtime") syncDraftFromServer();
@@ -267,11 +271,16 @@ function receive(raw: unknown): void {
 		return;
 	}
 	if (frame.type === "hello") {
+		state = { ...state, status: "open" };
 		control = frame.control !== false;
 		if (!control) {
 			previewCommand = undefined;
 			appRoot.dataset.readonly = "1";
-		} else delete appRoot.dataset.readonly;
+		} else {
+			delete appRoot.dataset.readonly;
+			if (workspaceRefreshNeeded) hydrateSnapshot();
+			if (draftDirty) scheduleDraftSave();
+		}
 		render();
 		return;
 	}
@@ -331,7 +340,8 @@ function handleResult(result: CommandResult): void {
 		projectReader = undefined;
 		if (result.ok) {
 			const project = (result.data as { project?: WorkbenchState["project"] } | undefined)?.project;
-			if (project) state = { ...state, project, projectError: undefined };
+			if (project && project.revision >= (state.project?.revision ?? 0))
+				state = { ...state, project, projectError: undefined };
 		} else {
 			state = {
 				...state,
@@ -345,7 +355,7 @@ function handleResult(result: CommandResult): void {
 		uiReader = undefined;
 		if (result.ok) {
 			const ui = (result.data as { ui?: WorkbenchState["ui"] } | undefined)?.ui;
-			if (ui) {
+			if (ui && ui.revision >= (state.ui?.revision ?? 0)) {
 				state = { ...state, ui };
 				syncDraftFromServer();
 			}
@@ -428,17 +438,15 @@ function handleResult(result: CommandResult): void {
 			// the turn was being admitted.
 			if (draft === text) {
 				draft = "";
-				draftDirty = false;
+				draftDirty = true;
+				void flushDraft();
 			}
-			// The accepted message is no longer a draft: delete the stored copy.
-			if (draftKey && draft === "") {
-				const clear = uiSaveCommand(state, { drafts: [{ key: draftKey, text: null }] }, context());
-				if (clear) send(clear);
-			}
+			unconfirmedSession = undefined;
 		} else {
-			if (result.code === "unconfirmed")
+			if (result.code === "unconfirmed") {
+				unconfirmedSession = key;
 				pushNotice("warning", "发送结果未确认，草稿已保留。请先查看会话历史，再决定是否重新发送。");
-			else pushNotice("error", result.message ?? "消息未被接纳，草稿已保留");
+			} else pushNotice("error", result.message ?? "消息未被接纳，草稿已保留");
 			return;
 		}
 		render();
@@ -449,6 +457,12 @@ function handleResult(result: CommandResult): void {
 		else if (result.code === "invalid") pushNotice("error", result.message ?? "操作被拒绝");
 		else pushNotice("error", result.message ?? "命令失败");
 	}
+}
+
+function hydrateSnapshot(): void {
+	workspaceRefreshNeeded = false;
+	hydrateTranscript();
+	hydrateWorkspace();
 }
 
 function hydrateWorkspace(): void {
@@ -484,11 +498,12 @@ function syncDraftFromServer(): void {
 	const key = mainDraftKey(session);
 	const changedKey = draftKey?.presetId !== key.presetId || draftKey?.sessionId !== key.sessionId;
 	if (changedKey) {
-		const stored = draftFor(state, key);
+		mainSelection = undefined;
+		const unsaved = localDraft(key);
 		draftKey = key;
-		draftDirty = false;
-		draftStatus = "idle";
-		draft = stored ?? "";
+		draftDirty = unsaved !== undefined;
+		draftStatus = draftDirty ? "failed" : "idle";
+		draft = unsaved ?? draftFor(state, key) ?? "";
 		skillHidden = true;
 		return;
 	}
@@ -498,46 +513,75 @@ function syncDraftFromServer(): void {
 	}
 }
 
+function draftStorageKey(key: DraftKeyWire): string {
+	return `my-agent-draft:${JSON.stringify([state.projectId, key.presetId, key.sessionId, key.channelId])}`;
+}
+
+function localDraft(key: DraftKeyWire): string | undefined {
+	const storageKey = draftStorageKey(key);
+	try {
+		return unsavedDrafts.get(storageKey) ?? sessionStorage.getItem(storageKey) ?? undefined;
+	} catch {
+		return unsavedDrafts.get(storageKey);
+	}
+}
+
+function cacheDraft(key: DraftKeyWire, text?: string): void {
+	const storageKey = draftStorageKey(key);
+	if (text === undefined) unsavedDrafts.delete(storageKey);
+	else unsavedDrafts.set(storageKey, text);
+	try {
+		if (text === undefined) sessionStorage.removeItem(storageKey);
+		else sessionStorage.setItem(storageKey, text);
+	} catch {
+		// The current page still retains the draft if browser storage is blocked or full.
+	}
+}
+
 function scheduleDraftSave(): void {
+	if (draftDirty && draftKey) cacheDraft(draftKey, draft);
 	draftStatus = "idle";
 	if (draftTimer) clearTimeout(draftTimer);
 	draftTimer = setTimeout(() => void flushDraft(), 500);
 }
 
-function saveDraftNow(): Promise<CommandResult | undefined> {
-	if (!draftDirty || !draftKey) return Promise.resolve(undefined);
-	const text = draft;
-	const command = uiSaveCommand(state, { drafts: [{ key: draftKey, text }] }, context());
-	if (!command) return Promise.resolve(undefined);
-	draftStatus = "saving";
-	render();
-	const result = new Promise<CommandResult | undefined>(resolve => {
-		pendingResults.set(command.commandId, issue => resolve(issue));
-		setTimeout(() => {
-			pendingResults.delete(command.commandId);
-			resolve(undefined);
-		}, 4_000);
-	});
-	send(command);
-	return result.then(reply => {
-		if (reply?.ok) {
-			// A newer keystroke may have arrived while the save was in flight.
-			if (draft === text) draftDirty = false;
-			draftStatus = draftDirty ? "idle" : "saved";
-		} else {
-			draftDirty = true;
-			draftStatus = "idle";
-			pushNotice(reply ? "error" : "warning", reply?.message ?? "草稿保存超时，稍后会重试");
-		}
-		render();
-		return reply;
-	});
-}
-
-async function flushDraft(): Promise<void> {
+async function flushDraft(): Promise<boolean> {
 	if (draftTimer) clearTimeout(draftTimer);
 	draftTimer = undefined;
-	await saveDraftNow();
+	while (draftSave) if (!(await draftSave)) return false;
+	if (!draftDirty) return true;
+	const key = draftKey;
+	const text = draft;
+	if (key) cacheDraft(key, text);
+	const command =
+		key && canSend() ? uiSaveCommand(state, { drafts: [{ key, text: text || null }] }, context()) : undefined;
+	if (!command) {
+		draftStatus = "failed";
+		render();
+		return false;
+	}
+	draftStatus = "saving";
+	render();
+	draftSave = awaitCommand(command, 4_000).then(reply => {
+		draftSave = undefined;
+		if (draftKey !== key) return false;
+		if (reply?.ok) {
+			const ui = reply.data?.ui as WorkbenchState["ui"];
+			if (ui && ui.revision >= (state.ui?.revision ?? 0)) state = { ...state, ui };
+			if (draft === text) {
+				draftDirty = false;
+				if (key) cacheDraft(key);
+			}
+		}
+		draftStatus = reply?.ok ? (draftDirty ? "idle" : "saved") : "failed";
+		if (reply?.code === "conflict") {
+			state = { ...state, ui: undefined };
+			hydrateWorkspace();
+		}
+		render();
+		return reply?.ok === true;
+	});
+	return (await draftSave) && !draftDirty;
 }
 
 function hydrateTranscript(): void {
@@ -550,7 +594,7 @@ function hydrateTranscript(): void {
 }
 
 function submit(): void {
-	if (submitPending || !canSend()) return;
+	if (submitPending || switchingSession || !canSend()) return;
 	const text = draft;
 	const command = submitCommand(state, text, context());
 	if (!command) {
@@ -576,17 +620,44 @@ function renderLiveEntries(updates: TranscriptEntry[]): boolean {
 	const transcript = appRoot.querySelector<HTMLElement>(".chat > .transcript");
 	if (!transcript || renderPending) return false;
 	if (!updates.length) return true;
-	const follow = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 24;
+	const follow = atTranscriptEnd(transcript);
 	const changedIds = new Set(updates.map(entry => entry.id));
 	transcript.querySelector(":scope > .empty")?.remove();
 	for (const entry of state.transcript) {
 		if (!changedIds.has(entry.id)) continue;
 		const current = transcript.querySelector(`[data-entry-id="${CSS.escape(entry.id)}"]`);
-		if (current) current.outerHTML = renderEntry(entry);
-		else transcript.insertAdjacentHTML("beforeend", renderEntry(entry));
+		if (current) {
+			const expanded = current.querySelector("details")?.open;
+			current.outerHTML = renderEntry(entry, undefined, false, expanded);
+		} else transcript.insertAdjacentHTML("beforeend", renderEntry(entry));
 	}
 	if (follow) transcript.scrollTop = transcript.scrollHeight;
+	updateNewMessages(!follow);
+	updateReplyStatus();
 	return true;
+}
+
+function atTranscriptEnd(transcript: HTMLElement): boolean {
+	return transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 24;
+}
+
+function updateNewMessages(visible: boolean): void {
+	hasNewMessages = visible;
+	const button = appRoot.querySelector<HTMLButtonElement>("#latest-message");
+	if (button) button.hidden = !visible;
+}
+
+function replyStatus(): string {
+	if (state.pending.some(item => item.kind !== "question")) return "等待批准";
+	if (state.pending.length) return "等待你回答";
+	if (!isRunning(state)) return "";
+	return state.transcript.some(entry => entry.streaming) ? "正在输出" : "等待正文";
+}
+
+function updateReplyStatus(): void {
+	const element = appRoot.querySelector("#reply-status");
+	const message = replyStatus();
+	if (element && element.textContent !== message) element.textContent = message;
 }
 
 function render(): void {
@@ -597,9 +668,7 @@ function render(): void {
 		return;
 	}
 	const transcriptBefore = appRoot.querySelector<HTMLElement>(".transcript");
-	const wasAtBottom = transcriptBefore
-		? transcriptBefore.scrollTop + transcriptBefore.clientHeight >= transcriptBefore.scrollHeight - 24
-		: true;
+	const wasAtBottom = transcriptBefore ? atTranscriptEnd(transcriptBefore) : true;
 	const scrollTop = transcriptBefore?.scrollTop ?? 0;
 	const focused = document.activeElement;
 	const focusedId = appRoot.contains(focused) ? focused?.id : undefined;
@@ -608,6 +677,9 @@ function render(): void {
 			? ([focused.selectionStart, focused.selectionEnd] as const)
 			: undefined;
 	const previewTop = appRoot.querySelector(".preview-transcript")?.scrollTop;
+	const expandedTools = [...appRoot.querySelectorAll<HTMLDetailsElement>(".entry details[open]")].map(
+		details => details.closest("article")?.dataset.entryId,
+	);
 	const previousPanel = appRoot.querySelector<HTMLElement>(".project-panel");
 	const panelTop =
 		previousPanel?.dataset.panelView === activePanel && previousPanel?.dataset.taskFilter === (selectedTask ?? "")
@@ -617,6 +689,11 @@ function render(): void {
 	const skillTop = appRoot.querySelector("#skill-list")?.scrollTop;
 	const jobsTop = appRoot.querySelector(".sidebar")?.scrollTop;
 	appRoot.innerHTML = shell();
+	for (const id of expandedTools) {
+		if (!id) continue;
+		for (const details of appRoot.querySelectorAll<HTMLDetailsElement>(`[data-entry-id="${CSS.escape(id)}"] details`))
+			details.open = true;
+	}
 	bind();
 	const transcriptAfter = appRoot.querySelector<HTMLElement>(".transcript");
 	if (transcriptAfter) {
@@ -647,6 +724,72 @@ function render(): void {
 		)
 			element.setSelectionRange(...selection);
 	}
+	syncDrawerFocus();
+}
+
+const narrowLayout = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 48rem)") : undefined;
+
+function activeDrawer(): HTMLElement | undefined {
+	if (!narrowLayout?.matches) return;
+	const selector = activePanel
+		? ".project-panel"
+		: previewSession
+			? ".preview-overlay"
+			: sidebarOpen
+				? ".sidebar"
+				: "";
+	return selector ? (appRoot.querySelector<HTMLElement>(selector) ?? undefined) : undefined;
+}
+
+function syncDrawerFocus(): void {
+	const drawer = activeDrawer();
+	for (const element of appRoot.querySelectorAll<HTMLElement>(
+		".topbar, .chat, .sidebar, .preview-overlay, .project-panel",
+	)) {
+		element.inert = !!drawer && element !== drawer;
+		if (element.matches(".sidebar, .preview-overlay, .project-panel")) {
+			if (element === drawer) {
+				element.setAttribute("role", "dialog");
+				element.setAttribute("aria-modal", "true");
+			} else {
+				element.removeAttribute("role");
+				element.removeAttribute("aria-modal");
+			}
+		}
+	}
+	if (drawer && !drawer.contains(document.activeElement))
+		drawer.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)")?.focus({ preventScroll: true });
+}
+
+function closeSidebar(): void {
+	sidebarOpen = false;
+	closeSearch();
+	render();
+	appRoot.querySelector<HTMLElement>("#toggle-sidebar")?.focus({ preventScroll: true });
+}
+
+function closePanel(): void {
+	cancelTaskFragmentRead();
+	if (activePanel === "jobs") jobLog = undefined;
+	activePanel = undefined;
+	render();
+	if (panelOpener) document.getElementById(panelOpener)?.focus({ preventScroll: true });
+}
+
+function closeHistory(): void {
+	const position = taskReadingPosition;
+	closePreview();
+	if (position) {
+		activePanel = "project";
+		selectedTask = position.filter;
+	}
+	render();
+	if (position) {
+		const panel = appRoot.querySelector(".project-panel");
+		if (panel) panel.scrollTop = position.scrollTop;
+		const button = document.getElementById(position.buttonId) ?? appRoot.querySelector<HTMLElement>("#close-panel");
+		button?.focus({ preventScroll: true });
+	} else if (previewOpener) document.getElementById(previewOpener)?.focus({ preventScroll: true });
 }
 
 function shell(): string {
@@ -666,6 +809,7 @@ function shell(): string {
 	return `
 <div class="workbench">
 	<header class="topbar">
+		<button type="button" id="toggle-sidebar" aria-controls="session-sidebar" aria-expanded="${sidebarOpen}">会话</button>
 		<div class="brand">My Agent<span class="tag">本地工作台</span></div>
 		<div class="status status-${state.status}">${state.status === "open" ? "已连接" : state.status === "connecting" ? "连接中" : "已断开"}</div>
 		${state.project ? `<button id="project-capsule" class="project-capsule ${activePanel === "project" ? "active" : ""}">项目 · 已完成 ${progress.done}/${progress.total} · 关注 ${progress.focused} · 等你 ${progress.waiting}</button>` : ""}
@@ -685,11 +829,13 @@ function shell(): string {
 		</div>
 	</header>
 	<div class="body">
-		<aside class="sidebar">
-			<button id="new-session" class="primary">＋ 新会话</button>
+		<aside id="session-sidebar" class="sidebar${sidebarOpen ? " sidebar-open" : ""}" aria-label="会话和后台任务">
+			<button type="button" id="close-sidebar">关闭会话栏</button>
+			<button id="new-session" class="primary" ${switchingSession || !canSend() ? "disabled" : ""}>＋ 新会话</button>
 			<h2>会话</h2>
 			<label class="session-search-label" for="session-search">搜索会话</label>
 			<input id="session-search" type="search" maxlength="200" value="${esc(searchQuery)}" placeholder="标题或正文" ${control ? "" : "disabled"} />
+			${searchOpen && narrowLayout?.matches ? renderSearch() : ""}
 			<ul class="sessions">${sessions.map(renderSession).join("") || '<li class="empty">还没有会话</li>'}</ul>
 			<div class="jobs">${jobs}</div>
 		</aside>
@@ -698,28 +844,33 @@ function shell(): string {
 			<section class="transcript">
 				${state.transcript.map(entry => renderEntry(entry)).join("") || '<p class="empty">发送第一条消息开始。</p>'}
 			</section>
+			<button type="button" id="latest-message" ${hasNewMessages ? "" : "hidden"}>有新消息 · 回到最新</button>
 			${interactions ? `<section class="interactions" tabindex="-1">${interactions}</section>` : ""}
 			${notices ? `<section class="notices">${notices}</section>` : ""}
 			<form class="composer" id="composer">
 				${renderSkills()}
-				<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list"
+		<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
 					aria-controls="skill-list" placeholder="输入消息，$ 选择技能，Shift+Enter 换行"></textarea>
 				<div class="composer-actions">
-					<button type="submit" class="primary" ${runtime && canSend() && !submitPending ? "" : "disabled"}>${submitPending ? "发送中…" : running ? "排队发送" : "发送"}</button>
+					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession ? "" : "disabled"}>${submitPending ? "发送中…" : running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" ${running ? "" : "disabled"}>停止</button>
+					<span id="reply-status" role="status">${replyStatus()}</span>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
-					<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : ""}</span>
+				${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
+				${draftStatus === "failed" && canSend() ? '<button type="button" id="retry-draft-save">重试保存</button>' : ""}
+				<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : draftStatus === "failed" ? "草稿尚未保存" : ""}</span>
 				</div>
 			</form>
 		</main>
 	</div>
+	${sidebarOpen || activePanel || previewSession || searchOpen ? '<div class="drawer-backdrop" aria-hidden="true"></div>' : ""}
 	${
 		state.projectError
 			? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button></div>`
 			: ""
 	}
 	${previewSession ? renderPreview() : ""}
-	${searchOpen ? renderSearch() : ""}
+	${searchOpen && !narrowLayout?.matches ? renderSearch() : ""}
 	${activePanel ? renderPanel() : ""}
 </div>`;
 }
@@ -727,7 +878,7 @@ function shell(): string {
 function renderSession(item: WorkbenchState["sessions"][number]): string {
 	const badge = sessionBadge(item, state);
 	const active = sameSession(item.key, state.runtime?.session);
-	return `<li><button class="session ${active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}">
+	return `<li><button id="session-${esc(encodeURIComponent(item.key.presetId))}-${esc(encodeURIComponent(item.key.sessionId))}" class="session ${active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}">
 		<span class="title">${esc(item.title)}</span>
 		<span class="session-badge status-${badge.kind}"><span aria-hidden="true"></span>${badge.label}</span>
 		${item.updatedAt ? `<span class="when">${new Date(item.updatedAt).toLocaleString()}</span>` : ""}
@@ -765,7 +916,7 @@ function renderPreview(): string {
 				control &&
 				!sameSession(previewSession, state.session) &&
 				previewSession?.presetId === state.session?.presetId
-					? `<button id="preview-activate" ${isRunning(state) ? "disabled" : ""}>切换到该会话</button>`
+					? `<button id="preview-activate" ${isRunning(state) || switchingSession ? "disabled" : ""}>在此继续</button>`
 					: ""
 			}
 			<button id="close-preview">${taskReadingPosition ? "返回任务" : "关闭预览"}</button>
@@ -847,7 +998,7 @@ function renderSkills(): string {
 	</div>`;
 }
 
-function panelTabs(): string {
+function panelTabs(inPanel = false): string {
 	const tabs: [PanelId, string][] = [
 		["project", "项目"],
 		["sidechat", "侧聊"],
@@ -857,14 +1008,14 @@ function panelTabs(): string {
 	return tabs
 		.map(
 			([id, label]) =>
-				`<button class="panel-tab ${activePanel === id ? "active" : ""}" data-panel="${id}">${label}</button>`,
+				`<button id="${inPanel ? "panel-tab" : "open-panel"}-${id}" class="panel-tab ${activePanel === id ? "active" : ""}" data-panel="${id}" aria-expanded="${activePanel === id}">${label}</button>`,
 		)
 		.join("");
 }
 
 function renderPanel(): string {
-	return `<aside class="project-panel" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
-		<header><div class="panel-tabs">${panelTabs()}</div><button id="close-panel">关闭</button></header>
+	return `<aside class="project-panel" aria-label="工作台面板" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
+		<header><div class="panel-tabs">${panelTabs(true)}</div><button id="close-panel">关闭</button></header>
 		${panelContent()}
 	</aside>`;
 }
@@ -900,20 +1051,23 @@ function renderProjectPanel(): string {
 }
 
 function renderSideChatPanel(): string {
+	const view = sideChatView();
+	const current = state.sessions.find(item => sameSession(item.key, state.session));
 	const messages =
-		sideChatMessages
-			.map(message => `<div class="side-msg side-${message.role}">${esc(message.text)}</div>`)
-			.join("") || `<p class="empty">旁问使用 tools:false 的临时回合，不写入主会话历史。</p>`;
-	const hasReply = sideChatMessages.some(message => message.role === "assistant");
-	return `<p class="project-summary">来源：${state.session ? esc(`${state.session.presetId} / ${state.session.sessionId}`) : "无活动会话"}</p>
-		<label class="runtime-row">channel <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" /></label>
+		view?.messages.map(message => `<div class="side-msg side-${message.role}">${esc(message.text)}</div>`).join("") ||
+		`<p class="empty">旁问不执行工具，也不写入主会话历史。</p>`;
+	const busy = sideRequest?.view === view && !!sideRequest;
+	const hasReply = view?.messages.some(message => message.role === "assistant");
+	return `<p class="project-summary">来源：${state.session ? esc(current?.title ?? state.session.sessionId) : "无活动会话"}</p>
+		<label class="runtime-row">旁问分组 <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" ${sideRequest ? "disabled" : ""}/></label>
 		<div class="side-messages">${messages}</div>
+		${view?.error ? `<p role="alert">${esc(view.error)}</p>` : ""}
 		<form class="side-form" id="side-form">
 			<textarea id="side-input" rows="2" placeholder="旁问内容（不执行工具）"></textarea>
 			<div class="task-actions">
-				<button type="submit" class="primary" ${state.runtime && canSend() && !sideChatBusy ? "" : "disabled"}>发送旁问</button>
-				<button type="button" id="side-stop" ${sideChatBusy ? "" : "disabled"}>停止</button>
-				<button type="button" id="side-insert" ${hasReply ? "" : "disabled"}>插入主草稿</button>
+				<button type="submit" class="primary" ${view && canSend() && !sideRequest && !switchingSession ? "" : "disabled"}>${busy ? "旁问进行中…" : "发送旁问"}</button>
+				<button type="button" id="side-stop" ${busy && !sideRequest?.stopping && canSend() ? "" : "disabled"}>停止</button>
+				<button type="button" id="side-insert" ${hasReply && !switchingSession ? "" : "disabled"}>插入主草稿</button>
 			</div>
 		</form>`;
 }
@@ -961,6 +1115,9 @@ function renderRuntimePanel(): string {
 				`<option value="${esc(model.key)}" ${model.key === modelKey ? "selected" : ""}>${esc(model.label)}${model.configured ? "" : "（未配置）"}</option>`,
 		)
 		.join("");
+	const levels = runtime?.thinkingLevels ?? [];
+	const currentLevel = runtime?.model?.thinkingLevel;
+	const canEditLevel = canSend() && !isRunning(state) && Boolean(runtime?.model) && levels.length > 0;
 	const resources =
 		state.resources
 			.map(
@@ -978,6 +1135,12 @@ function renderRuntimePanel(): string {
 				${models}
 			</select>
 		</label>
+			<label class="runtime-row">思考强度
+				<select id="thinking-level" ${canEditLevel ? "" : "disabled"}>
+					${!currentLevel || !levels.includes(currentLevel) ? `<option value="" selected disabled>${esc(currentLevel ?? (levels.length ? "默认" : "当前模型不可选"))}</option>` : ""}
+					${levels.map(level => `<option value="${esc(level)}" ${level === currentLevel ? "selected" : ""}>${esc(level)}</option>`).join("")}
+				</select>
+			</label>
 		<label class="runtime-row"><input type="checkbox" id="traces-toggle" ${state.resourcesEnabled ? "checked" : ""}/> 记录请求轨迹</label>
 		<div class="runtime-row">计划模式：${runtime?.plan ? "开" : "关"} · 权限：${runtime?.permissions ?? "-"}（可在顶栏切换）</div>
 		<div class="runtime-row">当前预设：${esc(state.presets[0]?.id ?? "-")}（切换预设需终端交接）</div>
@@ -1086,7 +1249,12 @@ function applyProject(command: ProjectApplyCommandWire): void {
 	else pushNotice("warning", "项目记录尚未加载，请稍后重试。");
 }
 
-function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], offerFragment = false): string {
+function renderEntry(
+	entry: TranscriptEntry,
+	focus?: TranscriptPage["focus"],
+	offerFragment = false,
+	expanded = false,
+): string {
 	const focused = focus?.entryId === entry.id;
 	const fragmentFocused = focus?.sourceId !== undefined && focus.sourceId === entry.sourceId;
 	const attach =
@@ -1094,12 +1262,20 @@ function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], of
 			? `<button class="fragment-attach" data-attach-fragment="${esc(entry.sourceId)}" ${fragmentBusy ? "disabled" : ""}>添加到任务</button>`
 			: "";
 	const truncated = entry.truncated ? `<span class="badge">已截断</span>` : "";
+	const toolLabels = { running: "运行中", succeeded: "成功", failed: "失败" };
 	const tool = entry.tool
-		? `<span class="badge tool-${entry.tool.status}">${esc(entry.tool.name)} · ${entry.tool.status}</span>`
+		? `<span class="badge tool-${entry.tool.status ?? "unknown"}">${esc(entry.tool.name)}${entry.tool.status ? ` · ${toolLabels[entry.tool.status]}` : ""}</span>`
 		: "";
+	const matched = focus && focused && focus.start < focus.end;
+	const plain = `<pre class="entry-text">${matched ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>`;
+	let body = plain;
+	if (entry.role === "assistant" && !entry.streaming && !matched)
+		body = `<div class="entry-text markdown">${renderMarkdown(entry.text)}</div>`;
+	else if (entry.role === "tool" && entry.id.endsWith(":result"))
+		body = `<details ${expanded || entry.error ? "open" : ""}><summary>工具输出</summary>${plain}</details>`;
 	return `<article data-entry-id="${esc(entry.id)}" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
 		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
-		<pre class="entry-text">${focus && focused && focus.start < focus.end ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>
+		${body}
 	</article>`;
 }
 
@@ -1180,6 +1356,7 @@ async function readJobLog(id: string): Promise<void> {
 	const previous = jobLog?.id === id ? jobLog : undefined;
 	const reading = { id, text: previous?.text, truncated: previous?.truncated, loading: true };
 	jobLog = reading;
+	if (activePanel !== "jobs") panelOpener = `job-log-${id}`;
 	activePanel = "jobs";
 	render();
 	const result = await awaitCommand(
@@ -1246,44 +1423,81 @@ async function compareTraces(): Promise<void> {
 	render();
 }
 
+function sideChatView(): SideChatView | undefined {
+	if (!state.session) return;
+	const key = JSON.stringify([state.projectId, state.session.presetId, state.session.sessionId, sideChannelId]);
+	let view = sideChats.get(key);
+	if (!view) {
+		view = { draft: "", messages: [] };
+		sideChats.set(key, view);
+	}
+	return view;
+}
+
 async function sendSideChat(text: string): Promise<void> {
-	if (!state.runtime || !canSend() || !text.trim() || sideChatBusy) return;
-	sideDraft = "";
-	sideChatBusy = true;
-	sideChatMessages = [...sideChatMessages, { role: "user", text, at: Date.now() }];
+	const view = sideChatView();
+	const scope = state.runtime?.scope;
+	if (!view || !scope || !canSend() || switchingSession || !text.trim() || sideRequest) return;
+	const original = view.draft;
+	const request = { scope, channelId: sideChannelId, view, stopping: false };
+	sideRequest = request;
+	view.error = undefined;
 	render();
 	const result = await awaitCommand(
 		manualCommand({
 			type: "sidechat.submit",
-			target: state.runtime.scope,
-			channelId: sideChannelId,
+			target: scope,
+			channelId: request.channelId,
 			prompt: text,
 		}),
 		120_000,
 	);
-	sideChatBusy = false;
+	if (sideRequest !== request) return;
+	sideRequest = undefined;
 	if (result?.ok) {
 		const reply = (result.data as { sidechat?: SideChatReplyWire }).sidechat;
-		if (reply) sideChatMessages = [...sideChatMessages, { role: "assistant", text: reply.replyText, at: reply.at }];
-	} else if (result) pushNotice("error", result.message ?? "旁问失败");
+		if (reply) {
+			view.messages.push(
+				{ role: "user", text, at: reply.at },
+				{ role: "assistant", text: reply.replyText, at: reply.at },
+			);
+			if (view.draft === original) view.draft = "";
+		}
+	} else view.error = result?.message ?? "旁问结果未确认，原文已保留。";
 	render();
 }
 
 async function stopSideChat(): Promise<void> {
-	if (!state.runtime) return;
-	await awaitCommand(manualCommand({ type: "sidechat.stop", target: state.runtime.scope, channelId: sideChannelId }));
-	sideChatBusy = false;
+	const request = sideRequest;
+	if (!request || request.stopping || !canSend()) return;
+	request.stopping = true;
+	render();
+	const result = await awaitCommand(
+		manualCommand({ type: "sidechat.stop", target: request.scope, channelId: request.channelId }),
+	);
+	if (sideRequest === request && !result?.ok) {
+		request.stopping = false;
+		request.view.error = result?.message ?? "停止结果未确认。";
+	}
 	render();
 }
 
 function insertSideChatReply(): void {
-	const last = [...sideChatMessages].reverse().find(message => message.role === "assistant");
+	if (switchingSession) return;
+	const last = sideChatView()?.messages.findLast(message => message.role === "assistant");
 	if (!last) return;
-	draft = last.text;
+	const start = Math.min(mainSelection?.[0] ?? draft.length, draft.length);
+	const before = draft.slice(0, start);
+	const insert = `${before && !/\s$/.test(before) ? "\n\n" : ""}${last.text}`;
+	const after = draft.slice(start);
+	draft = before + insert + (after && !/^\s/.test(after) ? "\n\n" : "") + after;
 	draftDirty = true;
 	scheduleDraftSave();
 	activePanel = undefined;
 	render();
+	const textarea = appRoot.querySelector<HTMLTextAreaElement>("#draft");
+	textarea?.focus();
+	textarea?.setSelectionRange?.(start + insert.length, start + insert.length);
 }
 
 function closeSearch(): void {
@@ -1361,6 +1575,7 @@ function openPreview(
 	} = {},
 ): void {
 	if (!state.projectId || state.status !== "open" || !control) return;
+	if (!options.direction) previewOpener = document.activeElement?.id || previewOpener;
 	navigationVersion++;
 	const commandId = `navigation-${nextCommandId()}`;
 	const cursor =
@@ -1422,18 +1637,35 @@ function taskFragment(button: HTMLButtonElement, taskId: string | undefined): Pr
 	return state.project?.tasks.find(task => task.id === taskId)?.fragments?.[Number(button.dataset.fragmentIndex)];
 }
 
-function activateViewedSession(key: SessionKey): void {
+async function switchSession(key?: SessionKey): Promise<void> {
+	if (switchingSession || !canSend() || submitPending || composing) return;
+	if (isRunning(state)) {
+		pushNotice("warning", "当前会话仍在运行。可先查看历史，回答结束后再切换。");
+		return;
+	}
 	const version = ++navigationVersion;
-	void flushDraft().then(() => {
+	switchingSession = true;
+	render();
+	try {
+		const saved = await flushDraft();
 		if (version !== navigationVersion) return;
-		const command = activateSessionCommand(state, key, context());
-		if (command) {
+		if (!saved || !canSend()) {
+			pushNotice("warning", "草稿尚未保存，仍在原会话。请保存后重试。");
+			return;
+		}
+		const command = key ? activateSessionCommand(state, key, context()) : newSessionCommand(state, context());
+		if (!command) return;
+		const result = await awaitCommand(command, 120_000);
+		if (version !== navigationVersion) return;
+		if (result?.ok) {
 			closePreview();
 			closeSearch();
-			send(command);
-			render();
-		}
-	});
+			sidebarOpen = false;
+		} else if (!result) pushNotice("warning", "切换结果未确认，请检查当前会话。");
+	} finally {
+		switchingSession = false;
+		render();
+	}
 }
 
 function openHit(hit: SessionSearchHit): void {
@@ -1467,6 +1699,19 @@ function updateSkillCursor(textarea: HTMLTextAreaElement): void {
 }
 
 function bind(): void {
+	appRoot.querySelector("#toggle-sidebar")?.addEventListener("click", () => {
+		sidebarOpen = true;
+		render();
+	});
+	appRoot.querySelector("#close-sidebar")?.addEventListener("click", closeSidebar);
+	const transcript = appRoot.querySelector<HTMLElement>(".chat > .transcript");
+	transcript?.addEventListener("scroll", () => {
+		if (atTranscriptEnd(transcript)) updateNewMessages(false);
+	});
+	appRoot.querySelector("#latest-message")?.addEventListener("click", () => {
+		if (transcript) transcript.scrollTop = transcript.scrollHeight;
+		updateNewMessages(false);
+	});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-job-output]"))
 		button.addEventListener("click", () => void readJobLog(button.dataset.jobOutput!));
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-job-stop]"))
@@ -1475,13 +1720,14 @@ function bind(): void {
 		if (jobLog) void readJobLog(jobLog.id);
 	});
 	const sideInput = appRoot.querySelector<HTMLTextAreaElement>("#side-input");
-	if (sideInput) sideInput.value = sideDraft;
+	const sideView = sideInput ? sideChatView() : undefined;
+	if (sideInput) sideInput.value = sideView?.draft ?? "";
 	for (const field of appRoot.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
 		"#side-input, .interaction input.free-answer",
 	)) {
 		const save = () => {
 			if (field.dataset.request) answerDrafts.set(field.dataset.request, field.value);
-			else sideDraft = field.value;
+			else if (sideView) sideView.draft = field.value;
 		};
 		field.addEventListener("input", save);
 		field.addEventListener("compositionstart", () => {
@@ -1616,22 +1862,29 @@ function bind(): void {
 		button.addEventListener("click", () => {
 			cancelTaskFragmentRead();
 			const panel = button.dataset.panel as PanelId;
-			activePanel = activePanel === panel ? undefined : panel;
+			if (activePanel === panel) {
+				closePanel();
+				return;
+			}
+			if (!button.closest(".project-panel")) panelOpener = button.id;
+			activePanel = panel;
 			if (activePanel === "trace" && !traceList.length) void loadTraces();
 			render();
+			appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
 		});
 	}
-	appRoot.querySelector("#close-panel")?.addEventListener("click", () => {
-		cancelTaskFragmentRead();
-		if (activePanel === "jobs") jobLog = undefined;
-		activePanel = undefined;
-		render();
-	});
+	appRoot.querySelector("#close-panel")?.addEventListener("click", closePanel);
 	appRoot.querySelector("#project-capsule")?.addEventListener("click", () => {
 		cancelTaskFragmentRead();
-		activePanel = activePanel === "project" ? undefined : "project";
+		if (activePanel === "project") {
+			closePanel();
+			return;
+		}
+		panelOpener = "project-capsule";
+		activePanel = "project";
 		selectedTask = undefined;
 		render();
+		appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
 	});
 	appRoot.querySelector("#load-traces")?.addEventListener("click", () => void loadTraces());
 	appRoot.querySelector("#compare-traces")?.addEventListener("click", () => void compareTraces());
@@ -1653,6 +1906,17 @@ function bind(): void {
 		const model = state.models.find(candidate => candidate.key === key);
 		if (!model || !state.runtime) return;
 		const command = selectModelCommand(state, { provider: model.provider, id: model.id }, context());
+		if (command) send(command);
+	});
+	appRoot.querySelector("#thinking-level")?.addEventListener("change", event => {
+		const model = state.runtime?.model;
+		const level = (event.target as HTMLSelectElement).value;
+		if (!canSend() || !model || !state.runtime?.thinkingLevels?.includes(level)) return;
+		const command = selectModelCommand(
+			state,
+			{ provider: model.provider, id: model.id, thinkingLevel: level },
+			context(),
+		);
 		if (command) send(command);
 	});
 	appRoot.querySelector("#traces-toggle")?.addEventListener("change", event => {
@@ -1690,6 +1954,7 @@ function bind(): void {
 	appRoot.querySelector("#side-insert")?.addEventListener("click", () => insertSideChatReply());
 	appRoot.querySelector("#side-channel")?.addEventListener("change", event => {
 		sideChannelId = (event.target as HTMLInputElement).value.trim() || "main";
+		render();
 	});
 	appRoot.querySelector("#create-task")?.addEventListener("click", () => {
 		const title = prompt("新任务标题");
@@ -1715,18 +1980,15 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#new-session")?.addEventListener("click", () => {
-		closePreview();
-		closeSearch();
-		const version = navigationVersion;
-		void flushDraft().then(() => {
-			if (version !== navigationVersion) return;
-			const command = newSessionCommand(state, context());
-			if (command) send(command);
-		});
+		void switchSession();
 	});
 	appRoot.querySelector("#take-control")?.addEventListener("click", () => {
 		if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "takeControl" }));
 	});
+	appRoot.querySelector("#check-submit-history")?.addEventListener("click", () => {
+		if (unconfirmedSession) openPreview(unconfirmedSession);
+	});
+	appRoot.querySelector("#retry-draft-save")?.addEventListener("click", () => void flushDraft());
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>(".session")) {
 		button.addEventListener("click", () => {
 			const key = { presetId: button.dataset.preset ?? "", sessionId: button.dataset.session ?? "" };
@@ -1734,9 +1996,9 @@ function bind(): void {
 			closePreview();
 			const active = sameSession(state.session, key);
 			if (!active) {
-				if (isRunning(state)) openPreview(key);
-				else activateViewedSession(key);
-			}
+				previewOpener = button.id;
+				openPreview(key);
+			} else sidebarOpen = false;
 			render();
 			if (active) {
 				const pending = appRoot.querySelector<HTMLElement>(".interactions");
@@ -1748,27 +2010,13 @@ function bind(): void {
 	appRoot.querySelector("#open-history")?.addEventListener("click", () => {
 		if (!state.session) return;
 		activePanel = undefined;
+		previewOpener = "open-history";
 		openPreview(state.session);
 		render();
 	});
-	appRoot.querySelector("#close-preview")?.addEventListener("click", () => {
-		const position = taskReadingPosition;
-		closePreview();
-		if (position) {
-			activePanel = "project";
-			selectedTask = position.filter;
-		}
-		render();
-		if (position) {
-			const panel = appRoot.querySelector(".project-panel");
-			if (panel) panel.scrollTop = position.scrollTop;
-			const button =
-				document.getElementById(position.buttonId) ?? appRoot.querySelector<HTMLElement>("#close-panel");
-			button?.focus({ preventScroll: true });
-		}
-	});
+	appRoot.querySelector("#close-preview")?.addEventListener("click", closeHistory);
 	appRoot.querySelector("#preview-activate")?.addEventListener("click", () => {
-		if (previewSession) activateViewedSession(previewSession);
+		if (previewSession) void switchSession(previewSession);
 	});
 	for (const direction of ["older", "newer"] as const)
 		appRoot.querySelector(`#preview-${direction}`)?.addEventListener("click", () => {
@@ -1784,6 +2032,12 @@ function bind(): void {
 		if (command) send(command);
 	});
 	const textarea = appRoot.querySelector<HTMLTextAreaElement>("#draft");
+	const rememberSelection = () => {
+		if (textarea && typeof textarea.selectionStart === "number")
+			mainSelection = [textarea.selectionStart, textarea.selectionEnd];
+	};
+	textarea?.addEventListener("select", rememberSelection);
+	textarea?.addEventListener("blur", rememberSelection);
 	textarea?.addEventListener("input", () => {
 		draft = textarea.value;
 		updateSkillCursor(textarea);
@@ -1866,6 +2120,59 @@ function bind(): void {
 }
 
 void bootstrap();
+narrowLayout?.addEventListener("change", render);
+
+window.addEventListener("keydown", event => {
+	if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229) return;
+	if (event.key === "Escape") {
+		const selector = searchOpen
+			? "#close-search"
+			: activePanel
+				? "#close-panel"
+				: previewSession
+					? "#close-preview"
+					: sidebarOpen
+						? "#close-sidebar"
+						: "";
+		if (selector) {
+			event.preventDefault();
+			appRoot.querySelector<HTMLElement>(selector)?.click();
+		}
+	}
+	const drawer = activeDrawer();
+	if (event.key !== "Tab" || !drawer) return;
+	const focusable = [
+		...drawer.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea, summary"),
+	].filter(item => !item.matches(":disabled") && item.getClientRects().length > 0);
+	const first = focusable[0];
+	const last = focusable.at(-1);
+	if (event.shiftKey && document.activeElement === first) {
+		event.preventDefault();
+		last?.focus();
+	} else if (!event.shiftKey && document.activeElement === last) {
+		event.preventDefault();
+		first?.focus();
+	}
+});
+
+appRoot.addEventListener("click", event => {
+	const button = (event.target as Element).closest<HTMLButtonElement>("[data-copy-code]");
+	const code = button?.closest(".code-block")?.querySelector("code");
+	if (button && code) {
+		if (!navigator.clipboard) {
+			button.textContent = "请选中代码复制";
+			return;
+		}
+		void navigator.clipboard.writeText(code.textContent ?? "").then(
+			() => {
+				button.textContent = "已复制";
+			},
+			() => {
+				button.textContent = "复制失败";
+			},
+		);
+	}
+});
 
 window.addEventListener("beforeunload", () => {
 	if (draftDirty) void flushDraft();

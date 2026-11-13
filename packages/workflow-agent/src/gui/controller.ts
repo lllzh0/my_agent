@@ -63,6 +63,7 @@ export interface RuntimePort {
 	status(): RuntimeStatus;
 	outcome?(): SessionOutcome | undefined;
 	model(): ModelSelection | undefined;
+	thinkingLevels?(): string[];
 	plan(): boolean;
 	permissions(): ApprovalMode;
 	goal(): GoalSnapshot | undefined;
@@ -143,6 +144,7 @@ export class GuiController {
 							status: runtime.status(),
 							outcome: runtime.outcome?.(),
 							...(runtime.model() ? { model: runtime.model() } : {}),
+							...(runtime.thinkingLevels ? { thinkingLevels: runtime.thinkingLevels() } : {}),
 							plan: runtime.plan(),
 							permissions: runtime.permissions(),
 							jobs: workspace.jobs(),

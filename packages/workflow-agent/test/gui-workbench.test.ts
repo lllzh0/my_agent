@@ -39,7 +39,7 @@ beforeAll(async () => {
 	script = await build.outputs[0]!.text();
 });
 
-function workbench() {
+function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]])) {
 	const { window, document } = parseHTML('<html><body><div id="app"></div></body></html>');
 	const commands: GuiCommand[] = [];
 	const timers = new Map<() => void, number>();
@@ -72,8 +72,13 @@ function workbench() {
 		HTMLTextAreaElement: window.HTMLTextAreaElement,
 		WebSocket: TestSocket,
 		location: { host: "127.0.0.1" },
-		sessionStorage: { getItem: () => "fixture-token" },
+		sessionStorage: {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
+		},
 		crypto,
+		URL,
 		CSS: { escape: (value: string) => value },
 		setTimeout: (callback: () => void, delay: number) => {
 			timers.set(callback, delay);
@@ -137,7 +142,7 @@ test("streaming updates leave input elements intact and full renders retain unse
 	expect(gui.select<HTMLTextAreaElement>("#side-input")).toBe(side);
 	expect(gui.select<HTMLInputElement>(".interaction input.free-answer")).toBe(answer);
 	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
-	expect(gui.select(".transcript .entry-text").textContent).toBe("完整回复");
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("完整回复");
 
 	gui.dispatch(answer, "compositionstart");
 	gui.emit("notice", { level: "info", message: "其他状态更新" });
@@ -145,6 +150,117 @@ test("streaming updates leave input elements intact and full renders retain unse
 	gui.dispatch(answer, "compositionend");
 	expect(gui.select<HTMLTextAreaElement>("#side-input").value).toBe("\n未发送的旁问");
 	expect(gui.select<HTMLInputElement>(".interaction input.free-answer").value).toBe("未发送的回答");
+});
+
+test("failed draft save keeps the draft and prevents creating another session", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
+	const draft = gui.select<HTMLTextAreaElement>("#draft");
+	draft.value = "还没有保存";
+	gui.dispatch(draft, "input");
+	gui.select("#new-session").click();
+	const save = gui.commands.findLast(command => command.type === "ui.save")!;
+	gui.reply({ commandId: save.commandId, ok: false, code: "conflict", message: "草稿版本已变化" });
+	await Bun.sleep(0);
+	expect(gui.commands.some(command => command.type === "sessions.new")).toBe(false);
+	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("还没有保存");
+});
+
+test("refreshing before the draft reaches the server restores local text for the same session", () => {
+	const storage = new Map([["my-agent-gui-token", "fixture-token"]]);
+	const gui = workbench(storage);
+	gui.control(true);
+	const draft = gui.select<HTMLTextAreaElement>("#draft");
+	draft.value = "尚未发到服务端";
+	gui.dispatch(draft, "input");
+	expect(gui.commands.some(command => command.type === "ui.save")).toBe(false);
+	const reloaded = workbench(storage);
+	reloaded.control(true);
+	expect(reloaded.select<HTMLTextAreaElement>("#draft").value).toBe("尚未发到服务端");
+});
+
+test("an idle session list selection reads history before activation", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
+	const other = { ...session, sessionId: "other" };
+	gui.emit("sessions", { sessions: [{ key: other, title: "另一个会话", updatedAt: 1, active: false }] });
+	gui.select('[data-session="other"]').click();
+	const read = gui.commands.at(-1)!;
+	expect(read).toMatchObject({ type: "sessions.read", session: other });
+	gui.reply({
+		commandId: read.commandId,
+		ok: true,
+		data: { page: { session: other, entries: [], cursor: null, v: 1 } },
+	});
+	expect(gui.commands.some(command => command.type === "sessions.activate")).toBe(false);
+	gui.select("#preview-activate").click();
+	await Bun.sleep(0);
+	expect(gui.commands.at(-1)).toMatchObject({ type: "sessions.activate", session: other });
+});
+
+test("a failed side question can be retried and a successful reply preserves the main draft", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("[data-panel=sidechat]").click();
+	const side = gui.select<HTMLTextAreaElement>("#side-input");
+	side.value = "保留这个问题";
+	gui.dispatch(side, "input");
+	const submit = () => gui.dispatch(gui.select("#side-form"), "submit");
+	submit();
+	gui.reply({ commandId: gui.commands.at(-1)!.commandId, ok: false, message: "模型暂时不可用" });
+	await Bun.sleep(0);
+	expect(gui.select<HTMLTextAreaElement>("#side-input").value).toBe("保留这个问题");
+	const draft = gui.select<HTMLTextAreaElement>("#draft");
+	draft.value = "原有内容";
+	gui.dispatch(draft, "input");
+	submit();
+	gui.reply({
+		commandId: gui.commands.at(-1)!.commandId,
+		ok: true,
+		data: { sidechat: { replyText: "旁问回复", at: 1 } },
+	});
+	await Bun.sleep(0);
+	gui.select("#side-insert").click();
+	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("原有内容\n\n旁问回复");
+});
+
+test("streamed markup stays plain until completion, then shows headings and copyable code", () => {
+	const gui = workbench();
+	gui.control(true);
+	const entry = {
+		id: "markdown",
+		role: "assistant",
+		at: 1,
+		text: "## 说明\n\n```ts\nconst answer = 42;\n```",
+	} as const;
+	gui.emit("transcript.delta", { session, entries: [entry] });
+	expect(gui.document.querySelector(".entry-text h2")).toBeNull();
+	gui.emit("transcript.append", { session, entries: [entry] });
+	expect(gui.select(".entry-text h2").textContent).toBe("说明");
+	expect(gui.select(".entry-text [data-copy-code]").textContent).toBe("复制代码");
+	expect(gui.select(".entry-text code").textContent).toContain("const answer = 42;");
+});
+
+test("completed Markdown keeps raw markup and unsafe URLs inert", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("transcript.append", {
+		session,
+		entries: [
+			{
+				id: "markup",
+				role: "assistant",
+				at: 1,
+				text: "<script>fixture</script>\n\n[local](file:///tmp/example) [web](https://example.com) ![image](https://example.com/img)",
+			},
+		],
+	});
+	expect(gui.document.querySelector(".entry script, .entry img")).toBeNull();
+	expect(gui.document.querySelectorAll(".entry a")).toHaveLength(1);
+	expect(gui.select(".entry a").getAttribute("href")).toBe("https://example.com/");
+	expect(gui.select(".entry-text").textContent).toContain("<script>fixture</script>");
 });
 
 test("sending waits for control, retains an unconfirmed draft, and permits retry after rejection", () => {

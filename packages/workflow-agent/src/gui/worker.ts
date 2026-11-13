@@ -275,7 +275,12 @@ class WorkerRuntime implements RuntimePort {
 
 	model(): ModelSelection | undefined {
 		const choice = this.#host.state.models?.current();
-		return choice ? { provider: choice.provider, id: choice.id } : undefined;
+		const thinkingLevel = this.#host.session.configuredThinkingLevel();
+		return choice ? { provider: choice.provider, id: choice.id, thinkingLevel } : undefined;
+	}
+
+	thinkingLevels(): string[] {
+		return this.#host.session.getAvailableEffortSelectors();
 	}
 
 	plan(): boolean {
@@ -419,7 +424,15 @@ class WorkerRuntime implements RuntimePort {
 	async selectModel(model: ModelSelection): Promise<void> {
 		const models = this.#host.state.models;
 		if (!models) throw new Error("当前运行没有模型控制器");
-		await models.select(`${model.provider}/${model.id}`);
+		const key = `${model.provider}/${model.id}`;
+		if (model.thinkingLevel !== undefined) {
+			if (key !== models.current().key) throw new Error("模型已切换，请重新选择思考强度");
+			const session = this.#host.session;
+			const level = session.getAvailableEffortSelectors().find(value => value === model.thinkingLevel);
+			if (!level) throw new Error("当前模型不支持该思考强度");
+			this.#host.state.sessions?.assertIdle();
+			session.setThinkingLevel(level, false);
+		} else await models.select(key);
 		this.#changed();
 	}
 
@@ -445,6 +458,7 @@ class WorkerWorkspace implements WorkspacePort {
 	readonly #interactions: WorkerInteractions;
 	readonly #onActivated: () => void;
 	readonly #traceService: TraceService;
+	readonly #cancelSideChat: () => Promise<void>;
 	readonly #search = new SessionSearch();
 	#storesReady?: Promise<{ project: ProjectStore; ui: UiStateStore }>;
 	#generation = 0;
@@ -458,6 +472,7 @@ class WorkerWorkspace implements WorkspacePort {
 		interactions: WorkerInteractions,
 		onActivated: () => void,
 		traceService: TraceService,
+		cancelSideChat: () => Promise<void>,
 	) {
 		this.#host = host;
 		this.#channel = channel;
@@ -466,6 +481,7 @@ class WorkerWorkspace implements WorkspacePort {
 		this.#interactions = interactions;
 		this.#onActivated = onActivated;
 		this.#traceService = traceService;
+		this.#cancelSideChat = cancelSideChat;
 	}
 
 	get generation(): number {
@@ -504,25 +520,7 @@ class WorkerWorkspace implements WorkspacePort {
 	#activateGeneration(): void {
 		this.#generation++;
 		this.#interactions.attach(this.scope());
-		void this.#emitTranscriptReplace();
 		this.#onActivated();
-	}
-
-	/**
-	 * Activation changes the session the browser shows; a replace frame makes the
-	 * previous transcript impossible to confuse with the new one. The page may be
-	 * absent for a blank session, in which case the runtime event clears it.
-	 */
-	async #emitTranscriptReplace(): Promise<void> {
-		const scope = this.scope();
-		const session = { presetId: scope.presetId, sessionId: scope.sessionId };
-		const page = await readTranscriptPage({ root: this.#root(), key: session }).catch(() => ({
-			v: 1 as const,
-			session,
-			cursor: null,
-			entries: [],
-		}));
-		if (this.#generation === scope.generation) this.#channel.event(scope, "transcript.replace", page);
 	}
 
 	cwd(): string {
@@ -586,6 +584,7 @@ class WorkerWorkspace implements WorkspacePort {
 	}
 
 	async newSession(): Promise<void> {
+		await this.#cancelSideChat();
 		await this.#host.state.sessions?.startNew();
 		this.#activateGeneration();
 		this.#changed();
@@ -597,6 +596,7 @@ class WorkerWorkspace implements WorkspacePort {
 		if (!states) throw new Error("当前运行没有会话控制器");
 		const target = this.#root();
 		const file = await resolveSessionFile(target, key.sessionId);
+		await this.#cancelSideChat();
 		await states.resume(file);
 		this.#activateGeneration();
 		this.#changed();
@@ -856,9 +856,17 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		() => {
 			watchJobs();
 			emitRuntime();
+			const scope = workspace.scope();
+			channel.event(scope, "transcript.replace", {
+				v: 1,
+				session: { presetId: scope.presetId, sessionId: scope.sessionId },
+				cursor: null,
+				entries: liveTranscript(),
+			});
 			void emitSessions();
 		},
 		traceService,
+		() => sidechat.cancelActive(),
 	);
 	watchJobs();
 	const sidechat = new SideChatService({
@@ -873,6 +881,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		status: runtime.status(),
 		outcome: runtime.outcome(),
 		...(runtime.model() ? { model: runtime.model() } : {}),
+		thinkingLevels: runtime.thinkingLevels(),
 		plan: runtime.plan(),
 		permissions: runtime.permissions(),
 		jobs: workspace.jobs(),
@@ -907,17 +916,38 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	 * final frames keep the same id, otherwise the browser would dedupe a later
 	 * assistant message as if it were an earlier one.
 	 */
-	const messageKeys = new Map<number, string>();
+	const messageKeys = new WeakMap<AgentMessage, string>();
 	let nextMessageKey = 0;
-	const remapEntries = (entries: TranscriptEntry[], message: AgentMessage): TranscriptEntry[] => {
-		const raw = message as unknown as { timestamp?: unknown };
-		const timestamp = typeof raw.timestamp === "number" ? raw.timestamp : 0;
-		let key = messageKeys.get(timestamp);
+	const messageKey = (message: AgentMessage): string => {
+		let key = messageKeys.get(message);
 		if (!key) {
 			key = `m${++nextMessageKey}`;
-			messageKeys.set(timestamp, key);
+			messageKeys.set(message, key);
 		}
-		return entries.map(entry => ({ ...entry, id: entry.id.replace(/^\d+:/, `${key}:`) }));
+		return key;
+	};
+	const remapEntries = (entries: TranscriptEntry[], key: string): TranscriptEntry[] =>
+		entries.map(entry => ({ ...entry, id: entry.id.replace(/^\d+:/, `${key}:`) }));
+	let partial: { generation: number; key: string; entries: TranscriptEntry[] } | undefined;
+	let completedEntries: TranscriptEntry[] = [];
+	let transcriptGeneration = -1;
+	const ensureTranscript = () => {
+		if (transcriptGeneration === workspace.generation) return;
+		transcriptGeneration = workspace.generation;
+		const messages = host.session
+			.buildTranscriptSessionContext({ collapseCompactedHistory: true })
+			.messages.slice(-100);
+		completedEntries = transcriptEntriesFromMessages(messages)
+			.slice(-100)
+			.map(entry => ({
+				...entry,
+				id: `history:${entry.id}`,
+			}));
+	};
+	const liveTranscript = (): TranscriptEntry[] => {
+		ensureTranscript();
+		const current = partial?.generation === workspace.generation ? partial.entries : [];
+		return [...completedEntries, ...current].slice(-100);
 	};
 	let pendingDelta: { session: { presetId: string; sessionId: string }; entries: TranscriptEntry[] } | undefined;
 	let deltaTimer: Timer | undefined;
@@ -952,14 +982,16 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				// The partial message already contains the accumulated text. text_start
 				// and text_end also carry it, so all three update the same entry id.
 				if (delta?.type !== "text_start" && delta?.type !== "text_delta" && delta?.type !== "text_end") break;
-				const entries = remapEntries(
-					transcriptEntriesFromMessages([raw.message as AgentMessage]),
-					raw.message as AgentMessage,
-				);
+				ensureTranscript();
+				const message = raw.message as AgentMessage;
+				const key = partial?.generation === workspace.generation ? partial.key : messageKey(message);
+				const entries = remapEntries(transcriptEntriesFromMessages([message]), key);
 				if (!entries.length) break;
+				const streaming = entries.map(entry => ({ ...entry, streaming: entry.role === "assistant" }));
+				partial = { generation: workspace.generation, key, entries: streaming };
 				pendingDelta = {
 					session: { presetId: presetId(), sessionId: host.state.sessionId },
-					entries,
+					entries: streaming,
 				};
 				deltaTimer ??= setTimeout(flushDelta, 60);
 				break;
@@ -967,11 +999,16 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			case "message_end": {
 				flushDelta();
 				if (!raw.message) break;
-				const entries = remapEntries(
-					transcriptEntriesFromMessages([raw.message as AgentMessage]),
-					raw.message as AgentMessage,
-				);
+				ensureTranscript();
+				const message = raw.message as AgentMessage;
+				const key =
+					message.role === "assistant" && partial?.generation === workspace.generation
+						? partial.key
+						: messageKey(message);
+				if (message.role === "assistant") partial = undefined;
+				const entries = remapEntries(transcriptEntriesFromMessages([message]), key);
 				if (!entries.length) break;
+				completedEntries = [...completedEntries, ...entries].slice(-100);
 				channel.event(workspace.scope(), "transcript.append", {
 					session: { presetId: presetId(), sessionId: host.state.sessionId },
 					entries,
@@ -1015,9 +1052,26 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 					await emitSessions();
 				break;
 			}
-			case "snapshot":
-				channel.send({ type: "snapshot", id: message.id, snapshot: await controller.snapshot() });
+			case "snapshot": {
+				const [snapshot, project, ui] = await Promise.all([
+					controller.snapshot(),
+					workspace.project().catch(() => undefined),
+					workspace.ui().catch(() => undefined),
+				]);
+				channel.send({
+					type: "snapshot",
+					id: message.id,
+					snapshot: {
+						...snapshot,
+						runtime: runtimeSnapshot(),
+						pending: workspace.pending(),
+						transcript: liveTranscript(),
+						project,
+						ui,
+					},
+				});
 				break;
+			}
 			case "interaction.answer":
 				try {
 					await workspace.answer(message.requestId, message.scope, message.answer);
@@ -1055,6 +1109,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	process.on("SIGINT", () => void shutdown(0));
 
 	const scope: WorkerScopeInfo = { workspace: workspace.workspaceScope(), runtime: workspace.scope() };
+	ensureTranscript();
 	channel.send({ type: "ready", scope });
 	emitRuntime();
 	await emitSessions();

@@ -353,6 +353,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@my-agent/workflow-ui-protocol": "workspace:*",
+        "@oh-my-pi/pi-utils": "catalog:",
       },
       "devDependencies": {
         "@types/bun": "catalog:",

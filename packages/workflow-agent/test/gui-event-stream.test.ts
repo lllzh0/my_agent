@@ -96,18 +96,13 @@ test("subscribers receive stamped events and can unsubscribe", () => {
 test("snapshot events re-stamp epoch, cursor and runtime target", () => {
 	const stream = new GuiEventStream(epoch);
 	stream.publish(notice("a"));
-	const entry = stream.snapshotEvent(
-		value => ({
-			...value,
-			workspace: { ...value.workspace, sessions: [], presets: [], resources: [] },
-		}),
-		snapshot,
-	);
-	expect(entry.cursor).toBe(2);
+	const entry = stream.snapshotEvent(snapshot);
+	expect(entry.cursor).toBe(1);
 	expect(entry.event.type).toBe("snapshot");
 	const payload = entry.event.payload as GuiSnapshot;
 	expect(payload.serverEpoch).toBe(epoch);
-	expect(payload.cursor).toBe(2);
+	expect(payload.cursor).toBe(1);
+	expect(stream.cursor).toBe(1);
 	expect(entry.event.target).toEqual(runtimeScope);
 });
 

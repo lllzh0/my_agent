@@ -379,7 +379,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await cdp.waitFor(
 			`(() => {
 				const entries = [...document.querySelectorAll(".entry.role-assistant .entry-text")];
-				return entries.length > ${baseline} && entries.at(-1).textContent === "LOCAL_GUI_OK";
+				return entries.length > ${baseline} && entries.at(-1).textContent.trim() === "LOCAL_GUI_OK";
 			})()`,
 			180_000,
 			"浏览器内收到助手回复",
@@ -466,6 +466,8 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			draft.dispatchEvent(new Event("input", { bubbles: true }));
 			document.querySelector(".session:not(.active)")?.click();
 		})()`);
+		await cdp.waitFor(`document.querySelector("#preview-activate:not(:disabled)")`, 15_000, "查看目标会话");
+		await cdp.evaluate(`document.querySelector("#preview-activate").click()`);
 		await cdp.waitFor(`typeof window.releaseNavDraft === "function"`, 15_000, "暂缓会话切换前的草稿保存");
 		await cdp.evaluate(`(() => {
 			const search = document.querySelector("#session-search");
@@ -568,7 +570,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		// Add in reverse order to test chronological grouping across intervening messages.
 		for (const body of ["$browser-gated 审批用例", "请用一句话确认收到。"]) {
 			await cdp.evaluate(`Array.from(document.querySelectorAll(".preview-transcript .role-user"))
-				.find(entry => entry.querySelector(".entry-text")?.textContent === ${JSON.stringify(body)})
+				.find(entry => entry.querySelector(".entry-text")?.textContent.trim() === ${JSON.stringify(body)})
 				?.querySelector("[data-attach-fragment]")?.click()`);
 			await cdp.waitFor(
 				`document.querySelector("#fragment-task")?.selectedOptions[0]?.textContent.includes("T1")`,
@@ -654,7 +656,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await verifyTracePanel(cdp);
 		await verifyInterruptedReply(cdp);
 
-		for (const width of [1440, 1024, 768]) {
+		for (const width of [1440, 1024, 768, 390]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
 				width,
 				height: 900,
@@ -669,6 +671,22 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			if (overflow) fail(`浏览器: ${width}px 无横向溢出`, `scrollWidth=${overflow}`);
 			else pass(`浏览器: ${width}px 无横向溢出`);
 		}
+		await cdp.evaluate(`document.querySelector("#toggle-sidebar").click()`);
+		await cdp.waitFor(
+			`document.querySelector(".sidebar.sidebar-open")?.contains(document.activeElement)
+			&& document.querySelector(".chat").inert`,
+			5_000,
+			"窄窗打开会话抽屉后焦点移入",
+		);
+		await cdp.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Escape", bubbles: true, cancelable: true,
+		}))`);
+		await cdp.waitFor(
+			`document.activeElement?.id === "toggle-sidebar" && !document.querySelector(".chat").inert`,
+			5_000,
+			"Esc 关闭抽屉并把焦点还给会话按钮",
+		);
+		pass("浏览器: 窄窗会话抽屉键盘及焦点返回");
 
 		await cdp.call("Emulation.setEmulatedMedia", {
 			features: [{ name: "prefers-color-scheme", value: "light" }],
@@ -720,6 +738,8 @@ async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
 	const activate = async (session: string, text: string): Promise<void> => {
 		await cdp.evaluate(`Array.from(document.querySelectorAll(".session"))
 			.find(button => button.dataset.session === ${JSON.stringify(session)}).click()`);
+		await cdp.waitFor(`document.querySelector("#preview-activate:not(:disabled)")`, 15_000, "等待只读预览");
+		await cdp.evaluate(`document.querySelector("#preview-activate").click()`);
 		await cdp.waitFor(
 			`${active} === ${JSON.stringify(session)} && document.querySelector("#draft")?.value === ${JSON.stringify(text)}`,
 			15_000,
@@ -766,9 +786,13 @@ async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
 
 async function verifySideChat(cdp: CdpSession): Promise<void> {
 	const prompt = "GUI fixture: side chat only";
+	const before = (await cdp.evaluate<string>(`document.querySelector("#draft").value`)) ?? "";
+	const combined = [before, "LOCAL_GUI_SIDE_REPLY"].filter(Boolean).join("\n\n");
 	await cdp.evaluate(`(() => {
 		document.querySelector("[data-panel=sidechat]").click();
-		document.querySelector("#side-input").value = ${JSON.stringify(prompt)};
+		const side = document.querySelector("#side-input");
+		side.value = ${JSON.stringify(prompt)};
+		side.dispatchEvent(new Event("input", { bubbles: true }));
 		document.querySelector("#side-form").requestSubmit();
 	})()`);
 	await cdp.waitFor(
@@ -778,9 +802,9 @@ async function verifySideChat(cdp: CdpSession): Promise<void> {
 	);
 	await cdp.evaluate(`document.querySelector("#side-insert").click()`);
 	await cdp.waitFor(
-		`document.querySelector("#draft")?.value === "LOCAL_GUI_SIDE_REPLY"
+		`document.querySelector("#draft")?.value === ${JSON.stringify(combined)}
 		&& !Array.from(document.querySelectorAll(".chat .entry-text")).some(entry =>
-			entry.textContent === ${JSON.stringify(prompt)} || entry.textContent === "LOCAL_GUI_SIDE_REPLY")`,
+			entry.textContent === ${JSON.stringify(prompt)} || entry.textContent.trim() === "LOCAL_GUI_SIDE_REPLY")`,
 		15_000,
 		"插入侧聊回复后只更新草稿",
 	);
@@ -835,7 +859,7 @@ async function verifyTracePanel(cdp: CdpSession): Promise<void> {
 
 async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	const bodyCount = `Array.from(document.querySelectorAll(".chat .role-assistant .entry-text"))
-		.filter(entry => entry.textContent === ${JSON.stringify(stoppedText)}).length`;
+		.filter(entry => entry.textContent.trim() === ${JSON.stringify(stoppedText)}).length`;
 	const stoppedCount = `Array.from(document.querySelectorAll(".chat .role-notice .entry-text"))
 		.filter(entry => entry.textContent === "回答已停止").length`;
 	const initialBodyCount = (await cdp.evaluate<number>(bodyCount)) ?? 0;
@@ -959,7 +983,7 @@ const jobCases = [
 const jobCommand = (example: (typeof jobCases)[number]) =>
 	process.platform === "win32"
 		? `Write-Output '${example.marker}'; Start-Sleep -Seconds ${example.seconds}`
-		: `echo ${example.marker}; sleep ${example.seconds}`;
+		: `echo ${example.marker}; exec sleep ${example.seconds}`;
 const approvalCases = [
 	{ prompt: "GUI fixture: approve one write", file: "approved.txt", decision: "once" },
 	{ prompt: "GUI fixture: deny one write", file: "denied.txt", decision: "deny" },
@@ -1163,6 +1187,20 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		);
 		if (visible.type !== "transcript.delta") throw new Error("缺少流式正文");
 		const visibleId = visible.payload.entries.find(entry => entry.text === stoppedText)?.id;
+		const reconnect = await ProtoClient.connect(socketUrl, token);
+		const partialSnapshot = await reconnect
+			.waitEvent(event => event.type === "snapshot")
+			.finally(() => reconnect.close());
+		if (
+			partialSnapshot.type !== "snapshot" ||
+			!partialSnapshot.payload.transcript?.some(
+				entry => entry.id === visibleId && entry.text === stoppedText && entry.streaming,
+			)
+		)
+			throw new Error(
+				`重连快照没有恢复正在输出的正文（${partialSnapshot.type === "snapshot" ? JSON.stringify({ status: partialSnapshot.payload.runtime?.status, expectedId: visibleId, entries: partialSnapshot.payload.transcript?.map(entry => [entry.id, entry.role, entry.streaming, entry.text.length]) }) : partialSnapshot.type}）`,
+			);
+		pass("重连快照保留正在输出的正文");
 		const stopping = await request(client, { type: "chat.stop", target: runtime });
 		if (!stopping.ok) throw new Error(stopping.message ?? "chat.stop 失败");
 		const stopSubmission = await client.waitResult(stopSubmit.commandId);
@@ -1176,6 +1214,17 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 			stepTimeout,
 			"等待停止后空闲",
 		);
+		const afterReplay = await ProtoClient.connect(
+			`${socketUrl}?epoch=${encodeURIComponent(partialSnapshot.serverEpoch)}&cursor=${reply.seq - 1}`,
+			token,
+		);
+		try {
+			const replayed = await afterReplay.waitEvent(event => event.seq === reply.seq);
+			if (replayed.type !== reply.type || afterReplay.events.some(event => event.type === "snapshot"))
+				throw new Error("有效游标重连没有优先使用事件重放");
+		} finally {
+			afterReplay.close();
+		}
 		const stoppedEntries = client.events.flatMap(event =>
 			event.seq > visible.seq && event.type === "transcript.append" ? event.payload.entries : [],
 		);
