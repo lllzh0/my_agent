@@ -117,6 +117,7 @@ let switchingSession = false;
 let selectedTask: string | undefined;
 let searchQuery = "";
 let searchOpen = false;
+let searchSession: SessionKey | undefined;
 let searchResult: SessionSearchPage | undefined;
 let searchError: string | undefined;
 let searchLoading = false;
@@ -278,6 +279,7 @@ function receive(raw: unknown): void {
 		if (recovered) finishReplay();
 		const transcriptChanged = next.transcript !== state.transcript;
 		if (next.runtime?.scope.generation !== state.runtime?.scope.generation || next.epoch !== state.epoch) {
+			if (searchSession && !sameSession(searchSession, next.session)) closeSearch();
 			jobLog = undefined;
 			stoppingJobs.clear();
 			hasNewMessages = false;
@@ -874,12 +876,13 @@ function shell(): string {
 			<h2>会话</h2>
 			<label class="session-search-label" for="session-search">搜索会话</label>
 			<input id="session-search" type="search" maxlength="200" value="${esc(searchQuery)}" placeholder="标题或正文" ${control ? "" : "disabled"} />
-			${searchOpen && narrowLayout?.matches ? renderSearch() : ""}
+			${searchOpen && !searchSession && narrowLayout?.matches ? renderSearch() : ""}
 			<ul class="sessions">${sessions.map(renderSession).join("") || '<li class="empty">还没有会话</li>'}</ul>
 			<div class="jobs">${jobs}</div>
 		</aside>
 		<main class="chat">
 			${previewSession ? "" : renderSessionTasks(state.session)}
+			${searchOpen && searchSession ? renderSearch() : ""}
 			<section class="transcript">
 				${state.transcript.map(entry => renderEntry(entry)).join("") || '<p class="empty">发送第一条消息开始。</p>'}
 			</section>
@@ -900,9 +903,10 @@ function shell(): string {
 					aria-controls="skill-list" placeholder="输入消息，$ 选择技能，Shift+Enter 换行"></textarea>
 				<div class="composer-actions">
 					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession ? "" : "disabled"}>${submitPending ? "发送中…" : running ? "排队发送" : "发送"}</button>
-					<button type="button" id="stop" ${running ? "" : "disabled"}>停止</button>
+					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
 					<span id="reply-status" role="status">${replyStatus()}</span>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
+					<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
 				${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
 				${draftStatus === "failed" && canSend() ? '<button type="button" id="retry-draft-save">重试保存</button>' : ""}
 				<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : draftStatus === "failed" ? "草稿尚未保存" : ""}</span>
@@ -910,14 +914,14 @@ function shell(): string {
 			</form>
 		</main>
 	</div>
-	${sidebarOpen || activePanel || previewSession || searchOpen ? '<div class="drawer-backdrop" aria-hidden="true"></div>' : ""}
+	${sidebarOpen || activePanel || previewSession || (searchOpen && !searchSession) ? '<div class="drawer-backdrop" aria-hidden="true"></div>' : ""}
 	${
 		state.projectError
 			? `<div class="project-error">项目文件错误：${esc(state.projectError.message)} <button id="reload-project">重新读取</button></div>`
 			: ""
 	}
 	${previewSession ? renderPreview() : ""}
-	${searchOpen && !narrowLayout?.matches ? renderSearch() : ""}
+	${searchOpen && !searchSession && !narrowLayout?.matches ? renderSearch() : ""}
 	${activePanel ? renderPanel() : ""}
 </div>`;
 }
@@ -1003,16 +1007,21 @@ function highlighted(text: string, start: number, end: number): string {
 
 function renderSearch(): string {
 	const hits = searchResult?.hits ?? [];
-	return `<section class="session-search-panel" aria-label="会话搜索结果">
-		<header><strong>会话搜索</strong><button id="close-search">关闭</button></header>
+	const scoped = searchSession !== undefined;
+	return `<section class="session-search-panel${scoped ? " conversation-search-panel" : ""}" aria-label="${scoped ? "查找当前会话" : "会话搜索结果"}">
+		<header>${
+			scoped
+				? `<input id="conversation-search" type="text" aria-label="查找当前会话" maxlength="200" value="${esc(searchQuery)}" placeholder="查找当前会话正文">`
+				: "<strong>会话搜索</strong>"
+		}<button id="close-search">关闭</button></header>
 		${searchLoading ? '<p role="status">搜索中…</p>' : ""}
 		${searchError ? `<p role="alert">${esc(searchError)}</p>` : ""}
 		${searchResult?.unreadable ? `<p>${searchResult.unreadable} 个会话暂时无法读取</p>` : ""}
-		${!searchLoading && !searchError && !hits.length ? "<p>没有匹配的会话</p>" : ""}
+		${searchQuery.trim() && !searchLoading && !searchError && !hits.length ? `<p>${scoped ? "没有匹配的正文" : "没有匹配的会话"}</p>` : ""}
 		<ul>${hits
 			.map(
 				(hit, index) => `<li><button data-search-hit="${index}">
-			<strong>${esc(hit.title)}</strong><small>${hit.role === "user" ? "你" : hit.role === "assistant" ? "助手" : "标题"} · ${esc(hit.session.presetId)}</small>
+			${scoped ? "" : `<strong>${esc(hit.title)}</strong>`}<small>${hit.role === "user" ? "你" : hit.role === "assistant" ? "助手" : "标题"}${scoped ? "" : ` · ${esc(hit.session.presetId)}`}</small>
 			<span>${highlighted(hit.snippet, hit.matchStart, hit.matchEnd)}</span>
 		</button></li>`,
 			)
@@ -1549,19 +1558,27 @@ function insertSideChatReply(): void {
 
 function closeSearch(): void {
 	searchOpen = false;
+	if (searchSession) searchQuery = "";
+	searchSession = undefined;
 	searchVersion++;
 	searchRequest = undefined;
 	searchLoading = false;
 	if (searchTimer) clearTimeout(searchTimer);
 }
 
+function findInSession(): void {
+	if (!state.session || !canSend() || previewSession || activePanel || activeDrawer()) return;
+	if (!sameSession(searchSession, state.session)) updateSearch("", state.session);
+	appRoot.querySelector<HTMLInputElement>("#conversation-search")?.focus();
+}
+
 function requestSearch(cursor?: string): void {
-	if (!searchOpen || !state.projectId || state.status !== "open" || !control) return;
+	if (!searchOpen || !state.projectId || !canSend()) return;
 	const commandId = `navigation-${nextCommandId()}`;
 	searchRequest = { id: commandId, more: cursor !== undefined };
 	searchLoading = true;
 	searchError = undefined;
-	send({
+	const command = {
 		v: 1,
 		commandId,
 		controllerId,
@@ -1569,24 +1586,31 @@ function requestSearch(cursor?: string): void {
 		target: { kind: "workspace", projectId: state.projectId },
 		query: searchQuery.trim(),
 		cursor,
-	} satisfies GuiCommand);
+		session: searchSession,
+	} satisfies GuiCommand;
+	void awaitCommand(command, 120_000).then(result => {
+		if (!result && searchRequest?.id === commandId)
+			handleResult({ commandId, ok: false, code: "timeout", message: "未收到搜索结果，请重试" });
+	});
 	render();
 }
 
-function updateSearch(value: string): void {
+function updateSearch(value: string, session?: SessionKey): void {
 	navigationVersion++;
-	searchQuery = value;
 	closeSearch();
+	searchQuery = value;
+	searchSession = session;
 	previewCommand = undefined;
 	searchResult = undefined;
 	searchError = undefined;
+	searchOpen = session !== undefined;
 	if (value.trim()) {
 		searchOpen = true;
 		searchLoading = true;
 		const version = searchVersion;
 		searchTimer = setTimeout(() => {
 			if (version !== searchVersion) return;
-			if (state.status !== "open") {
+			if (!canSend()) {
 				searchLoading = false;
 				searchError = "连接尚未就绪，请重试";
 				render();
@@ -1622,7 +1646,8 @@ function openPreview(
 	} = {},
 ): void {
 	if (!state.projectId || state.status !== "open" || !control) return;
-	if (!options.direction) previewOpener = document.activeElement?.id || previewOpener;
+	if (!options.direction)
+		previewOpener = searchOpen && searchSession ? "find-in-session" : document.activeElement?.id || previewOpener;
 	navigationVersion++;
 	const commandId = `navigation-${nextCommandId()}`;
 	const cursor =
@@ -1746,6 +1771,7 @@ function updateSkillCursor(textarea: HTMLTextAreaElement): void {
 }
 
 function bind(): void {
+	appRoot.querySelector("#find-in-session")?.addEventListener("click", findInSession);
 	appRoot.querySelector("#toggle-sidebar")?.addEventListener("click", () => {
 		sidebarOpen = true;
 		render();
@@ -1789,37 +1815,36 @@ function bind(): void {
 			}
 		});
 	}
-	const search = appRoot.querySelector<HTMLInputElement>("#session-search");
-	search?.addEventListener("input", event => {
-		if (!(event as InputEvent).isComposing) updateSearch(search.value);
-	});
-	search?.addEventListener("compositionstart", () => {
-		composing = true;
-	});
-	search?.addEventListener("compositionend", () => {
-		composing = false;
-		renderPending = false;
-		updateSearch(search.value);
-	});
-	search?.addEventListener("keydown", event => {
-		if (event.isComposing || event.keyCode === 229) return;
-		if (event.key === "Enter") {
+	for (const search of appRoot.querySelectorAll<HTMLInputElement>("#session-search, #conversation-search")) {
+		const session = search.id === "conversation-search" ? searchSession : undefined;
+		const update = () => updateSearch(search.value, session);
+		search.addEventListener("input", event => {
+			if (!composing && !(event as InputEvent).isComposing) update();
+		});
+		search.addEventListener("compositionstart", () => {
+			composing = true;
+		});
+		search.addEventListener("compositionend", () => {
+			composing = false;
+			renderPending = false;
+			update();
+		});
+		search.addEventListener("keydown", event => {
+			if (event.isComposing || composing || event.keyCode === 229 || event.key !== "Enter") return;
 			event.preventDefault();
+			if (!searchQuery.trim()) return;
 			if (searchTimer) clearTimeout(searchTimer);
 			navigationVersion++;
-			searchOpen = !!searchQuery.trim();
+			searchOpen = true;
 			requestSearch();
-		} else if (event.key === "Escape") {
-			closeSearch();
-			previewCommand = undefined;
-			render();
-		}
-	});
+		});
+	}
 	appRoot.querySelector("#close-search")?.addEventListener("click", () => {
+		const restore = searchSession ? "#draft" : "#session-search";
 		closeSearch();
 		previewCommand = undefined;
 		render();
-		appRoot.querySelector<HTMLInputElement>("#session-search")?.focus();
+		appRoot.querySelector<HTMLElement>(restore)?.focus();
 	});
 	appRoot.querySelector("#search-more")?.addEventListener("click", () => requestSearch(searchResult?.cursor));
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-search-hit]")) {
@@ -2133,6 +2158,7 @@ function bind(): void {
 		if (!composing) submit();
 	});
 	appRoot.querySelector("#stop")?.addEventListener("click", () => {
+		if (!isRunning(state) || !canSend()) return;
 		const command = stopCommand(state, context());
 		if (command) send(command);
 	});
@@ -2177,9 +2203,33 @@ function bind(): void {
 void bootstrap();
 narrowLayout?.addEventListener("change", render);
 
+const shortcuts = {
+	find: (event: KeyboardEvent) =>
+		event.key.toLowerCase() === "f" &&
+		event.ctrlKey !== event.metaKey &&
+		(event.ctrlKey || event.metaKey) &&
+		!event.shiftKey &&
+		!event.altKey,
+	escape: (event: KeyboardEvent) =>
+		event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey,
+};
+
 window.addEventListener("keydown", event => {
 	if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229) return;
-	if (event.key === "Escape") {
+	if (
+		shortcuts.find(event) &&
+		!event.repeat &&
+		!activePanel &&
+		!previewSession &&
+		!activeDrawer() &&
+		state.session &&
+		canSend()
+	) {
+		event.preventDefault();
+		findInSession();
+		return;
+	}
+	if (shortcuts.escape(event) && !event.repeat) {
 		const selector = searchOpen
 			? "#close-search"
 			: activePanel
@@ -2192,6 +2242,25 @@ window.addEventListener("keydown", event => {
 		if (selector) {
 			event.preventDefault();
 			appRoot.querySelector<HTMLElement>(selector)?.click();
+			return;
+		}
+		const target = event.target;
+		if (target instanceof Element && target.closest(".skill-menu")) {
+			event.preventDefault();
+			skillHidden = true;
+			render();
+			appRoot.querySelector<HTMLElement>("#draft")?.focus();
+			return;
+		}
+		if (
+			target instanceof Element &&
+			target.closest(".chat") &&
+			!target.closest(".interactions, [role=dialog], dialog, select, [contenteditable=true]") &&
+			isRunning(state) &&
+			canSend()
+		) {
+			event.preventDefault();
+			appRoot.querySelector<HTMLElement>("#stop")?.click();
 		}
 	}
 	const drawer = activeDrawer();

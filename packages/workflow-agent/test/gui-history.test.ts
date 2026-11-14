@@ -191,6 +191,25 @@ test("search across presets requires both workspace and manifest ownership", asy
 	}
 });
 
+test("scoped search finds saved body matches only in the selected session", async () => {
+	const first = await seedSession(() => [userMessage("交叉命中 第一份", 1)]);
+	const other = await seedSession(() => [userMessage("交叉命中 另一份", 2)]);
+	try {
+		await fs.copyFile(other.file, path.join(first.sessionDir, path.basename(other.file)));
+		const root = { sessionDir: first.sessionDir, blobRoots: [] };
+		const search = new SessionSearch();
+		const roots = [{ root, presetId: "default" }];
+		const key = { presetId: "default", sessionId: first.sessionId };
+		expect((await search.search(roots, "交叉命中")).hits).toHaveLength(2);
+		const result = await search.search(roots, "交叉命中", undefined, key);
+		expect(result.hits).toHaveLength(1);
+		expect(result.hits[0]).toMatchObject({ session: key, snippet: "交叉命中 第一份" });
+		expect((await search.search(roots, "另一份", undefined, key)).hits).toEqual([]);
+	} finally {
+		await Promise.all([cleanup(first), cleanup(other)]);
+	}
+});
+
 test("task fragments distinguish timestamps and survive transcript appends and compaction", async () => {
 	const seeded = await seedSession(() => [
 		userMessage("需求", 100),

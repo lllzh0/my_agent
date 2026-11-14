@@ -642,8 +642,23 @@ class WorkerWorkspace implements WorkspacePort {
 		return readTranscriptPage({ root: await this.#readableSessionRoot(key), key, cursor, match, sourceId });
 	}
 
-	async searchSessions(query: string, cursor?: string) {
+	async searchSessions(query: string, cursor?: string, session?: SessionKey) {
 		const activePreset = this.#presetId();
+		if (session) {
+			const root = await this.#readableSessionRoot(session);
+			return this.#search.search(
+				[
+					{
+						root,
+						presetId: session.presetId,
+						activeSessionId: session.presetId === activePreset ? this.#host.state.sessionId : undefined,
+					},
+				],
+				query,
+				cursor,
+				session,
+			);
+		}
 		const presets = (await listPresets(this.#host.state.home)).filter(preset => preset.status !== "invalid");
 		const ids = new Set([activePreset, ...presets.map(preset => preset.id)]);
 		return this.#search.search(

@@ -1,4 +1,4 @@
-import type { SessionSearchHit, SessionSearchPage, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
+import type { SessionKey, SessionSearchHit, SessionSearchPage, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
 import { digest, redact } from "../storage";
 import { listSessionFiles, readSearchEntries, sessionFileRevision, type SessionRoot } from "./history";
 
@@ -19,16 +19,24 @@ interface CachedTranscript {
 export class SessionSearch {
 	#cache = new Map<string, CachedTranscript>();
 
-	async search(roots: SearchRoot[], rawQuery: string, cursor?: string): Promise<SessionSearchPage> {
+	async search(
+		roots: SearchRoot[],
+		rawQuery: string,
+		cursor?: string,
+		session?: SessionKey,
+	): Promise<SessionSearchPage> {
 		const query = rawQuery.trim();
 		if (!query || query.length > 200) throw new Error("请输入 1 到 200 字的搜索词");
 		const pattern = new RegExp(RegExp.escape(query), "iu");
 		const files = (
 			await Promise.all(
-				roots.map(({ root, presetId, activeSessionId }) => listSessionFiles(root, presetId, activeSessionId)),
+				roots
+					.filter(root => !session || root.presetId === session.presetId)
+					.map(({ root, presetId, activeSessionId }) => listSessionFiles(root, presetId, activeSessionId)),
 			)
 		)
 			.flat()
+			.filter(({ summary }) => !session || summary.key.sessionId === session.sessionId)
 			.sort((a, b) => b.summary.updatedAt - a.summary.updatedAt || a.file.localeCompare(b.file));
 
 		const [previous, rawOffset] = cursor?.split("|") ?? [];
@@ -65,7 +73,7 @@ export class SessionSearch {
 					const match = pattern.exec(entry.text);
 					if (match) add(entry.text, match, entry);
 				}
-				if (before === count) {
+				if (!session && before === count) {
 					const match = pattern.exec(title);
 					if (match) add(title, match);
 				}
@@ -74,7 +82,7 @@ export class SessionSearch {
 				versions.push(`unreadable:${file}`);
 			}
 		}
-		const version = digest(JSON.stringify({ query, versions }));
+		const version = digest(JSON.stringify({ query, session, versions }));
 		if (cursor && (previous !== version || offset > count)) throw new Error("搜索记录已变化，请重新搜索");
 		return {
 			hits: hits.slice(0, PAGE_SIZE),

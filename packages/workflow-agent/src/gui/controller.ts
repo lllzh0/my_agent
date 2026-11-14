@@ -40,7 +40,7 @@ export interface WorkspacePort {
 	newSession(): Promise<void>;
 	activateSession(key: SessionKey): Promise<void>;
 	readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string): Promise<TranscriptPage>;
-	searchSessions(query: string, cursor?: string): Promise<SessionSearchPage>;
+	searchSessions(query: string, cursor?: string, session?: SessionKey): Promise<SessionSearchPage>;
 	selectPreset(presetId: string): Promise<void>;
 	jobs(): JobSummary[];
 	jobOutput(jobId: string, cursor?: number): { text: string; cursor: number; truncated: boolean };
@@ -219,7 +219,7 @@ export class GuiController {
 					page: await workspace.readSession(command.session, command.cursor, command.match, command.sourceId),
 				};
 			case "sessions.search":
-				return { search: await workspace.searchSessions(command.query, command.cursor) };
+				return { search: await workspace.searchSessions(command.query, command.cursor, command.session) };
 			case "sessions.new":
 				await workspace.newSession();
 				return undefined;

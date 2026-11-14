@@ -222,6 +222,7 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "workspace");
 			requireString(input, "query", "", 200);
 			optionalString(input, "cursor", "", MAX_ID_CHARS);
+			if (input.session !== undefined) requireSession(input, "");
 			break;
 		case "sessions.activate":
 			requireTarget(input, "workspace");

@@ -11,6 +11,7 @@ import {
 } from "linkedom";
 
 const session = { presetId: "fixture", sessionId: "session" };
+type TestKey = { key: string; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean; repeat?: boolean };
 const scope = { kind: "runtime", projectId: "project", generation: 1, ...session } as const;
 const job: JobSummary = { id: "job", command: "fixture job", status: "running", startedAt: 1 };
 const snapshot: GuiSnapshot = {
@@ -70,6 +71,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 	runInNewContext(script, {
 		window,
 		document,
+		Element: window.Element,
 		HTMLInputElement: window.HTMLInputElement,
 		HTMLTextAreaElement: window.HTMLTextAreaElement,
 		WebSocket: TestSocket,
@@ -130,8 +132,61 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		},
 		dispatch: (element: HTMLElement, event: string) =>
 			element.dispatchEvent(new window.Event(event, { bubbles: true, cancelable: true })),
+		keydown: (element: HTMLElement, options: TestKey) => {
+			const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), options);
+			element.dispatchEvent(event);
+			return event;
+		},
 	};
 }
+
+test("Escape closes overlays and leaves composition and approvals alone before stopping the active chat", () => {
+	const gui = workbench();
+	gui.control(true);
+	const escape = (selector: string, options: Omit<TestKey, "key"> = {}) =>
+		gui.keydown(gui.select(selector), { key: "Escape", ...options });
+	const stops = () => gui.commands.filter(command => command.type === "chat.stop");
+	gui.select("[data-panel=sidechat]").click();
+	escape("#side-input");
+	expect(gui.document.querySelector(".project-panel")).toBeNull();
+	escape("#draft", { isComposing: true });
+	escape(".interaction input.free-answer");
+	expect(stops()).toHaveLength(0);
+	escape("#draft", { repeat: true });
+	expect(stops()).toHaveLength(0);
+	escape("#draft");
+	expect(stops()).toHaveLength(1);
+});
+
+test("Ctrl or Cmd+F searches only the active session and locates saved matches", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.keydown(gui.select("#draft"), { key: "f", ctrlKey: true });
+	const input = gui.select<HTMLInputElement>("#conversation-search");
+	input.value = "旧正文";
+	gui.dispatch(input, "input");
+	gui.keydown(gui.select("#conversation-search"), { key: "Enter" });
+	const command = gui.commands.findLast(command => command.type === "sessions.search")!;
+	expect(command).toMatchObject({ type: "sessions.search", query: "旧正文", session });
+	const hit = {
+		session,
+		title: "旧会话",
+		entryId: "e",
+		role: "assistant",
+		revision: "revision",
+		snippet: "旧正文",
+		matchStart: 0,
+		matchEnd: 3,
+	};
+	gui.reply({ commandId: command.commandId, ok: true, data: { search: { hits: [hit], unreadable: 0 } } });
+	gui.select("[data-search-hit]").click();
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "sessions.read",
+		session,
+		match: { entryId: "e", query: "旧正文" },
+	});
+	expect(gui.commands.some(command => command.type === "sessions.activate")).toBe(false);
+});
 
 test("a gap requests replay from the last applied event and waits for the missing frame", () => {
 	const gui = workbench();

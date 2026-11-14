@@ -364,7 +364,7 @@ export type GuiCommand = GuiCommandMeta &
 				match?: TranscriptMatch;
 				sourceId?: string;
 		  }
-		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string }
+		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string; session?: SessionKey }
 		| { type: "sessions.new"; target: WorkspaceScope }
 		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }
 		| { type: "resources.read"; target: WorkspaceScope }

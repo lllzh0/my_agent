@@ -477,6 +477,30 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await cdp.evaluate(`document.querySelector("#close-preview")?.click()`);
 		pass("浏览器: 正文搜索定位且不激活会话");
 
+		await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+			key: "f", metaKey: true, bubbles: true, cancelable: true,
+		}))`);
+		await cdp.waitFor(`document.activeElement?.id === "conversation-search"`, 15_000, "Cmd+F 聚焦本会话查找");
+		await cdp.evaluate(`(() => {
+			const search = document.querySelector("#conversation-search");
+			search.value = "确认收到";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+		})()`);
+		await cdp.waitFor(
+			`document.querySelector(".conversation-search-panel [data-search-hit] mark")?.textContent === "确认收到"`,
+			15_000,
+			"本会话查找显示命中的正文",
+		);
+		await cdp.evaluate(`document.querySelector(".conversation-search-panel [data-search-hit]").click()`);
+		await cdp.waitFor(
+			`document.querySelector(".preview-transcript mark")?.textContent === "确认收到"
+				&& window.activeBeforeLocate === document.querySelector(".session.active")?.dataset.session`,
+			15_000,
+			"本会话查找定位到保存的消息并保持当前会话",
+		);
+		await cdp.evaluate(`document.querySelector("#close-preview").click()`);
+		pass("浏览器: Cmd+F 查询本会话并高亮定位正文");
+
 		await cdp.evaluate(`(() => {
 			const original = WebSocket.prototype.send;
 			let release;
@@ -914,7 +938,18 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	await cdp.evaluate(`document.querySelector("[data-remove-queued]").click()`);
 	await cdp.waitFor(`!document.querySelector(".message-queue")`, 15_000, "撤回后从服务端列表消失");
 	pass("浏览器: 运行中排队，收到回执后清空草稿并可撤回");
-	await cdp.evaluate(`document.querySelector("#stop").click()`);
+	await cdp.evaluate(`document.querySelector("[data-panel=sidechat]").click();
+		document.querySelector("#side-input").dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Escape", bubbles: true, cancelable: true,
+		}))`);
+	await cdp.waitFor(
+		`!document.querySelector(".project-panel") && document.querySelector("#stop:not([disabled])")`,
+		15_000,
+		"Esc 关闭旁问面板，主回答继续",
+	);
+	await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+		key: "Escape", bubbles: true, cancelable: true,
+	}))`);
 	const expected = `${bodyCount} === ${initialBodyCount + 1} && ${stoppedCount} === ${initialStoppedCount + 1}`;
 	await cdp.waitFor(
 		`document.querySelector("#stop[disabled]") && ${expected}`,
@@ -929,6 +964,7 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 		"刷新后恢复已停止的正文和提示",
 	);
 	pass("浏览器: 正文开始后停止，刷新后仍保留正文和中文提示");
+	pass("浏览器: Esc 优先关闭面板，并在聊天中停止回答");
 }
 
 async function startInstance(modelConfig: Config): Promise<{

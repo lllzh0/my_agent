@@ -745,6 +745,18 @@ button.primary {
 	justify-content: space-between;
 	gap: 0.5rem;
 }
+.conversation-search-panel {
+	position: static;
+	width: auto;
+	max-height: 35%;
+	flex-shrink: 0;
+	margin: 0.4rem 1rem;
+	box-shadow: none;
+}
+.conversation-search-panel input {
+	flex: 1;
+	min-width: 0;
+}
 .session-search-panel ul,
 .skill-menu ul {
 	list-style: none;
