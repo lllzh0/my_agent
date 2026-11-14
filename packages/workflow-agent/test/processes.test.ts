@@ -297,23 +297,47 @@ test("timeout finishes even when a detached descendant keeps the output pipes op
 	let descendant: Process | null = null;
 	try {
 		const fixture = join(home, "hold-pipe.ts");
-		// On Unix the leaf leaves the process group. On Windows the intermediate
-		// process exits so the live process tree no longer links the leaf to the job.
+		const forkScript = join(home, "hold-pipe-fork.ps1");
+		// On Unix the leaf leaves the process group, so a detached grandchild keeps
+		// the pipes while escaping every group kill. On Windows every Bun-spawned
+		// child dies with its Bun ancestor, so a PowerShell intermediate starts the
+		// leaf via CreateProcess with inherited handles and then exits, leaving the
+		// leaf's recorded parent pid outside the live tree that killTree walks.
+		await Bun.write(
+			forkScript,
+			`
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = '${process.execPath.replaceAll("'", "''")}'
+$psi.Arguments = '--no-env-file -e "await Bun.sleep(15000)"'
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$p = [System.Diagnostics.Process]::Start($psi)
+Write-Output "leafpid=$($p.Id)"
+`,
+		);
 		await Bun.write(
 			fixture,
 			`
 			import { spawn } from "node:child_process";
 			if (Bun.argv[2] === "fork") {
-				const leaf = spawn(process.execPath, ["--no-env-file", "-e", "await Bun.sleep(15000)"], {
-					detached: process.platform !== "win32", stdio: "inherit", windowsHide: true,
-				});
-				console.log(leaf.pid);
-				leaf.unref();
+				if (process.platform === "win32") {
+					const fork = Bun.spawn(
+						["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ${JSON.stringify(forkScript)}],
+						{ stdout: "inherit", stderr: "inherit", windowsHide: true },
+					);
+					if ((await fork.exited) !== 0) process.exit(1);
+				} else {
+					const leaf = spawn(process.execPath, ["--no-env-file", "-e", "await Bun.sleep(15000)"], {
+						detached: true, stdio: "inherit", windowsHide: true,
+					});
+					console.log(leaf.pid);
+					leaf.unref();
+				}
 			} else {
 				const fork = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "fork"], {
 					stdout: "inherit", stderr: "inherit", windowsHide: true,
 				});
-				if (await fork.exited !== 0) process.exit(1);
+				if ((await fork.exited) !== 0) process.exit(1);
 				console.log("ready");
 				await Bun.sleep(15000);
 			}
@@ -324,16 +348,21 @@ test("timeout finishes even when a detached descendant keeps the output pipes op
 		const job = await jobs.start(command, { timeoutMs });
 		for (let i = 0; i < timeoutMs / 10 && !jobs.output(job.id).text.includes("ready"); i++) await Bun.sleep(10);
 		const output = jobs.output(job.id).text.trim();
-		const pid = /^[1-9]\d*/.exec(output);
-		if (pid) descendant = Process.fromPid(Number(pid[0]));
-		assert.match(output, /^[1-9]\d*\r?\nready$/);
+		const pid = /^(?:leafpid=)?([1-9]\d*)/m.exec(output);
+		if (pid) descendant = Process.fromPid(Number(pid[1]));
+		assert.match(output, /^(?:leafpid=)?[1-9]\d*\r?\nready$/);
 		assert.ok(descendant);
 		const outcome = await Promise.race([jobs.wait(job.id), Bun.sleep(timeoutMs + 2000).then(() => undefined)]);
 		assert.equal(outcome?.status, "timed_out");
 		assert.ok(outcome?.endedAt);
 		assert.match(outcome.log, /命令输出管道未关闭/);
 	} finally {
-		descendant?.killTree(9);
+		if (descendant) {
+			descendant.killTree(9);
+			// Termination is asynchronous on Windows; the leaf's cwd handle keeps
+			// the temp home busy until the process object is actually signalled.
+			await descendant.waitForExit({ timeoutMs: 2000 });
+		}
 		await jobs.close();
 		await rm(home, { recursive: true, force: true });
 	}
