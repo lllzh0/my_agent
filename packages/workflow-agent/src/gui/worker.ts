@@ -352,25 +352,20 @@ class WorkerRuntime implements RuntimePort {
 					if (!selected && !access?.effectiveSkills().some(item => item.filePath === skill.filePath))
 						throw new Error("技能授权已失效，请重新调用");
 					if (decision.userTask) state.policy.setUserTask(decision.userTask);
-					const admission = this.#host.session.promptCustomMessage(
-						{
-							customType: SKILL_PROMPT_MESSAGE_TYPE,
-							content: built.message,
-							display: true,
-							details: built.details,
-							attribution: "user",
-						},
-						{
-							queueChipText: decision.text,
-							onPromptAdmitted: () => {
-								accepted = true;
-								if (this.#skillPreparation === preparation) this.#skillPreparation = undefined;
+					const receipt = await this.#actions.submitPrompt(decision.text, onPromptDispatched =>
+						this.#host.session.promptCustomMessage(
+							{
+								customType: SKILL_PROMPT_MESSAGE_TYPE,
+								content: built.message,
+								display: true,
+								details: built.details,
+								attribution: "user",
 							},
-						},
+							{ queueChipText: decision.text, onPromptDispatched },
+						),
 					);
-					const admitted = await admission;
-					accepted ||= admitted;
-					return { admitted };
+					accepted = receipt.admitted;
+					return receipt;
 				} catch (error) {
 					return { admitted: false, error: error instanceof Error ? error.message : String(error) };
 				} finally {

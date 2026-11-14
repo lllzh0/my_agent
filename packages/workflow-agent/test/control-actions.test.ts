@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { ProductActions } from "../src/control/actions";
+import type { ProductNotice } from "../src/control/interactions";
 import type { RunState } from "../src/runtime/state";
 import type { Job } from "../src/processes/supervisor";
 
 interface StubOptions {
-	prompt?: (text: string) => Promise<boolean>;
+	prompt?: AgentSession["prompt"];
 	isStreaming?: boolean;
 	hasAdmittedSubmission?: boolean;
 	goal?: { enabled: boolean; mode: "active" | "exiting" };
@@ -17,12 +18,14 @@ interface StubOptions {
 function stub(options: StubOptions = {}) {
 	const calls: string[] = [];
 	const abortCalls: { reason?: string }[] = [];
+	const notices: ProductNotice[] = [];
 	let streaming = options.isStreaming ?? false;
 	let admitted = options.hasAdmittedSubmission ?? false;
 	const session = {
-		prompt: async (text: string) => {
+		prompt: async (...args: Parameters<AgentSession["prompt"]>) => {
+			const [text] = args;
 			calls.push(`prompt:${text}`);
-			return options.prompt ? options.prompt(text) : true;
+			return options.prompt ? options.prompt(...args) : true;
 		},
 		abort: async (abortOptions: { reason?: string }) => {
 			abortCalls.push(abortOptions);
@@ -67,8 +70,11 @@ function stub(options: StubOptions = {}) {
 		startedAt: 0,
 		...job,
 	}));
-	const state = { jobs: { list: () => jobs } } as unknown as RunState;
-	return { actions: new ProductActions(state, session), calls, abortCalls, jobs };
+	const state = {
+		jobs: { list: () => jobs },
+		ui: { notify: (notice: ProductNotice) => notices.push(notice) },
+	} as unknown as RunState;
+	return { actions: new ProductActions(state, session), calls, abortCalls, jobs, notices };
 }
 
 test("empty submissions are not admitted and never reach the agent", async () => {
@@ -103,6 +109,27 @@ test("a rejected submission is not admitted and keeps its text and reason", asyn
 	expect(receipt.admitted).toBe(false);
 	expect(receipt.text).toBe("继续");
 	expect(receipt.error).toBe("会话仍在运行；先停止后再发送。");
+});
+
+test("a GUI submission is acknowledged at dispatch and reports a later failure separately", async () => {
+	const turn = Promise.withResolvers<boolean>();
+	const { actions, notices } = stub({
+		prompt: (_text, options) => {
+			options?.onPromptDispatched?.();
+			return turn.promise;
+		},
+	});
+	const submission = actions.submit({ text: "查资料", source: "gui" });
+	try {
+		expect(await Promise.race([submission, Bun.sleep(100).then(() => "未确认")])).toEqual({
+			admitted: true,
+			text: "查资料",
+		});
+	} finally {
+		turn.reject(new Error("运行期间出错"));
+	}
+	await turn.promise.catch(() => {});
+	expect(notices).toEqual([{ level: "error", message: "运行期间出错" }]);
 });
 
 test("stop pauses an active goal, aborts the main turn and reports running jobs", async () => {

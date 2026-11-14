@@ -365,6 +365,8 @@ export interface AgentOptions {
 
 export interface AgentPromptOptions {
 	toolChoice?: ToolChoice;
+	/** Called when this prompt starts its agent loop. */
+	onStarted?: () => void;
 }
 
 /** Buffered Cursor exec-channel tool result waiting to be emitted after the assistant message. */
@@ -2038,6 +2040,7 @@ export class Agent {
 
 				// Emit to listeners
 				this.#emit(event);
+				if (event.type === "agent_start") options?.onStarted?.();
 			}
 
 			// Handle any remaining partial message

@@ -441,6 +441,8 @@ export interface PromptOptions {
 	 * failed before admission still only settles through the returned promise.
 	 */
 	onPromptAdmitted?: () => void;
+	/** Called when a direct prompt starts its agent loop after session preparation. */
+	onPromptDispatched?: () => void;
 	/**
 	 * Called synchronously when this prompt enters the steer or follow-up queue,
 	 * just before onPromptAdmitted, with its hidden companions then the prompt.

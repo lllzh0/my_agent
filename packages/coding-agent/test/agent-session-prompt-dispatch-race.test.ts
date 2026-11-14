@@ -102,17 +102,24 @@ describe("AgentSession concurrent prompt dispatch", () => {
 			if (missing === "API key") vi.spyOn(modelRegistry, "getApiKey").mockResolvedValue(undefined);
 			const dropped: DroppedPrompt[] = [];
 			session.setPromptDropped(prompt => dropped.push(prompt));
+			let dispatched = false;
 			const image: ImageContent = {
 				type: "image",
 				mimeType: "image/png",
 				data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
 			};
 
-			await expect(session.prompt("/draft original draft\n[Image #1]  ", { images: [image] })).rejects.toThrow(
-				missing === "model" ? "No model selected" : "No API key found",
-			);
+			await expect(
+				session.prompt("/draft original draft\n[Image #1]  ", {
+					images: [image],
+					onPromptDispatched: () => {
+						dispatched = true;
+					},
+				}),
+			).rejects.toThrow(missing === "model" ? "No model selected" : "No API key found");
 			await session.waitForIdle();
 
+			expect(dispatched).toBe(false);
 			expect(dropped).toEqual([{ text: "/draft original draft\n[Image #1]  ", images: [image] }]);
 			expect(mock.calls).toEqual([]);
 			expect(session.messages).toEqual([]);

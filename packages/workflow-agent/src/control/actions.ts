@@ -1,6 +1,7 @@
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { RunState } from "../runtime/state";
+import { redact } from "../storage";
 
 /** Where a submission came from; only a real user/模型 surface may set the user task. */
 export type SubmissionSource = "user" | "gui" | "extension";
@@ -44,16 +45,34 @@ export class ProductActions {
 	}
 
 	async submit(input: ProductSubmission): Promise<SubmissionReceipt> {
-		if (!input.text.trim()) return { admitted: false, text: input.text, error: "消息为空" };
-		try {
-			const admitted = await this.#session.prompt(input.text, {
+		return this.submitPrompt(input.text, onPromptDispatched =>
+			this.#session.prompt(input.text, {
 				userInitiated: input.source !== "extension",
-			});
-			return { admitted, text: input.text };
-		} catch (error) {
-			// Keep the original text so the surface can restore the draft.
-			return { admitted: false, text: input.text, error: messageOf(error) };
-		}
+				throwOnDrop: true,
+				onPromptDispatched,
+			}),
+		);
+	}
+
+	/** Acknowledge when the session starts the turn. Keep any earlier failure in the receipt. */
+	async submitPrompt(text: string, start: (onDispatched: () => void) => Promise<boolean>): Promise<SubmissionReceipt> {
+		if (!text.trim()) return { admitted: false, text, error: "消息为空" };
+		const dispatched = Promise.withResolvers<SubmissionReceipt>();
+		let started = false;
+		const completion = (async (): Promise<SubmissionReceipt> => {
+			try {
+				const admitted = await start(() => {
+					started = true;
+					dispatched.resolve({ admitted: true, text });
+				});
+				return { admitted, text };
+			} catch (cause) {
+				const error = String(redact(messageOf(cause)));
+				if (started) this.#state.ui?.notify({ level: "error", message: error });
+				return { admitted: false, text, error };
+			}
+		})();
+		return Promise.race([dispatched.promise, completion]);
 	}
 
 	async stop(): Promise<RunStopResult> {

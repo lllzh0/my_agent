@@ -867,9 +867,10 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	await enterDraft(cdp, `${stopPrompt} (browser)`);
 	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
 	await cdp.waitFor(
-		`document.querySelector("#stop:not([disabled])") && ${bodyCount} === ${initialBodyCount + 1}`,
+		`document.querySelector("#stop:not([disabled])") && ${bodyCount} === ${initialBodyCount + 1}
+			&& document.querySelector("#draft")?.value === ""`,
 		15_000,
-		"正文元素显示了完整的已流出片段，且停止按钮可用",
+		"长回答输出时已清除发送草稿，正文可见且可以停止",
 	);
 	await cdp.evaluate(`document.querySelector("#stop").click()`);
 	const expected = `${bodyCount} === ${initialBodyCount + 1} && ${stoppedCount} === ${initialStoppedCount + 1}`;
@@ -1186,6 +1187,9 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 			"等待思考结束、正文已流出再停止",
 		);
 		if (visible.type !== "transcript.delta") throw new Error("缺少流式正文");
+		const stopSubmission = await client.waitResult(stopSubmit.commandId, 5_000);
+		if (!stopSubmission.ok) throw new Error(stopSubmission.message ?? "长回答提交失败");
+		pass("长回答仍在输出时已确认发送");
 		const visibleId = visible.payload.entries.find(entry => entry.text === stoppedText)?.id;
 		const reconnect = await ProtoClient.connect(socketUrl, token);
 		const partialSnapshot = await reconnect
@@ -1203,8 +1207,6 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		pass("重连快照保留正在输出的正文");
 		const stopping = await request(client, { type: "chat.stop", target: runtime });
 		if (!stopping.ok) throw new Error(stopping.message ?? "chat.stop 失败");
-		const stopSubmission = await client.waitResult(stopSubmit.commandId);
-		if (!stopSubmission.ok) throw new Error(stopSubmission.message ?? "停止用例提交失败");
 		await client.waitEvent(
 			event =>
 				event.seq > running.seq &&
