@@ -48,6 +48,7 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 3. 用真实项目会话验收手动收录片段、聚合预览与返回阅读位置，再评估模型辅助分类。
 4. GUI 内预设交接目前返回 `restart_required`；worker 意外退出时关闭服务，未自动恢复。侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 属后续独立范围。
 5. Windows stdio MCP 隔离、依赖重装后的 Low 标签、真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
+6. zcode GUI 参考吸收（2026-11-14 调研）：录制回放式 e2e 夹具（同批修复停止丢正文）、对照 v4 恢复三规则核查事件流失序路径、Esc 语义过滤 + 快捷键表化、busy 队列服务端权威；Gen UI（Codex intelligent UI 对应物，zcode 称 Gen UI）按 MVP 分期立项。清单与设计见 [zcode 参考调研](docs/verification/local-gui-zcode-reference-2026-11-14.md)。
 
 ## 开发约束
 
