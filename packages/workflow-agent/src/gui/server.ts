@@ -42,7 +42,7 @@ export interface GuiServer {
 
 type ClientMessage =
 	| { type: "command"; command: unknown }
-	| { type: "resume"; cursor: unknown }
+	| { type: "resume"; cursor: unknown; epoch?: unknown }
 	| { type: "answer"; requestId: unknown; answer: unknown; scope?: unknown }
 	| { type: "takeControl" };
 
@@ -344,7 +344,8 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 						return;
 					}
 					if (message.type === "resume") {
-						const cursor = typeof message.cursor === "number" ? message.cursor : -1;
+						const correctEpoch = message.epoch === undefined || message.epoch === events.epoch;
+						const cursor = correctEpoch && typeof message.cursor === "number" ? message.cursor : -1;
 						const replay = events.resume(cursor);
 						if (replay.kind === "snapshot")
 							await sendSnapshot(socket).catch(() => socket.close(1011, "快照失败"));

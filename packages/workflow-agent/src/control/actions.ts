@@ -1,4 +1,5 @@
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { RunState } from "../runtime/state";
 import { redact } from "../storage";
@@ -9,6 +10,7 @@ export type SubmissionSource = "user" | "gui" | "extension";
 export interface ProductSubmission {
 	text: string;
 	source: SubmissionSource;
+	onQueued?: (messages: readonly AgentMessage[]) => void;
 }
 
 /**
@@ -49,6 +51,7 @@ export class ProductActions {
 			this.#session.prompt(input.text, {
 				userInitiated: input.source !== "extension",
 				throwOnDrop: true,
+				...(input.onQueued ? { streamingBehavior: "followUp", onPromptQueued: input.onQueued } : {}),
 				onPromptDispatched,
 			}),
 		);

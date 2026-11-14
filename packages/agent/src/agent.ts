@@ -1343,6 +1343,15 @@ export class Agent {
 		this.#emitQueueChanged();
 	}
 
+	/** Remove a follow-up and its companions only while they still belong to the queue. */
+	removeQueuedFollowUp(messages: readonly AgentMessage[]): void {
+		const removed = new Set(messages);
+		if (this.#queuedMessageClaims.followUp?.messages.some(message => removed.has(message)))
+			this.#cancelQueuedMessagePreparation("followUp", true);
+		this.#followUpQueue = this.#followUpQueue.filter(message => !removed.has(message));
+		this.#emitQueueChanged();
+	}
+
 	/**
 	 * Install `followUp` as the pending follow-up queue (same claim handling as
 	 * {@link replaceQueue}) and append `promoted` to the steering queue, then notify

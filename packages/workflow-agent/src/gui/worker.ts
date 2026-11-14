@@ -18,6 +18,7 @@ import type {
 	ModelSummaryWire,
 	ProjectApplyCommandWire,
 	ProjectSnapshotWire,
+	QueuedMessage,
 	ResourceSummary,
 	RuntimeScope,
 	RuntimeSnapshot,
@@ -226,6 +227,7 @@ class WorkerRuntime implements RuntimePort {
 	readonly #host: Host;
 	readonly #scope: () => RuntimeScope;
 	readonly #actions: ProductActions;
+	readonly #queued = new WeakMap<AgentMessage, { view: QueuedMessage; messages: readonly AgentMessage[] }>();
 	#skillPreparation?: AbortController;
 	readonly #sidechat: SideChatService;
 	readonly #channel: WorkerChannel;
@@ -374,9 +376,37 @@ class WorkerRuntime implements RuntimePort {
 				}
 			}
 			case "prompt":
-				if (decision.userTask) this.#host.state.policy.setUserTask(decision.userTask);
-				return this.#actions.submit({ text: decision.text, source: "gui" });
+				return this.#actions.submit({
+					text: decision.text,
+					source: "gui",
+					onQueued: messages => {
+						const user = messages.findLast(message => message.role === "user");
+						if (user)
+							this.#queued.set(user, {
+								view: { id: crypto.randomUUID(), text: String(redact(decision.text)).slice(0, 1_000) },
+								messages,
+							});
+					},
+				});
 		}
+	}
+
+	queuedMessages(): QueuedMessage[] {
+		return this.#host.session.agent.peekFollowUpQueue().flatMap(message => {
+			const queued = this.#queued.get(message);
+			return queued ? [queued.view] : [];
+		});
+	}
+
+	removeQueuedMessage(id: string): boolean {
+		const agent = this.#host.session.agent;
+		for (const message of agent.peekFollowUpQueue()) {
+			const queued = this.#queued.get(message);
+			if (queued?.view.id !== id) continue;
+			agent.removeQueuedFollowUp(queued.messages);
+			return true;
+		}
+		return false;
 	}
 
 	async stop(): Promise<void> {
@@ -880,6 +910,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		plan: runtime.plan(),
 		permissions: runtime.permissions(),
 		jobs: workspace.jobs(),
+		queuedMessages: runtime.queuedMessages(),
 		...(runtime.goal() ? { goal: runtime.goal() } : {}),
 	});
 	emitRuntime = () => channel.event(workspace.scope(), "runtime", runtimeSnapshot());
@@ -996,6 +1027,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				if (!raw.message) break;
 				ensureTranscript();
 				const message = raw.message as AgentMessage;
+				if (message.role === "user") emitRuntime();
 				const key =
 					message.role === "assistant" && partial?.generation === workspace.generation
 						? partial.key
@@ -1012,12 +1044,18 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			}
 		}
 	});
+	const unsubscribeQueue = host.session.agent.onQueueChange(() =>
+		queueMicrotask(() => {
+			if (!closing) emitRuntime();
+		}),
+	);
 
 	let closing = false;
 	const shutdown = async (code = 0): Promise<void> => {
 		if (closing) return;
 		closing = true;
 		unsubscribe();
+		unsubscribeQueue();
 		interactions.broker?.close("closed");
 		try {
 			await host.dispose();

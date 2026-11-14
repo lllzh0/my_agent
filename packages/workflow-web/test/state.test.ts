@@ -135,9 +135,10 @@ test("appended transcript entries are deduplicated, replaced and scoped to the a
 			payload: { session: { presetId: "default", sessionId: "session-other" }, entries: [entry("x", "leak")] },
 		}),
 	);
-	expect(foreign).toBe(duplicated);
+	expect(foreign.transcript).toBe(duplicated.transcript);
+	expect(foreign.cursor).toBe(7);
 	const replaced = applyEvent(
-		duplicated,
+		foreign,
 		event({
 			type: "transcript.replace",
 			seq: 8,
@@ -171,11 +172,14 @@ test("notices are bounded and error events surface as errors", () => {
 	for (let index = 0; index < 60; index++)
 		state = applyEvent(
 			state,
-			event({ type: "notice", seq: 10 + index, payload: { message: `n${index}`, level: "info" } }),
+			event({ type: "notice", seq: state.cursor + 1, payload: { message: `n${index}`, level: "info" } }),
 		);
 	expect(state.notices).toHaveLength(50);
 	expect(state.notices.at(-1)?.message).toBe("n59");
-	const failed = applyEvent(state, event({ type: "error", seq: 100, payload: { code: "internal", message: "boom" } }));
+	const failed = applyEvent(
+		state,
+		event({ type: "error", seq: state.cursor + 1, payload: { code: "internal", message: "boom" } }),
+	);
 	expect(failed.notices.at(-1)).toMatchObject({ level: "error", message: "boom" });
 });
 
@@ -208,16 +212,16 @@ test("jobs events update the runtime job list", () => {
 		state,
 		event({
 			type: "jobs",
-			seq: 6,
+			seq: 5,
 			payload: { jobs: [{ id: "job-1", command: "bun test", status: "running", startedAt: 1 }] },
 		}),
 	);
 	expect(updated.runtime?.jobs).toHaveLength(1);
 	const stale = applyEvent(
 		updated,
-		event({ type: "jobs", seq: 7, target: { ...scope, generation: 1 }, payload: { jobs: [] } }),
+		event({ type: "jobs", seq: 6, target: { ...scope, generation: 1 }, payload: { jobs: [] } }),
 	);
-	expect(stale.cursor).toBe(7);
+	expect(stale.cursor).toBe(6);
 	expect(stale.runtime?.jobs).toEqual(updated.runtime?.jobs);
 });
 

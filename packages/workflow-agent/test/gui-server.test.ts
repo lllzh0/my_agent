@@ -249,6 +249,37 @@ test("a client applies events produced while its opening snapshot is captured", 
 	});
 });
 
+test("resume from another epoch or an expired cursor returns a fresh snapshot", async () => {
+	await withServer(async server => {
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+		try {
+			await client.next(frame => frame.type === "event");
+			client.socket.send(JSON.stringify({ type: "resume", epoch: "previous", cursor: server.events.cursor }));
+			const wrongEpoch = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			expect(wrongEpoch.type).toBe("snapshot");
+			expect(wrongEpoch.serverEpoch).toBe(server.events.epoch);
+
+			for (let i = 0; i < 513; i++)
+				server.events.publish({
+					v: 1,
+					serverEpoch: "worker",
+					seq: i + 1,
+					target: { kind: "workspace", projectId: "project-1" },
+					type: "notice",
+					payload: { message: "buffer window", level: "info" },
+				});
+			client.socket.send(JSON.stringify({ type: "resume", epoch: server.events.epoch, cursor: 0 }));
+			const expired = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "snapshot")
+			).event as GuiEvent;
+			expect(expired.seq).toBe(server.events.cursor);
+		} finally {
+			client.close();
+		}
+	});
+});
+
 test("an unauthenticated websocket is refused", async () => {
 	await withServer(async server => {
 		await expect(connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1"])).rejects.toThrow();

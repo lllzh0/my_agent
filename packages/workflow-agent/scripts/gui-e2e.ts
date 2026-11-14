@@ -29,6 +29,7 @@ import {
 
 import { saveConfig, type Config } from "../src/config/config";
 import { fixture } from "../test/helpers";
+import deepseekStreamShape from "../test/fixtures/deepseek-stream-shape.json";
 
 const repo = path.resolve(import.meta.dir, "../../..");
 const launcher = path.join(repo, "packages/workflow-agent/src/launcher.ts");
@@ -343,6 +344,29 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		evidence.steps.push({ name: "浏览器: 页面认证与连接", ok: true });
 		pass("浏览器: 页面认证与连接");
 
+		await cdp.evaluate(`(() => {
+			const original = WebSocket.prototype.send;
+			const watched = new WeakSet();
+			window.gapResumes = 0;
+			WebSocket.prototype.send = function(data) {
+				if (!watched.has(this)) {
+					watched.add(this);
+					const receive = this.onmessage;
+					this.onmessage = function(event) {
+						const frame = JSON.parse(event.data);
+						if (!window.gapDropped && frame.event?.type === "transcript.append"
+							&& frame.event.payload.entries.some(entry => entry.role === "user"
+								&& entry.text === "请用一句话确认收到。")) {
+							window.gapDropped = true;
+							return;
+						}
+						return receive.call(this, event);
+					};
+				}
+				if (JSON.parse(data).type === "resume") window.gapResumes++;
+				return original.call(this, data);
+			};
+		})()`);
 		const baseline =
 			(await cdp.evaluate<number>(`document.querySelectorAll(".entry.role-assistant .entry-text").length`)) ?? 0;
 		await cdp.evaluate(`(() => {
@@ -386,6 +410,13 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		);
 		evidence.steps.push({ name: "浏览器: 发送消息并收到回复", ok: true });
 		pass("浏览器: 发送消息并收到回复", "LOCAL_GUI_OK");
+		if (
+			!(await cdp.evaluate(`window.gapDropped && window.gapResumes === 1
+			&& [...document.querySelectorAll(".chat .role-user .entry-text")]
+				.filter(entry => entry.textContent.trim() === "请用一句话确认收到。").length === 1`))
+		)
+			throw new Error("缺号后未通过服务端重放补齐用户消息，或发生重复");
+		pass("浏览器: 丢弃一帧后主动重放，用户消息恢复且无重复");
 
 		await cdp.waitFor(
 			`document.querySelector(".session.active .session-badge.status-idle") !== null`,
@@ -872,6 +903,17 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 		15_000,
 		"长回答输出时已清除发送草稿，正文可见且可以停止",
 	);
+	await enterDraft(cdp, "浏览器待撤回的消息");
+	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+	await cdp.waitFor(
+		`document.querySelector(".message-queue")?.textContent.includes("浏览器待撤回的消息")
+			&& document.querySelector("#draft")?.value === ""`,
+		15_000,
+		"消息收到服务端入队确认后清空草稿",
+	);
+	await cdp.evaluate(`document.querySelector("[data-remove-queued]").click()`);
+	await cdp.waitFor(`!document.querySelector(".message-queue")`, 15_000, "撤回后从服务端列表消失");
+	pass("浏览器: 运行中排队，收到回执后清空草稿并可撤回");
 	await cdp.evaluate(`document.querySelector("#stop").click()`);
 	const expected = `${bodyCount} === ${initialBodyCount + 1} && ${stoppedCount} === ${initialStoppedCount + 1}`;
 	await cdp.waitFor(
@@ -977,6 +1019,50 @@ async function startInstance(modelConfig: Config): Promise<{
 const approvedFileContent = "gui fixture output\n";
 const stopPrompt = "GUI fixture: stop a pending reply";
 const stoppedText = "已经显示的正文。第二段也应保留。";
+const replayPrompt = "GUI fixture: replay observed OpenCode Go stream";
+// Keep observed timing and fragment lengths, but substitute synthetic text and omit provider metadata.
+function replayParts(entries: number[][], start: number): { delayMs: number; text: string }[] {
+	let offset = start;
+	return entries.map(([delayMs = 0, size = 0]) => ({
+		delayMs,
+		text: Array.from({ length: size }, () => String.fromCharCode(0x4e00 + offset++)).join(""),
+	}));
+}
+const replayReasoningParts = replayParts(deepseekStreamShape.reasoning, 0);
+const replayTextParts = replayParts(deepseekStreamShape.text, 1_000);
+const replayText = replayTextParts.map(part => part.text).join("");
+
+async function verifyStreamReplay(client: ProtoClient, runtime: ReturnType<typeof runtimeScopeOf>): Promise<void> {
+	const cursor = client.events.at(-1)?.seq ?? 0;
+	const submitted = await request(client, { type: "chat.submit", target: runtime, text: replayPrompt });
+	if (!submitted.ok) throw new Error(submitted.message ?? "流式回放请求未接纳");
+	const partial = await client.waitEvent(
+		event =>
+			event.seq > cursor &&
+			event.type === "transcript.delta" &&
+			event.payload.entries.some(
+				entry =>
+					entry.role === "assistant" &&
+					entry.text.length > 0 &&
+					entry.text.length < replayText.length &&
+					replayText.startsWith(entry.text),
+			),
+		10_000,
+		"等待回放中的部分正文",
+	);
+	const final = await client.waitEvent(
+		event =>
+			event.seq > partial.seq &&
+			event.type === "transcript.append" &&
+			event.payload.entries.some(entry => entry.role === "assistant" && entry.text === replayText),
+		10_000,
+		"等待回放结束后的完整正文",
+	);
+	await client.waitEvent(
+		event => event.seq > final.seq && event.type === "runtime" && event.payload.status === "idle",
+	);
+	pass("按真实响应间隔回放思考、正文和结束事件");
+}
 const jobCases = [
 	{ prompt: "GUI fixture: finish background job", marker: "GUI_JOB_DONE", seconds: 1, status: "succeeded" },
 	{ prompt: "GUI fixture: stop background job", marker: "GUI_JOB_STOP", seconds: 30, status: "cancelled" },
@@ -1005,6 +1091,11 @@ async function verifyToolApprovals(
 			"等待本地文件工具审批",
 		);
 		if (event.type !== "interaction") throw new Error("未收到审批请求");
+		const followUps = example.decision === "once" ? ["排队第一条", "排队第二条"] : [];
+		for (const text of followUps) {
+			const queued = await request(client, { type: "chat.submit", target: runtime, text });
+			if (!queued.ok) throw new Error(queued.message ?? "运行中无法接纳后续消息");
+		}
 		const output = path.join(workspace, example.file);
 		const readOutput = () =>
 			fs.readFile(output, "utf8").catch(error => {
@@ -1035,6 +1126,17 @@ async function verifyToolApprovals(
 		await client.waitEvent(
 			entry => entry.seq > result.seq && entry.type === "runtime" && entry.payload.status === "idle",
 		);
+		if (followUps.length) {
+			const posted = client.events.flatMap(entry =>
+				entry.seq > result.seq && entry.type === "transcript.append"
+					? entry.payload.entries
+							.filter(item => item.role === "user" && followUps.includes(item.text))
+							.map(item => item.text)
+					: [],
+			);
+			if (posted.join("\n") !== followUps.join("\n")) throw new Error("排队消息未在原回合后按顺序发送一次");
+			pass("后续消息按顺序发送且不重复");
+		}
 		const actual = await readOutput();
 		const expected = example.decision === "once" ? approvedFileContent : null;
 		if (actual !== expected)
@@ -1205,6 +1307,35 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 				`重连快照没有恢复正在输出的正文（${partialSnapshot.type === "snapshot" ? JSON.stringify({ status: partialSnapshot.payload.runtime?.status, expectedId: visibleId, entries: partialSnapshot.payload.transcript?.map(entry => [entry.id, entry.role, entry.streaming, entry.text.length]) }) : partialSnapshot.type}）`,
 			);
 		pass("重连快照保留正在输出的正文");
+		const queuedText = "这条排队消息将被撤回";
+		const queued = await request(client, { type: "chat.submit", target: runtime, text: queuedText });
+		if (!queued.ok) throw new Error(queued.message ?? "运行中无法排队");
+		const queueEvent = await client.waitEvent(
+			event =>
+				event.seq > running.seq &&
+				event.type === "runtime" &&
+				event.payload.queuedMessages?.some(item => item.text === queuedText) === true,
+			5_000,
+			"等待服务端队列状态",
+		);
+		if (queueEvent.type !== "runtime") throw new Error("缺少队列状态");
+		const queueId = queueEvent.payload.queuedMessages?.find(item => item.text === queuedText)?.id;
+		const queueObserver = await ProtoClient.connect(socketUrl, token);
+		const queuedSnapshot = await queueObserver
+			.waitEvent(event => event.type === "snapshot")
+			.finally(() => queueObserver.close());
+		if (
+			queuedSnapshot.type !== "snapshot" ||
+			!queuedSnapshot.payload.runtime?.queuedMessages?.some(item => item.id === queueId)
+		)
+			throw new Error("重连快照未保留待发送消息");
+		const removed = await request(client, { type: "chat.queue.remove", target: runtime, queueId });
+		if (!removed.ok) throw new Error(removed.message ?? "撤回排队消息失败");
+		await client.waitEvent(
+			event => event.seq > queueEvent.seq && event.type === "runtime" && event.payload.queuedMessages?.length === 0,
+			5_000,
+			"等待排队消息撤回",
+		);
 		const stopping = await request(client, { type: "chat.stop", target: runtime });
 		if (!stopping.ok) throw new Error(stopping.message ?? "chat.stop 失败");
 		await client.waitEvent(
@@ -1232,7 +1363,11 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		);
 		if (!stoppedEntries.some(entry => entry.id === visibleId && entry.text === stoppedText))
 			throw new Error("停止事件没有保留已流出的正文");
+		if (stoppedEntries.some(entry => entry.role === "user" && entry.text === queuedText))
+			throw new Error("已撤回的消息进入了会话");
+		pass("服务端接收并撤回排队消息");
 		pass("停止主回答后保留已流出的正文");
+		await verifyStreamReplay(client, runtime);
 
 		client.close();
 		client = await ProtoClient.connect(socketUrl, token);
@@ -1445,6 +1580,20 @@ try {
 					{ content: "已经显示的正文。" },
 					{ content: "第二段也应保留。" },
 				],
+			};
+		if (text?.includes(replayPrompt))
+			return {
+				timedStream: [
+					...replayReasoningParts.map(({ delayMs, text }) => ({
+						delayMs,
+						delta: { reasoning_content: text },
+					})),
+					...replayTextParts.map(({ delayMs, text }) => ({
+						delayMs,
+						delta: { content: text },
+					})),
+				],
+				finishDelayMs: deepseekStreamShape.finishDelayMs,
 			};
 		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
 		const job = jobCases.find(item => text?.includes(item.prompt));

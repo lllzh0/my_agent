@@ -397,6 +397,35 @@ button.primary {
 .notice-success {
 	color: var(--ok);
 }
+.message-queue {
+	flex-shrink: 0;
+	max-height: 25vh;
+	overflow: auto;
+	border-top: 1px solid var(--border);
+	padding: 0.65rem 1rem;
+}
+
+.message-queue ul {
+	display: grid;
+	gap: 0.35rem;
+	margin: 0.4rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.message-queue li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+}
+
+.message-queue li span {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .composer {
 	border-top: 1px solid var(--border);
 	background: var(--panel);

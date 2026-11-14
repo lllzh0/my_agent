@@ -42,6 +42,7 @@ beforeAll(async () => {
 function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]])) {
 	const { window, document } = parseHTML('<html><body><div id="app"></div></body></html>');
 	const commands: GuiCommand[] = [];
+	const resumes: { cursor: number; epoch?: string }[] = [];
 	const timers = new Map<() => void, number>();
 	let socket: TestSocket;
 	let seq = 0;
@@ -56,8 +57,9 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		}
 
 		send(data: string) {
-			const frame = JSON.parse(data) as { command?: GuiCommand };
+			const frame = JSON.parse(data) as { command?: GuiCommand; type?: string; cursor: number; epoch?: string };
 			if (frame.command) commands.push(frame.command);
+			if (frame.type === "resume") resumes.push({ cursor: frame.cursor, epoch: frame.epoch });
 		}
 
 		receive(frame: unknown) {
@@ -87,10 +89,14 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		clearTimeout: (callback: () => void) => timers.delete(callback),
 	});
 
-	function emit<T extends GuiEvent["type"]>(type: T, payload: Extract<GuiEvent, { type: T }>["payload"]) {
+	function emit<T extends GuiEvent["type"]>(
+		type: T,
+		payload: Extract<GuiEvent, { type: T }>["payload"],
+		cursor = ++seq,
+	) {
 		socket.receive({
 			type: "event",
-			event: { v: 1, serverEpoch: "epoch", seq: ++seq, target: scope, type, payload },
+			event: { v: 1, serverEpoch: "epoch", seq: cursor, target: scope, type, payload },
 		});
 	}
 
@@ -103,6 +109,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 	emit("snapshot", snapshot);
 	return {
 		commands,
+		resumes,
 		document,
 		emit,
 		select,
@@ -125,6 +132,29 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 			element.dispatchEvent(new window.Event(event, { bubbles: true, cancelable: true })),
 	};
 }
+
+test("a gap requests replay from the last applied event and waits for the missing frame", () => {
+	const gui = workbench();
+	gui.control(true);
+	const frame = (id: string) => ({ session, entries: [{ id, role: "assistant" as const, at: 1, text: id }] });
+	gui.emit("transcript.append", frame("six"), 3);
+	gui.emit("transcript.append", frame("six"), 3);
+	expect(gui.resumes).toEqual([{ epoch: "epoch", cursor: 1 }]);
+	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(0);
+	gui.emit("transcript.append", frame("five"), 2);
+	gui.emit("transcript.append", frame("six"), 3);
+	gui.emit("transcript.append", frame("five"), 2);
+	expect(
+		[...gui.document.querySelectorAll(".transcript .entry-text")].map(entry => entry.textContent?.trim()),
+	).toEqual(["five", "six"]);
+	gui.emit("transcript.append", frame("gap again"), 5);
+	expect(gui.resumes).toEqual([
+		{ epoch: "epoch", cursor: 1 },
+		{ epoch: "epoch", cursor: 3 },
+	]);
+	gui.emit("snapshot", { ...snapshot, cursor: 5, transcript: frame("snapshot").entries }, 5);
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("snapshot");
+});
 
 test("streaming updates leave input elements intact and full renders retain unsent drafts", () => {
 	const gui = workbench();

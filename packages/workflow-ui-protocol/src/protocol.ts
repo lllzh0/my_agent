@@ -168,6 +168,11 @@ export interface WorkspaceSnapshot {
 	models?: ModelSummaryWire[];
 }
 
+export interface QueuedMessage {
+	id: string;
+	text: string;
+}
+
 export interface RuntimeSnapshot {
 	scope: RuntimeScope;
 	session: SessionKey;
@@ -177,6 +182,7 @@ export interface RuntimeSnapshot {
 	plan: boolean;
 	permissions: ApprovalMode;
 	jobs: JobSummary[];
+	queuedMessages?: QueuedMessage[];
 	goal?: GoalSnapshot;
 	outcome?: SessionOutcome;
 }
@@ -375,6 +381,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "jobs.stop"; target: WorkspaceScope; jobId: string }
 		| { type: "presets.select"; target: WorkspaceScope; presetId: string }
 		| { type: "chat.submit"; target: RuntimeScope; text: string }
+		| { type: "chat.queue.remove"; target: RuntimeScope; queueId: string }
 		| { type: "chat.stop"; target: RuntimeScope }
 		| { type: "goal.read"; target: RuntimeScope }
 		| { type: "goal.pause"; target: RuntimeScope }

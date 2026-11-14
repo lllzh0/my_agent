@@ -33,6 +33,7 @@ import {
 	projectProgress,
 	projectReadCommand,
 	readSessionCommand,
+	removeQueuedCommand,
 	sameSession,
 	selectModelCommand,
 	setPermissionsCommand,
@@ -183,6 +184,30 @@ async function bootstrap(): Promise<void> {
 	}
 }
 
+let replay: { through: number; timer: ReturnType<typeof setTimeout> } | undefined;
+
+function finishReplay(): void {
+	if (!replay) return;
+	clearTimeout(replay.timer);
+	replay = undefined;
+}
+
+function requestReplay(seq: number): void {
+	const current = socket;
+	if (!current || current.readyState !== WebSocket.OPEN) return;
+	if (replay) {
+		replay.through = Math.max(replay.through, seq);
+		return;
+	}
+	replay = { through: seq, timer: setTimeout(() => current.close(4000, "事件恢复超时"), 5_000) };
+	try {
+		current.send(JSON.stringify({ type: "resume", epoch: state.epoch ?? "", cursor: state.cursor }));
+	} catch {
+		current.close(4000, "事件恢复失败");
+	}
+	render();
+}
+
 function connect(): void {
 	state = { ...state, status: "connecting" };
 	render();
@@ -200,6 +225,7 @@ function connect(): void {
 	};
 	current.onclose = event => {
 		if (socket !== current) return;
+		finishReplay();
 		control = undefined;
 		delete appRoot.dataset.readonly;
 		for (const resolve of pendingResults.values()) resolve(undefined);
@@ -241,9 +267,16 @@ function receive(raw: unknown): void {
 	}
 	if (frame.type === "event") {
 		const event = frame.event as Parameters<typeof applyEvent>[1];
+		if (event.type !== "snapshot" && (event.serverEpoch !== state.epoch || event.seq > state.cursor + 1)) {
+			requestReplay(event.seq);
+			return;
+		}
 		const eventType = event.type;
 		const next = applyEvent(state, event);
 		const changed = next !== state;
+		const recovered = !!replay && changed && (event.type === "snapshot" || next.cursor >= replay.through);
+		if (recovered) finishReplay();
+		const transcriptChanged = next.transcript !== state.transcript;
 		if (next.runtime?.scope.generation !== state.runtime?.scope.generation || next.epoch !== state.epoch) {
 			jobLog = undefined;
 			stoppingJobs.clear();
@@ -252,6 +285,7 @@ function receive(raw: unknown): void {
 		}
 		state = next;
 		if (!changed) return;
+		if (recovered && draftDirty && canSend()) scheduleDraftSave();
 		if (event.type === "interaction.settled") answerDrafts.delete(event.payload.requestId);
 		if (event.type === "snapshot") {
 			const pendingIds = new Set(state.pending.map(item => item.requestId));
@@ -264,7 +298,8 @@ function receive(raw: unknown): void {
 		}
 		if (eventType === "runtime") syncDraftFromServer();
 		if (eventType === "ui" && !draftDirty) syncDraftFromServer();
-		if (event.type === "transcript.delta" || event.type === "transcript.append") {
+		if (!recovered && (event.type === "transcript.delta" || event.type === "transcript.append")) {
+			if (!transcriptChanged) return;
 			if (renderLiveEntries(event.payload.entries)) return;
 		}
 		render();
@@ -316,10 +351,14 @@ function pushNotice(level: "info" | "warning" | "error" | "success", message: st
 }
 
 function canSend(): boolean {
-	return state.status === "open" && control === true && socket?.readyState === WebSocket.OPEN;
+	return !replay && state.status === "open" && control === true && socket?.readyState === WebSocket.OPEN;
 }
 
 function send(command: unknown): boolean {
+	if (replay) {
+		pushNotice("warning", "正在恢复消息，请稍后再操作。");
+		return false;
+	}
 	if (!socket || socket.readyState !== WebSocket.OPEN) {
 		pushNotice("error", "连接尚未就绪，命令未发送。");
 		return false;
@@ -811,7 +850,7 @@ function shell(): string {
 	<header class="topbar">
 		<button type="button" id="toggle-sidebar" aria-controls="session-sidebar" aria-expanded="${sidebarOpen}">会话</button>
 		<div class="brand">My Agent<span class="tag">本地工作台</span></div>
-		<div class="status status-${state.status}">${state.status === "open" ? "已连接" : state.status === "connecting" ? "连接中" : "已断开"}</div>
+		<div class="status status-${state.status}">${replay ? "正在恢复消息" : state.status === "open" ? "已连接" : state.status === "connecting" ? "连接中" : "已断开"}</div>
 		${state.project ? `<button id="project-capsule" class="project-capsule ${activePanel === "project" ? "active" : ""}">项目 · 已完成 ${progress.done}/${progress.total} · 关注 ${progress.focused} · 等你 ${progress.waiting}</button>` : ""}
 		<div class="panel-tabs top-tabs">${panelTabs()}</div>
 		${control === false ? `<span class="badge readonly-badge">只读</span><button id="take-control">接管控制</button>` : ""}
@@ -847,6 +886,14 @@ function shell(): string {
 			<button type="button" id="latest-message" ${hasNewMessages ? "" : "hidden"}>有新消息 · 回到最新</button>
 			${interactions ? `<section class="interactions" tabindex="-1">${interactions}</section>` : ""}
 			${notices ? `<section class="notices">${notices}</section>` : ""}
+			${
+				runtime?.queuedMessages?.length
+					? `<section class="message-queue" aria-label="待发送消息">
+				<strong>待发送 · ${runtime.queuedMessages.length}</strong>
+				<ul>${runtime.queuedMessages.map(item => `<li><span>${esc(item.text)}</span><button type="button" data-remove-queued="${esc(item.id)}" ${canSend() ? "" : "disabled"}>撤回</button></li>`).join("")}</ul>
+			</section>`
+					: ""
+			}
 			<form class="composer" id="composer">
 				${renderSkills()}
 		<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
@@ -2089,6 +2136,14 @@ function bind(): void {
 		const command = stopCommand(state, context());
 		if (command) send(command);
 	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-remove-queued]")) {
+		button.addEventListener("click", () => {
+			const queueId = button.dataset.removeQueued;
+			if (!queueId || !canSend()) return;
+			const command = removeQueuedCommand(state, queueId, context());
+			if (command) send(command);
+		});
+	}
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-decision]")) {
 		button.addEventListener("click", () => {
 			const requestId = button.dataset.request ?? "";

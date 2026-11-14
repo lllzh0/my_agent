@@ -120,7 +120,9 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 	if (event.serverEpoch !== state.epoch) {
 		if (event.type !== "snapshot") return state;
 	}
-	if (event.type !== "snapshot" && event.seq <= state.cursor) return state;
+	if (event.type !== "snapshot" && event.seq !== state.cursor + 1) return state;
+	if (event.type === "snapshot" && event.serverEpoch === state.epoch && event.payload.cursor < state.cursor)
+		return state;
 	const next: WorkbenchState = { ...state, epoch: event.serverEpoch, cursor: event.seq };
 	switch (event.type) {
 		case "snapshot":
@@ -130,7 +132,7 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 		case "resources":
 			return { ...next, resources: event.payload.resources };
 		case "transcript.append": {
-			if (state.session && !sameSession(state.session, event.payload.session)) return state;
+			if (state.session && !sameSession(state.session, event.payload.session)) return next;
 			// A finalized message updates the streamed entry with the same id.
 			return {
 				...next,
@@ -141,7 +143,7 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 			};
 		}
 		case "transcript.delta": {
-			if (state.session && !sameSession(state.session, event.payload.session)) return state;
+			if (state.session && !sameSession(state.session, event.payload.session)) return next;
 			return {
 				...next,
 				transcript: mergeEntries(
@@ -220,6 +222,16 @@ export function submitCommand(state: WorkbenchState, text: string, context: Comm
 	const scope = runtimeScope(state);
 	if (!scope || !text.trim()) return undefined;
 	return { ...meta(context), type: "chat.submit", target: scope, text };
+}
+
+export function removeQueuedCommand(
+	state: WorkbenchState,
+	queueId: string,
+	context: CommandContext,
+): GuiCommand | undefined {
+	const scope = runtimeScope(state);
+	if (!scope || !state.runtime?.queuedMessages?.some(item => item.id === queueId)) return;
+	return { ...meta(context), type: "chat.queue.remove", target: scope, queueId };
 }
 
 export function stopCommand(state: WorkbenchState, context: CommandContext): GuiCommand | undefined {

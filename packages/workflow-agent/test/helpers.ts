@@ -19,6 +19,8 @@ export interface WireReply {
 	call?: { name: string; arguments: unknown };
 	text?: string;
 	pendingStream?: readonly ({ reasoning_content: string } | { content: string })[];
+	timedStream?: readonly { delayMs: number; delta: { reasoning_content: string } | { content: string } }[];
+	finishDelayMs?: number;
 	delayMs?: number;
 	usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 }
@@ -99,6 +101,37 @@ export async function fixture(homeInsideWorkspace = false) {
 						content: reply?.text ?? (reviewing ? reviewReply : "LOCAL_PRODUCT_OK"),
 					};
 			const base = { id: "product", object: "chat.completion.chunk", created: 1, model: body.model };
+			if (reply?.timedStream) {
+				const encoder = new TextEncoder();
+				const frames = [
+					...reply.timedStream.map(({ delayMs, delta }) => ({
+						delayMs,
+						data: JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }),
+					})),
+					{
+						delayMs: reply.finishDelayMs ?? 0,
+						data: JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+					},
+					{ delayMs: 0, data: "[DONE]" },
+				];
+				const iterator = frames.values();
+				let cancelled = false;
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						async pull(controller) {
+							const next = iterator.next();
+							if (next.done) return controller.close();
+							const { delayMs, data } = next.value;
+							if (delayMs) await Bun.sleep(delayMs);
+							if (!cancelled) controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+						},
+						cancel() {
+							cancelled = true;
+						},
+					}),
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			}
 			if (reply?.pendingStream) {
 				const chunks = reply.pendingStream.map(part =>
 					new TextEncoder().encode(

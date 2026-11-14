@@ -13,6 +13,7 @@ import type {
 	ProjectSnapshotWire,
 	ResourceSummary,
 	RuntimeScope,
+	RuntimeSnapshot,
 	RuntimeStatus,
 	SessionKey,
 	SessionOutcome,
@@ -68,6 +69,8 @@ export interface RuntimePort {
 	permissions(): ApprovalMode;
 	goal(): GoalSnapshot | undefined;
 	submit(text: string): Promise<{ admitted: boolean; error?: string }>;
+	queuedMessages?(): NonNullable<RuntimeSnapshot["queuedMessages"]>;
+	removeQueuedMessage?(id: string): boolean;
 	stop(): Promise<void>;
 	pauseGoal(): Promise<void>;
 	dropGoal(): Promise<void>;
@@ -148,6 +151,7 @@ export class GuiController {
 							plan: runtime.plan(),
 							permissions: runtime.permissions(),
 							jobs: workspace.jobs(),
+							...(runtime.queuedMessages ? { queuedMessages: runtime.queuedMessages() } : {}),
 							...(runtime.goal() ? { goal: runtime.goal() } : {}),
 						},
 					}
@@ -267,6 +271,10 @@ export class GuiController {
 			}
 			case "chat.stop":
 				await runtime.stop();
+				return undefined;
+			case "chat.queue.remove":
+				if (!runtime.removeQueuedMessage) fail("unsupported", "当前运行不支持撤回排队消息");
+				if (!runtime.removeQueuedMessage(command.queueId)) fail("refused", "这条消息已开始发送或已撤回。");
 				return undefined;
 			case "goal.read": {
 				const goal = runtime.goal();
