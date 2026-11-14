@@ -245,6 +245,20 @@ export function newSessionCommand(state: WorkbenchState, context: CommandContext
 	return { ...meta(context), type: "sessions.new", target: { kind: "workspace", projectId: state.projectId } };
 }
 
+export function presetSelectCommand(
+	state: WorkbenchState,
+	presetId: string,
+	context: CommandContext,
+): GuiCommand | undefined {
+	if (!state.projectId || !presetId) return undefined;
+	return {
+		...meta(context),
+		type: "presets.select",
+		target: { kind: "workspace", projectId: state.projectId },
+		presetId,
+	};
+}
+
 export function activateSessionCommand(
 	state: WorkbenchState,
 	key: SessionKey,

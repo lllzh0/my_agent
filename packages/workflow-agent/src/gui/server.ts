@@ -11,6 +11,7 @@ import type {
 import { parseGuiAnswerFrame, parseGuiCommand } from "@my-agent/workflow-ui-protocol";
 import { GuiAuth, tokenFromProtocols } from "./auth";
 import { GuiEventStream, type StreamedEvent } from "./event-stream";
+import type { WorkerScopeInfo } from "./worker-protocol";
 
 /** The transport-facing subset of the worker; the real client and tests both implement it. */
 export interface GuiWorkerHandle {
@@ -20,6 +21,8 @@ export interface GuiWorkerHandle {
 	cancelInteraction(requestId: string): void;
 	onEvent(listener: (event: GuiEvent) => void): () => void;
 	close(): Promise<void>;
+	/** A supervising worker reports a replacement child here for epoch resets and re-snapshots. */
+	onRecovered?(listener: (scope: WorkerScopeInfo) => void): () => void;
 }
 
 export interface GuiServerOptions {
@@ -151,6 +154,24 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		else if (event.type === "interaction.settled") pendingInteractions.delete(event.payload.requestId);
 		events.publish(event);
 	});
+	// A replaced worker carries none of the old child's state: its pending
+	// interactions died with it, its events belong to a new epoch, and every
+	// connected browser must rebuild from a fresh snapshot instead of a stale
+	// cursor into the wiped event log.
+	const unsubscribeRecovered =
+		options.worker.onRecovered?.(scope => {
+			pendingInteractions.clear();
+			events.reset(Bun.randomUUIDv7());
+			events.publish({
+				v: 1,
+				serverEpoch: "worker",
+				seq: 0,
+				target: scope.workspace,
+				type: "notice",
+				payload: { level: "info", message: "GUI worker 已重新启动，会话状态已重建。" },
+			});
+			for (const socket of sockets) void sendSnapshot(socket);
+		}) ?? (() => {});
 	const webRoot = path.resolve(options.webRoot ?? path.join(import.meta.dir, "../../../workflow-web/dist"));
 	const webIndex = path.join(webRoot, "index.html");
 	const hasWeb = await Bun.file(webIndex).exists();
@@ -465,6 +486,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		async stop() {
 			unsubscribeStream();
 			unsubscribeWorker();
+			unsubscribeRecovered();
 			controller = undefined;
 			pendingInteractions.clear();
 			commandResults.clear();

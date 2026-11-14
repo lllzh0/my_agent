@@ -8,7 +8,8 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { startGuiServer, type GuiServer } from "./server";
-import { GuiWorkerClient, type WorkerSpawnOptions } from "./worker-client";
+import { type WorkerSpawnOptions } from "./worker-client";
+import { GuiWorkerSupervisor } from "./worker-supervisor";
 
 function optional(value: string | undefined): string | undefined {
 	const trimmed = value?.trim();
@@ -25,15 +26,17 @@ const preset = optional(process.env.MY_AGENT_GUI_PRESET);
 const resume = optional(process.env.MY_AGENT_GUI_RESUME);
 const permissions = permissionsOf(optional(process.env.MY_AGENT_GUI_PERMISSIONS));
 
-const worker = GuiWorkerClient.spawn({
-	home,
-	cwd,
-	...(preset ? { preset } : {}),
-	...(resume ? { resume } : {}),
-	light: process.env.MY_AGENT_GUI_LIGHT === "1",
-	demo: process.env.MY_AGENT_GUI_DEMO === "1",
-	plan: process.env.MY_AGENT_GUI_PLAN === "1",
-	...(permissions ? { permissions } : {}),
+const worker = new GuiWorkerSupervisor({
+	spawn: {
+		home,
+		cwd,
+		...(preset ? { preset } : {}),
+		...(resume ? { resume } : {}),
+		light: process.env.MY_AGENT_GUI_LIGHT === "1",
+		demo: process.env.MY_AGENT_GUI_DEMO === "1",
+		plan: process.env.MY_AGENT_GUI_PLAN === "1",
+		...(permissions ? { permissions } : {}),
+	},
 });
 let server: GuiServer | undefined;
 let stopping = false;
@@ -51,6 +54,8 @@ async function shutdown(code: number): Promise<void> {
 
 process.on("SIGTERM", () => void shutdown(0));
 process.on("SIGINT", () => void shutdown(0));
+// The supervisor recovers unexpected worker exits on its own; this fires only
+// when recovery is exhausted (or a replacement never became ready).
 worker.onExit(code => {
 	if (!stopping) {
 		process.stderr.write(

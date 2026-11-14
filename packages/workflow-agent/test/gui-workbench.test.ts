@@ -7,6 +7,7 @@ import {
 	type HTMLButtonElement,
 	type HTMLElement,
 	type HTMLInputElement,
+	type HTMLSelectElement,
 	type HTMLTextAreaElement,
 } from "linkedom";
 
@@ -472,4 +473,65 @@ test("a runtime generation switch during streaming drops the previous session's 
 	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
 	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("新会话流式");
 	expect(gui.document.body.textContent).not.toContain("旧会话正文");
+});
+
+function choose(gui: ReturnType<typeof workbench>, value: string): void {
+	// linkedom exposes select.value only through the selected option attribute.
+	const select = gui.select<HTMLSelectElement>("#preset-select");
+	for (const option of select.querySelectorAll("option")) {
+		if (option.getAttribute("value") === value) option.setAttribute("selected", "");
+		else option.removeAttribute("selected");
+	}
+	gui.dispatch(select, "change");
+}
+
+test("the runtime panel offers preset switching and a failed select reverts the choice", () => {
+	const gui = workbench();
+	gui.control(true);
+	const alphaSession = { presetId: "alpha", sessionId: "a1" };
+	gui.emit(
+		"snapshot",
+		{
+			...snapshot,
+			cursor: 9,
+			workspace: {
+				...snapshot.workspace,
+				presets: [
+					{ id: "alpha", label: "Alpha", light: false },
+					{ id: "legacy", label: "legacy", light: false },
+				],
+			},
+			runtime: {
+				...snapshot.runtime!,
+				scope: { ...scope, presetId: "alpha", sessionId: "a1", generation: 2 },
+				session: alphaSession,
+			},
+		},
+		9,
+	);
+	gui.select("[data-panel=runtime]").click();
+	const select = gui.select<HTMLSelectElement>("#preset-select");
+	expect(select.querySelectorAll("option")).toHaveLength(2);
+	expect(select.value).toBe("alpha");
+	choose(gui, "legacy");
+	const command = gui.commands.at(-1)!;
+	expect(command).toMatchObject({ type: "presets.select", presetId: "legacy" });
+	gui.reply({ commandId: command.commandId, ok: false, message: "预设不可用" });
+	expect(gui.select(".notices").textContent).toContain("预设不可用");
+	expect(gui.select<HTMLSelectElement>("#preset-select").value).toBe("alpha");
+	// A successful switch re-renders from the fresh scope once the server
+	// confirms and the replacement worker's snapshot lands.
+	choose(gui, "legacy");
+	const retry = gui.commands.at(-1)!;
+	gui.reply({ commandId: retry.commandId, ok: true, data: { preset: "legacy" } });
+	gui.emit(
+		"runtime",
+		{
+			...snapshot.runtime!,
+			scope: { ...scope, presetId: "legacy", sessionId: "a1", generation: 3 },
+			session: { presetId: "legacy", sessionId: "a1" },
+		},
+		10,
+	);
+	expect(gui.select<HTMLSelectElement>("#preset-select").value).toBe("legacy");
 });

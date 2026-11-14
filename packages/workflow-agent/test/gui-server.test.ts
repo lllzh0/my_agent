@@ -11,6 +11,7 @@ import type {
 	RuntimeScope,
 } from "@my-agent/workflow-ui-protocol";
 import { startGuiServer, type GuiServer, type GuiWorkerHandle } from "../src/gui/server";
+import type { WorkerScopeInfo } from "../src/gui/worker-protocol";
 import { applyEvent, initialState } from "../../workflow-web/src/state";
 
 const snapshot: GuiSnapshot = {
@@ -163,6 +164,49 @@ async function withServer(run: (server: GuiServer, worker: FakeWorker) => Promis
 		await run(server, worker);
 	} finally {
 		await server.stop();
+	}
+}
+
+/** Wraps a FakeWorker with the supervisor's recovery surface for server-side tests. */
+class RecoverableWorker {
+	readonly #inner: FakeWorker;
+	readonly #recovered = new Set<(scope: WorkerScopeInfo) => void>();
+
+	constructor(inner: FakeWorker) {
+		this.#inner = inner;
+	}
+
+	snapshot(): Promise<GuiSnapshot> {
+		return this.#inner.snapshot();
+	}
+
+	execute(command: GuiCommand): Promise<CommandResult> {
+		return this.#inner.execute(command);
+	}
+
+	answerInteraction(requestId: string, scope: RuntimeScope, answer: GuiInteractionAnswer): void {
+		this.#inner.answerInteraction(requestId, scope, answer);
+	}
+
+	cancelInteraction(requestId: string): void {
+		this.#inner.cancelInteraction(requestId);
+	}
+
+	onEvent(listener: (event: GuiEvent) => void): () => void {
+		return this.#inner.onEvent(listener);
+	}
+
+	close(): Promise<void> {
+		return this.#inner.close();
+	}
+
+	onRecovered(listener: (scope: WorkerScopeInfo) => void): () => void {
+		this.#recovered.add(listener);
+		return () => this.#recovered.delete(listener);
+	}
+
+	recover(scope: WorkerScopeInfo): void {
+		for (const listener of this.#recovered) listener(scope);
 	}
 }
 
@@ -660,4 +704,44 @@ test("the command result cache evicts the oldest entry beyond 128 and re-execute
 			client.close();
 		}
 	});
+});
+
+test("a supervising worker's recovery resets the epoch and re-snapshots connected sockets", async () => {
+	const inner = new FakeWorker();
+	const worker = new RecoverableWorker(inner);
+	const server = await startGuiServer({ worker });
+	try {
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+		try {
+			const initial = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			expect(initial.type).toBe("snapshot");
+			const firstEpoch = initial.serverEpoch;
+			worker.recover({
+				workspace: { kind: "workspace", projectId: "project-1" },
+				runtime: { kind: "runtime", projectId: "project-1", presetId: "legacy", sessionId: "s9", generation: 4 },
+			});
+			const notice = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "notice")
+			).event as GuiEvent;
+			const fresh = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "snapshot")
+			).event as GuiEvent;
+			expect(notice.serverEpoch).not.toBe(firstEpoch);
+			expect(notice.seq).toBe(1);
+			expect((notice.payload as { message: string }).message).toContain("已重新启动");
+			expect(fresh.serverEpoch).toBe(notice.serverEpoch);
+			// A subsequent broadcast rides the new epoch with a continuing cursor.
+			inner.emit(noticeEvent("after-recovery"));
+			const after = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "notice")
+			).event as GuiEvent;
+			expect(after.serverEpoch).toBe(notice.serverEpoch);
+			expect(after.seq).toBe(2);
+		} finally {
+			client.close();
+		}
+	} finally {
+		await server.stop();
+	}
 });
