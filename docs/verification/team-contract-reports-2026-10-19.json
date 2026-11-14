@@ -1,0 +1,121 @@
+{
+  "date": "2026-10-19",
+  "branch": "codex/team-scheduler-wait",
+  "testedTreeBaseCommit": "dbb98b9f38bf3ae01f8b819b5188cb1f81719879",
+  "uncommittedAtVerificationTime": true,
+  "git": {
+    "currentBatchCommitted": false,
+    "pushed": false,
+    "mainUnchangedAt": "c8b5ccbd10910d3fe41984c10f13e8c4861592cd"
+  },
+  "scope": [
+    "Optional bounded frozen assignment contract; existing member ID is the delegation ID; root todo remains independent",
+    "Structured self-reports using OMP canonical validator locally once; no automatic model repair calls; decider protocol unchanged",
+    "Compact report metadata on list/wait/parent notifications; full bounded report through team_read(id) and /team report ID",
+    "Explicit native/storage/preview truncation and evidence-based original length; missing length remains unknown",
+    "Clear prior delivery on manual/unread/descendant requeue; failed/cancelled pending delivery is partial; cold recovery without replay"
+  ],
+  "productTests": {
+    "command": "bun test test",
+    "cwd": "packages/workflow-agent",
+    "pass": 392,
+    "skip": 6,
+    "fail": 0,
+    "assertions": 2155,
+    "total": 398,
+    "files": 47,
+    "elapsed": "227.39s",
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-contract-final-tests.log",
+    "skippedTests": [
+      "the CLI auto mode passes the human task to a separate reviewer before sandbox execution",
+      "a sandboxed Git command can write metadata only with the explicit Git scope",
+      "sandboxed builds can use selected toolchain read roots and external output roots",
+      "real model bash calls use the macOS sandbox, including a state directory inside the workspace",
+      "local MCP uses the product sandbox and closing the host kills its descendants",
+      "closing an OMP product session stops its managed background shell"
+    ]
+  },
+  "check": {
+    "command": "bun run check",
+    "tools": [
+      "oxlint",
+      "oxfmt --check",
+      "tsgo --noEmit"
+    ],
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-contract-final-check.log"
+  },
+  "focusedTests": {
+    "pass": 58,
+    "fail": 0,
+    "assertions": 294,
+    "files": 8,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-contract-reviewed-targeted.log"
+  },
+  "review": {
+    "status": "pass",
+    "openFindings": 0,
+    "report": "/Users/ly/Desktop/my_agent/artifacts/team-contract-review.md",
+    "closedFindings": [
+      {
+        "priority": "P2",
+        "issue": "Prior complete report survived requeue until early budget rejection or queued cancellation",
+        "fix": "pendingDelivery used at every requeue entry; all pending group cancellations marked partial",
+        "evidence": "Manual followup, automatic coordinator recovery, unread messages and queued whole-group stop regressions"
+      },
+      {
+        "priority": "P2",
+        "issue": "Native executor truncation and original length were lost before host report validation",
+        "fix": "Carry SingleResult.truncated and outputMeta.charCount; never validate truncated tail as full report",
+        "evidence": "Native localhost report with 6000 newlines: truncation explicit, known original length preserved, invalid/partial, one member request"
+      }
+    ]
+  },
+  "intermediateVerification": {
+    "note": "A full run started before the review fixes and overlapped edits; it is not final-tree evidence. Its two observed failures were the queued followup boundaries now covered by the frozen final run.",
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-contract-before-review-fixes-full-tests.log"
+  },
+  "reuse": {
+    "dependenciesAdded": false,
+    "upstream": [
+      "@oh-my-pi/pi-coding-agent/tools/output-schema-validator.buildOutputValidator",
+      "@oh-my-pi/omptype/from-json-schema.fromJsonSchema",
+      "Existing runSubprocess structured:false and native conversation JSONL",
+      "Existing SQLite JSON member records and TUI data panel"
+    ]
+  },
+  "limits": [
+    "Schema validation does not verify facts, references or actual check execution",
+    "Contract is a task boundary instruction, not a new read sandbox",
+    "Contract/schema text adds prompt tokens; real quality, time, token or rework savings not measured",
+    "No live provider/search/MCP service calls or manual TUI acceptance",
+    "Six existing opt-in native sandbox tests skipped",
+    "No shared task claiming/dependencies, parallel writes, phase-two presets or historical report pagination",
+    "No separate disk-full/metadata-write-failure injection; existing missing-size information stays unknown"
+  ],
+  "productTree": {
+    "files": 150,
+    "algorithm": "SHA256 of UTF-8 json.dumps(relativePathToSha256Map, sort_keys=True, separators=(comma,colon))",
+    "sha256": "ed8b8380f0d73a1c4f26efaaf2529eefc3f8669ab962151bf4c515a5c6516033",
+    "snapshot": "/Users/ly/Desktop/my_agent/artifacts/team-contract-final-tree-hashes.json",
+    "unchangedDuringFinalTests": true
+  },
+  "sourceHashes": {
+    "packages/workflow-agent/src/collaboration/context.ts": "2d1cb24220aafaf0a4c8c8df89612a14c5508f4a63e9441a2121069e106f179d",
+    "packages/workflow-agent/src/collaboration/controller.ts": "0e350c1178a9ef26ec53c3036e0cf6c7b97c675246c880208ad264e224f23825",
+    "packages/workflow-agent/src/collaboration/reports.ts": "3118b88594ec6dc9889e843f4c20e37486eaada1870c5d31c13947ed04296233",
+    "packages/workflow-agent/src/collaboration/runner.ts": "b9294fa02a9e5178a536a5c625d7f12d2db89831fc20f2355070c61b385dbbbb",
+    "packages/workflow-agent/src/collaboration/store.ts": "e74678b7ad47893e5be27ab6bf642948f47dc9679ae161a3f56916a9b4077e9a",
+    "packages/workflow-agent/src/collaboration/tools.ts": "3f21f03bad81f7478e7935ec82ffc0c90b0b997c4ba00e5d5c74fa398c1b1a13",
+    "packages/workflow-agent/src/collaboration/types.ts": "e67856ef9ef4a9f6a839d474af09cd8fbad6aad18ec5f81dee2175ac05cebde6",
+    "packages/workflow-agent/src/prompts/collaboration/enabled.md": "ae800637f6c6e22747615bc6a60a52e1bc50e689417af628db334b44a5bfba1d",
+    "packages/workflow-agent/src/prompts/collaboration/tools.md": "5de7ee025172fc125586eac0555430e4635fd18b9c91e4cada90de2dda550514",
+    "packages/workflow-agent/src/prompts/collaboration/turn.md": "be9d9c2a64db4ede4fea5ed5ca91efda775ff0af5b1e9e98ee3e968174d587bf",
+    "packages/workflow-agent/src/tui/commands.ts": "5bbdb41bc7ecfccd1fa4cb91cdb7dbb69da1e6a87e7550cb0f202ef50414310e",
+    "packages/workflow-agent/src/tui/team.ts": "818202bcbb0c13c0aaec5b93c59bcbc1e0010175667cd7ea881d37e044c7e271",
+    "packages/workflow-agent/test/collaboration-report-host.test.ts": "f5a5a0ad06585fa91d0c222321f19457ac892e8f034990635e74d42cd36fc5dc",
+    "packages/workflow-agent/test/collaboration-reports.test.ts": "7d06ed91955b3e8a6c549e4b0219dcc175739c2ddc5f7cbee6e1c7b0bf2e4a7f",
+    "packages/workflow-agent/test/host-worker.ts": "3d816c3d93509a67dfe6504e4a44dc91faf559938f6d8462b49a31a3fac1a807"
+  }
+}

@@ -1,0 +1,177 @@
+{
+  "date": "2026-10-19",
+  "branch": "codex/team-scheduler-wait",
+  "testedTreeBaseCommit": "b23f3fb0fa4fa0a7a87bd94d300fab19bf6d22b4",
+  "uncommittedAtVerificationTime": true,
+  "git": {
+    "mainUnchangedAt": "c8b5ccbd10910d3fe41984c10f13e8c4861592cd",
+    "committed": false,
+    "pushed": false
+  },
+  "scope": [
+    "Dynamic work-conserving member scheduling using the native shared Semaphore",
+    "Root-only selected any/all waits, non-cancelling timeout and group/target-bound snapshot cursor",
+    "Legacy no-option wait and cancellation/cleanup/budget contracts retained"
+  ],
+  "productTests": {
+    "command": "bun test test",
+    "cwd": "packages/workflow-agent",
+    "pass": 364,
+    "skip": 6,
+    "fail": 0,
+    "assertions": 1989,
+    "total": 370,
+    "files": 43,
+    "elapsed": "223.61s",
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-scheduler-wait-final-tests.log",
+    "skippedTests": [
+      "the CLI auto mode passes the human task to a separate reviewer before sandbox execution",
+      "a sandboxed Git command can write metadata only with the explicit Git scope",
+      "sandboxed builds can use selected toolchain read roots and external output roots",
+      "real model bash calls use the macOS sandbox, including a state directory inside the workspace",
+      "local MCP uses the product sandbox and closing the host kills its descendants",
+      "closing an OMP product session stops its managed background shell"
+    ]
+  },
+  "check": {
+    "command": "bun run check",
+    "tools": [
+      "oxlint",
+      "oxfmt --check",
+      "tsgo --noEmit"
+    ],
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-scheduler-wait-final-check.log"
+  },
+  "review": {
+    "spec": "pass",
+    "quality": "pass",
+    "openFindings": 0,
+    "report": "/Users/ly/Desktop/my_agent/artifacts/team-scheduler-wait-review.md",
+    "resolvedFinding": "P2: objective replacement published a cancelled intermediate state before the group ID changed; move change notification to the public cancel or completed objective transition. Both waiting-coordinator and case-blocked queued target regressions failed before and passed after the fix."
+  },
+  "regressions": {
+    "schedulerRed": "/Users/ly/Desktop/my_agent/artifacts/team-scheduler-red.log",
+    "waitRed": "/Users/ly/Desktop/my_agent/artifacts/team-wait-red.log",
+    "groupChangeRed": "/Users/ly/Desktop/my_agent/artifacts/team-wait-group-change-red.log",
+    "groupChangeGreen": "/Users/ly/Desktop/my_agent/artifacts/team-wait-group-change-green.log",
+    "finalFocusedPass": 20,
+    "finalFocusedAssertions": 80,
+    "hostToolRoundTrip": "Actual native host, schema validation, IDs and cursor; localhost simulated model only"
+  },
+  "probe": {
+    "scope": "Real controller and SQLite with a controlled async runner, no model or network; single illustrative run, not a benchmark",
+    "before": {
+      "scope": "real Collaboration controller with controlled runner; no model or network",
+      "maxParallel": 2,
+      "timeline": [
+        {
+          "name": "A",
+          "event": "start",
+          "ms": 2
+        },
+        {
+          "name": "B",
+          "event": "start",
+          "ms": 2
+        },
+        {
+          "name": "C",
+          "event": "queued",
+          "ms": 12
+        },
+        {
+          "name": "A",
+          "event": "end",
+          "ms": 24
+        },
+        {
+          "name": "B",
+          "event": "end",
+          "ms": 204
+        },
+        {
+          "name": "C",
+          "event": "start",
+          "ms": 205
+        },
+        {
+          "name": "C",
+          "event": "end",
+          "ms": 346
+        }
+      ],
+      "idleSlotMs": 181,
+      "lateTaskWaitedForSlowBatch": true
+    },
+    "after": {
+      "scope": "real Collaboration controller with controlled runner; no model or network",
+      "maxParallel": 2,
+      "timeline": [
+        {
+          "name": "A",
+          "event": "start",
+          "ms": 2
+        },
+        {
+          "name": "B",
+          "event": "start",
+          "ms": 2
+        },
+        {
+          "name": "C",
+          "event": "queued",
+          "ms": 14
+        },
+        {
+          "name": "A",
+          "event": "end",
+          "ms": 27
+        },
+        {
+          "name": "C",
+          "event": "start",
+          "ms": 27
+        },
+        {
+          "name": "C",
+          "event": "end",
+          "ms": 168
+        },
+        {
+          "name": "B",
+          "event": "end",
+          "ms": 204
+        }
+      ],
+      "idleSlotMs": 0,
+      "lateTaskWaitedForSlowBatch": false
+    }
+  },
+  "isolation": {
+    "configDir": "../../private/tmp/team-scheduler-final-config",
+    "agentDir": "/private/tmp/team-scheduler-final-agent",
+    "nativesDir": "/private/tmp/team-scheduler-final-natives",
+    "personalConfigurationModified": false,
+    "realProviderRequests": false,
+    "remoteSearchOrMcpRequests": false
+  },
+  "limitations": [
+    "Real-model task quality, wall time and token savings are unverified",
+    "Six existing opt-in platform sandbox tests skipped",
+    "Cursor acknowledges latest persisted member turn/status, not every historical transition",
+    "Targeted wait snapshots exclude future members; group_changed/closed may still have cleanup pending",
+    "No long-running memory/load or real-provider cancellation test"
+  ],
+  "sourceSha256": {
+    "packages/workflow-agent/src/collaboration/controller.ts": "0a518ca0ac3f80e9f69b3b602c47b65735e724fe1bbefddcba9c081bef78c2e9",
+    "packages/workflow-agent/src/collaboration/wait.ts": "af42d20cf84154df6d4b32aa34fb7a51550638fd5283f2c7b2a9abcba5de68dd",
+    "packages/workflow-agent/src/collaboration/tools.ts": "d80c892e7252811420abef2ba5f64923a899e7d543f4cc3d9b6ff46983adf529",
+    "packages/workflow-agent/src/collaboration/types.ts": "1e4c1dc56632d5c61e4b6b98dd75c90128372beefa5e8204c775201ff818eef6",
+    "packages/workflow-agent/src/prompts/collaboration/tools.md": "3a802dfdf69c2879f53717d1db1f8df5d316cf7c5bae307ec3ba23eece08e39e",
+    "packages/workflow-agent/test/collaboration-scheduling.test.ts": "db4579afc2930aef3925e0d40b0ff966a15d8967717851471c692bf42f6557b3",
+    "packages/workflow-agent/test/collaboration-wait.test.ts": "e769a5cd47bdc23f7d5bad32b4606934aabfc68e27f9fb0c699e57adc773bf26",
+    "packages/workflow-agent/test/collaboration.test.ts": "8ef6e63b6d81ccf6bfbc7ec9212a1afc8037faef343f1ea775fb65507c5e40cb"
+  }
+}

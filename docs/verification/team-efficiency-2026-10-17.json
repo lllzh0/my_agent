@@ -1,0 +1,106 @@
+{
+  "date": "2026-10-17",
+  "status": "implemented_and_locally_verified_live_comparison_pending",
+  "branch": "codex/team-efficiency",
+  "baseCommit": "a0a22722a4",
+  "scope": "Improve collaboration state visibility, bounded member reports and evidence handoff. Preserve all existing uncommitted work.",
+  "runtime": { "bun": "1.3.14", "omp": "18.10.3", "platform": "macOS arm64" },
+  "observedBaseline": {
+    "source": "User-supplied result.txt and corresponding local root/member session records, before these changes",
+    "model": "opencode-go/deepseek-v4.1-flash",
+    "elapsedDefinition": "Root task user record to final root answer; includes tools and child waiting, not just model inference",
+    "tokenDefinition": "Root and child usage summed. Total includes cached tokens; uncached input plus output is shown separately. These are not subscription charges.",
+    "runs": [
+      { "task": "retry/redo investigation", "mode": "off", "elapsedMs": 127596, "requests": 18, "totalTokensIncludingCache": 607953, "uncachedInputPlusOutput": 58961 },
+      { "task": "retry/redo investigation", "mode": "auto", "elapsedMs": 332991, "requests": 51, "totalTokensIncludingCache": 2330357, "uncachedInputPlusOutput": 230261 },
+      { "task": "input/authorization investigation", "mode": "off", "elapsedMs": 526827, "requests": 52, "totalTokensIncludingCache": 4887138, "uncachedInputPlusOutput": 179042 },
+      { "task": "input/authorization investigation", "mode": "auto", "elapsedMs": 818975, "requests": 115, "totalTokensIncludingCache": 7349886, "uncachedInputPlusOutput": 491089 }
+    ],
+    "findings": [
+      "Three child runs exhausted their 24-request hard cap without final reports; 150 tool calls included one invalid-regex error, not a general read-tool failure.",
+      "The root repeated delegated investigation, and the second auto run dispatched late.",
+      "Off-mode schemas still advertised delegation tools even though controller execution refused them."
+    ],
+    "limitation": "One run per task/mode establishes these failures, not a general performance ranking."
+  },
+  "implementation": {
+    "reuse": ["OMP task.agentSoftRequestBudget overlay", "native budget notice and forced wrap-up", "existing team_send and store", "native exact tool-presentation restoration"],
+    "changes": [
+      "Synchronize root collaboration prompt and tool schemas at startup, human switch, session activation and before requests; preserve inspection and dispute handling while off.",
+      "Guide early bounded independent delegation, direct handling of small lookups, nonduplicated work and targeted late review.",
+      "Compute the native soft budget from remaining hard requests, reserving room for a racing prepared request and final report. Default remaining 24 gives notice 12 and stop 18; caps below 4 retain only the hard gate.",
+      "Actually remove tools for unstructured forced reports on providers without tool-choice support, then restore the enabled/mounted snapshot and original filesystem write restrictions.",
+      "Preserve the latest self-reported parent checkpoint, expose partial results and forward both fields to resumed coordinators."
+    ],
+    "newDependencies": false,
+    "hardRequestCapRaised": false,
+    "concurrencyRaised": false,
+    "childWriteOrShellAccessAdded": false
+  },
+  "checks": [
+    {
+      "command": "bun test packages/workflow-agent/test",
+      "exitCode": 0, "passed": 236, "skipped": 6, "failed": 0, "files": 29, "assertions": 1169,
+      "log": "team-efficiency-product-final.log",
+      "note": "Six existing opt-in real OS sandbox checks were skipped. Includes eight new product regressions; focused counts below overlap."
+    },
+    {
+      "command": "bun run check", "cwd": "packages/workflow-agent", "exitCode": 0,
+      "covers": ["oxlint", "oxfmt", "tsgo"], "log": "team-efficiency-check-final.log"
+    },
+    {
+      "command": "bun test packages/coding-agent/test/task/executor-report-tools.test.ts packages/coding-agent/test/task/executor-soft-budget.test.ts packages/coding-agent/test/task/executor-launch-startup.test.ts packages/coding-agent/test/task/executor-deferred-cleanup.test.ts packages/coding-agent/test/task/executor-result-acceptance.test.ts packages/coding-agent/test/task/executor-pass-through.test.ts packages/coding-agent/test/task/executor-wall-clock.test.ts",
+      "environment": "Task-owned PI_CODING_AGENT_DIR and XDG_CONFIG_HOME under /private/tmp",
+      "exitCode": 0, "passed": 68, "failed": 0, "files": 7, "assertions": 302,
+      "log": "team-efficiency-native.log"
+    },
+    {
+      "command": "bun test packages/coding-agent/test/task/executor-subagent-reminders.test.ts",
+      "environment": "Same isolated native-test configuration",
+      "exitCode": 0, "passed": 34, "failed": 0, "files": 1, "assertions": 126,
+      "log": "team-efficiency-native-reminders.log"
+    },
+    {
+      "command": "bun run check:types", "cwd": "packages/coding-agent", "exitCode": 0,
+      "log": "team-efficiency-native-types.log"
+    },
+    {
+      "command": "node_modules/.bin/oxlint packages/coding-agent/src/task/executor.ts packages/coding-agent/test/task/executor-report-tools.test.ts",
+      "exitCode": 0
+    },
+    {
+      "command": "node_modules/.bin/oxfmt --check packages/coding-agent/src/task/executor.ts packages/coding-agent/test/task/executor-report-tools.test.ts",
+      "exitCode": 0
+    }
+  ],
+  "regressionEvidence": {
+    "delegationAndBudget": { "before": "Six new behavior tests failed on exposed off-mode tools, missing bounded reports or missing partial information.", "redLog": "team-efficiency-red.log", "focusedGreenLog": "team-efficiency-focused.log" },
+    "immediateSwitch": { "before": "Human /team off without a model turn left delegation tools enabled.", "redLog": "team-efficiency-command-red.log", "greenLog": "team-efficiency-notify-green.log" },
+    "toolFreeReport": { "before": "OpenCode Go DeepSeek compatibility drops unsupported tool_choice; the wrap-up still exposed tools.", "redLog": "team-efficiency-tool-free-red.log", "greenLog": "team-efficiency-focused.log" },
+    "nestedNotification": { "before": "A resumed coordinator received completed status without its child's partial flag or checkpoint.", "redLog": "team-efficiency-notify-red.log", "greenLog": "team-efficiency-notify-green.log" },
+    "writeRestriction": { "before": "Two real-SDK regressions showed that restoring only tool names after wrap-up allowed previously refused filesystem writes.", "after": "Successful and failed reports preserve the mount partition and continue refusing filesystem writes.", "redLog": "team-efficiency-report-restore-red.log", "greenLog": "team-efficiency-report-restore-green.log" },
+    "goalFixtureTiming": "The first full run had 235 passes and one failed state assertion: the fixture sampled a completed goal while asynchronous retirement was still exiting. An isolated goal run passed. Replaced the fixture's single timer tick with a bounded wait for actual retirement; the final full run passes without changing goal production behavior."
+  },
+  "review": {
+    "status": "independent_review_completed_no_remaining_material_findings_in_scope",
+    "repaired": ["Preserve mounted tool partition and write restrictions after reports", "Forward partial and checkpoint to parent coordinators"],
+    "independentPassed": 12,
+    "additionalProbes": [
+      "Request caps 4, 5, 7, 8, 9 and 24 all stayed within limits and produced tool-free partial reports.",
+      "Human-selected instruction sentinel remained on actual model requests across off/auto; only the current collaboration state block was present."
+    ],
+    "boundary": "Review covered this efficiency increment, not the entire pre-existing dirty worktree. Cancellation and cleanup were also source-traced; no new live-provider cancellation trial."
+  },
+  "nextAcceptance": [
+    "Repeat the same two read-only prompts in fresh off/auto sessions using the same model, repo state and permissions; record actual member counts and whether every child returned usable findings.",
+    "Compare wall time and root-plus-child usage, separating cached tokens; ideally repeat each case three times and compare medians.",
+    "Assess supported findings, omissions and duplicate work as well as cost. Auto choosing no children for a small task is allowed.",
+    "Include a larger task with genuinely independent investigations before drawing conclusions about collaboration in general."
+  ],
+  "limitations": ["No post-change live-model performance claim", "No full upstream/Rust suite or cross-platform build", "No new human acceptance", "Checkpoint and partial report contents remain model claims requiring verification"],
+  "paidModelCalls": false,
+  "personalConfigModified": false,
+  "committed": false,
+  "pushed": false,
+  "artifacts": "Raw logs remain in the parent workspace artifacts directory outside the repository. Personal session bodies and credentials are not included."
+}

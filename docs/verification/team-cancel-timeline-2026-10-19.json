@@ -1,0 +1,133 @@
+{
+  "date": "2026-10-19",
+  "branch": "codex/team-scheduler-wait",
+  "testedTreeBaseCommit": "dbb98b9f38",
+  "uncommittedAtVerificationTime": true,
+  "git": {
+    "previousBatchCommit": "dbb98b9f38",
+    "currentBatchCommitted": false,
+    "pushed": false,
+    "mainUnchangedAt": "c8b5ccbd10910d3fe41984c10f13e8c4861592cd"
+  },
+  "scope": [
+    "Per-member/subtree stop using native cancellation and Semaphore waiter abort; other members and case gates preserved",
+    "Persistent atomic terminal notification receipts; stopped late gates do not reserve budget",
+    "SQLite lifecycle events with phases, current elapsed times, bounded pagination, old-database and unconfirmed-cleanup recovery",
+    "team_cancel, team_read timeline, /team stop ID and /team timeline ID; root/coordinator scope and off visibility"
+  ],
+  "productTests": {
+    "command": "bun test test",
+    "cwd": "packages/workflow-agent",
+    "pass": 378,
+    "skip": 6,
+    "fail": 0,
+    "assertions": 2077,
+    "total": 384,
+    "files": 45,
+    "elapsed": "227.16s",
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-cancel-timeline-final-tests.log",
+    "skippedTests": [
+      "the CLI auto mode passes the human task to a separate reviewer before sandbox execution",
+      "a sandboxed Git command can write metadata only with the explicit Git scope",
+      "sandboxed builds can use selected toolchain read roots and external output roots",
+      "real model bash calls use the macOS sandbox, including a state directory inside the workspace",
+      "local MCP uses the product sandbox and closing the host kills its descendants",
+      "closing an OMP product session stops its managed background shell"
+    ]
+  },
+  "check": {
+    "command": "bun run check",
+    "tools": [
+      "oxlint",
+      "oxfmt --check",
+      "tsgo --noEmit"
+    ],
+    "exitCode": 0,
+    "log": "/Users/ly/Desktop/my_agent/artifacts/team-cancel-timeline-final-check.log"
+  },
+  "review": {
+    "spec": "pass",
+    "quality": "pass",
+    "openFindings": 0,
+    "fixedP2": [
+      "budget-cancelled members must still join pending cleanup",
+      "late cancellation of an already-notified terminal run must not send its completion twice",
+      "cancelled native request gates must stop before reserving another logical call"
+    ],
+    "independentTests": {
+      "pass": 84,
+      "fail": 0,
+      "assertions": 481,
+      "files": 8
+    },
+    "extraProbes": {
+      "realNativeGate": {
+        "pass": 1,
+        "assertions": 3,
+        "logicalCallsAfterStop": 0,
+        "httpRequestsAfterStop": 0
+      },
+      "duplicateNotificationsAcross20MicrotaskGaps": []
+    },
+    "report": "/Users/ly/Desktop/my_agent/artifacts/team-cancel-timeline-review.md"
+  },
+  "regressions": {
+    "core": {
+      "pass": 44,
+      "fail": 0,
+      "assertions": 216,
+      "files": 6,
+      "log": "/Users/ly/Desktop/my_agent/artifacts/team-cancel-notify-gate-green.log"
+    },
+    "humanStopAndLegacyClose": {
+      "pass": 2,
+      "assertions": 9,
+      "log": "/Users/ly/Desktop/my_agent/artifacts/team-cancel-tui-fix.log"
+    },
+    "redLogs": [
+      "/Users/ly/Desktop/my_agent/artifacts/team-cancel-red.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-timeline-red.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-cancel-parent-notify-red.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-timeline-duration-reopen-red.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-cancel-host-red2.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-cancel-budget-cleanup-red.log",
+      "/Users/ly/Desktop/my_agent/artifacts/team-cancel-notify-gate-red.log"
+    ]
+  },
+  "isolation": {
+    "configDir": "../../private/tmp/team-cancel-final-config",
+    "agentDir": "/private/tmp/team-cancel-final-agent",
+    "nativesDir": "/private/tmp/team-cancel-final-natives",
+    "personalConfigurationModified": false,
+    "realProviderRequests": false,
+    "remoteSearchOrMcpRequests": false
+  },
+  "limitations": [
+    "Full suite includes localhost fake providers and controlled runner/session doubles; no live provider efficiency or cancellation acceptance",
+    "Six existing opt-in platform sandbox tests skipped",
+    "Human command routing verified with captured native UI callbacks; no manual terminal acceptance",
+    "Phases and timings reflect host observation points and wall clock, not provider timing",
+    "Timeline defaults to latest 50 events; old records do not gain fabricated history; event cursor, inbox cursor and wait snapshot cursor differ",
+    "Unconfirmed cleanup after restart is marked interrupted without automatic replay",
+    "Task contracts, structured results, parallel writes and Phase2 presets remain outside this batch"
+  ],
+  "sourceSha256": {
+    "packages/workflow-agent/src/collaboration/context.ts": "2d1cb24220aafaf0a4c8c8df89612a14c5508f4a63e9441a2121069e106f179d",
+    "packages/workflow-agent/src/collaboration/controller.ts": "c4f36f64812a3e2d0dcf3c8557fd4f93f135f60a2cbc57a7ce944fcc6b44f26f",
+    "packages/workflow-agent/src/collaboration/runner.ts": "952a39ad853647c0d444b5af201935c2049933e3b7cdb7963674fce09d55d969",
+    "packages/workflow-agent/src/collaboration/store.ts": "e74678b7ad47893e5be27ab6bf642948f47dc9679ae161a3f56916a9b4077e9a",
+    "packages/workflow-agent/src/collaboration/tools.ts": "0da0cf6eec5f7694d4704e1a755debb4794984297e014640b91abf3751f21427",
+    "packages/workflow-agent/src/collaboration/types.ts": "8df7105f254071fa0e40408bee67db7bc0581def16b8a43239aeecd25d110808",
+    "packages/workflow-agent/src/prompts/collaboration/tools.md": "17ab5b32ca22c9b8a15799588824d887e1822bb53d523aa7f37e4892736c2a8e",
+    "packages/workflow-agent/src/tui/commands.ts": "fbc7dfca03096a10bb359194d0b5de86b7695709e44a1672d2009b28ac5a306b",
+    "packages/workflow-agent/src/tui/team.ts": "6cf63a74c9400ad5ff09c53c8af1632cabe45d9f92853ed9ba462577da4e1d13",
+    "packages/workflow-agent/test/collaboration-cancel.test.ts": "96ef48ac6ccb5c93bab35b2dafc0846ec1ddb0c2b93d6cb863d81147fe03c9d3",
+    "packages/workflow-agent/test/collaboration-timeline.test.ts": "5be1d5225e3d93c1c674e9ef1241353e2399db3c9089314cd9c857e43243f71a",
+    "packages/workflow-agent/test/collaboration-state.test.ts": "f2e7f7dc9ee87422aa0c5cca1d0d426eada9eef8568908fdd6080c026fefa7fb",
+    "packages/workflow-agent/test/collaboration-runner.test.ts": "2414c92a8ae189742b4c4d8535acdea8661482628bb474008dd5f72672b7e5f8",
+    "packages/workflow-agent/test/collaboration.test.ts": "9cc3dda5ce28b40ceb8602eb34e736bd580f571ddda43cc231f0fa8811e6b97e",
+    "packages/workflow-agent/test/collaboration-efficiency.test.ts": "c2867b110639d67b6d15eb6ab14c7d48103ada978c2edfe02848fb1f96fd2f12",
+    "packages/workflow-agent/test/host-worker.ts": "6f5badb1c8159e67968236f7cacda8ac65bcb3f536bca67d0fa9cb3a890091fa"
+  }
+}
