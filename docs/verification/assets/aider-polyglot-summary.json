@@ -1,0 +1,24 @@
+{
+  "stamp": "full-py-js",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "thinking": "max",
+  "tries": 2,
+  "total": 83,
+  "attempted": 83,
+  "pass_first_attempt": 83,
+  "pass_final": 83,
+  "pass_rate_first": "100.0",
+  "pass_rate_final": "100.0",
+  "by_language": {
+    "javascript": {
+      "total": 49,
+      "passFirst": 49,
+      "passFinal": 49
+    },
+    "python": {
+      "total": 34,
+      "passFirst": 34,
+      "passFinal": 34
+    }
+  }
+}

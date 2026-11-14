@@ -23,6 +23,7 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 
 ## 最新验证与边界
 
+- Aider Polyglot 外部基准首轮（11-14，`win` 分支）。官方数据集 `7e0611e` 的 python 34 题 + javascript 49 题，产品 print 模式驱动（复刻 aider benchmark.py 语义：原始文件恢复、测试防作弊回拷、失败反馈最多 2 次尝试），模型 OpenCode Go `deepseek-v4.1-flash` 思考 `max`：**pass@1 = 83/83 = 100.0%，0 重试**，平均 97.2 s/题，4 并发墙钟约 50 分钟，907 次请求 0 错误。跑分器与结果在 `D:\bench-aider\`（仓库外），副本入 [assets](docs/verification/assets/aider-polyglot-run-bench.ts)。边界：不可与官方排行榜对比（对方为全集 5 语言 + 非 agentic diff 格式）；python+js 子集对本组合已饱和、无区分度；本机缺 go/rust/cpp/java 工具链；精确成本以 OpenCode Go 后台为准。外部基准路线（TB 2.0 → SWE-bench 100 题子集）见 [验证记录](docs/verification/aider-polyglot-2026-11-14.md)，Docker Desktop 安装需单独授权。
 - GUI worker 自动恢复与预设切换（11-14，`win` 分支）。新增监督层：worker 意外退出按指数退避有限次重拉（稳定期回满崩溃预算，启动即崩循环耗尽后才判永久死亡并关服务），服务端恢复时重置事件纪元、清待决审批并向全部浏览器推新快照——连接不断、未发草稿保留。GUI 预设切换落地：监督层拦截 `presets.select` 原地换出带新 preset 环境的 worker 子进程，快照合并全量预设列表，运行时面板由「需终端交接」提示改为真实选择器（失败提示并回退）。新增 9 项测试首跑全绿，GUI 组 109/109，完整 82 文件套件 **650 pass / 25 skip / 0 fail** 零回归，两包 check 通过。[验证记录](docs/verification/gui-worker-recovery-preset-2026-11-14.md)
 - GUI DOM 与快照并发测试补齐（11-14，`win` 分支）。服务端 4 项：3 socket 并发重快照叠加事件洪峰（逐 socket 断言恰好一次快照、三条事件无缺口无重复，靠「加入快照窗口前靠广播、窗口后靠重放」的机制在已连接 socket 上触发）、快照在途时 resume 让位不重复构建、epoch 重置恰好重试一次且新纪元游标归零、命令缓存 128 淘汰最旧重执行。DOM 3 项：IME 合成期间 shell 重建与增量更新一并延后、compositionend 单次冲刷最终态、流式中快照整帧替换 transcript 且保留未发草稿、generation 切换丢弃旧会话条目。新增 7 项首跑全绿，两文件 35/35 双遍稳定，GUI 组 9 文件 99/99，check 通过；产品代码零改动。[GUI 并发测试记录](docs/verification/gui-concurrency-tests-2026-11-14.md)
 - Windows 夹具与完整套件复核（11-14，`win` 分支）。`f86006df8a` 的可移植夹具在本机首次实机确认：commands 全量 20/20（含历史 undo mode 与扩展处理器预算两条失败所在的完整文件）、processes 全量 16/16 双遍稳定。期间新发现并修复一处夹具缺陷：探针实测 Bun 1.3.14 在 Windows 退出时会终止自己的直接子进程，旧夹具 bun→bun 链的叶子在 killTree 前已死亡，「detached 后代持有输出管道」场景此前在 win32 上从未真正执行 drainTimer 提示路径；win32 分支改为 PowerShell 中间层经 CreateProcess 句柄继承启动静默叶子后退出，POSIX setsid 机制不动，全部断言保留、无 skip、无产品超时放宽。完整 81 文件套件 **634 pass / 25 skip / 0 fail**（3128 断言，27 分钟），为 Windows 实机全量首次 0 fail（旧基线 602 pass / 23 fail / 1 hang）；skip 均为既有设计口径（Mac 实机类、未装系统沙箱的隔离分支、TTY 交互类），不计为通过。[夹具与预算复核](docs/verification/windows-fixture-recheck-2026-11-14.md)
@@ -51,7 +52,8 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 1. GUI 实机验收：Windows 审批→隔离工具→拒绝/取消→退出清理（依赖系统沙箱安装，需单独授权）；Mac 同一共享链路；中文 IME、焦点、刷新/草稿竞态及窄窗；真实 kill worker 后浏览器自动恢复与预设切换实机点击（自动测试以假客户端验证监督契约）。DOM 与快照并发测试已于 11-14 补齐（[记录](docs/verification/gui-concurrency-tests-2026-11-14.md)）；目前聊天仍以纯文本展示，Markdown 和长历史渲染成本待完善。[人工清单](docs/verification/local-gui-manual-checklist.md)。
 2. 用真实项目会话验收手动收录片段、聚合预览与返回阅读位置，再评估模型辅助分类。
 3. Windows stdio MCP 隔离（上游 srt-win alpha 能力缺口，已有 HTTP MCP / 显式 full 出路）、依赖重装后的 Low 标签（单机环境问题，反应式处理）、win32-arm64 实机验收（已构建、缺硬件）继续单列。真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
-4. 后续独立范围：侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 桌面封装。
+4. 外部基准路线（[首轮记录](docs/verification/aider-polyglot-2026-11-14.md)）：aider polyglot 的 python+js 子集已饱和（100% pass@1），下一步 Terminal-Bench 2.0 全集（需先装 Docker Desktop，单独授权；估算 4 并发 4–7 小时）→ SWE-bench Verified 固定随机 100 题子集（镜像 30–80GB，4 并发约 3–6 小时）；补 per-request token/成本统计；go/rust/cpp/java 需工具链（Mac 具备完整 Rust）。
+5. 后续独立范围：侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 桌面封装。
 
 ## 开发约束
 
