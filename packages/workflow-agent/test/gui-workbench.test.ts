@@ -410,3 +410,66 @@ test("job controls load log text and reflect the stopped or completed job state"
 	expect(gui.document.querySelector("[data-job-stop]")).toBeNull();
 	expect(gui.commands.at(-1)).toMatchObject({ type: "jobs.output", jobId: job.id });
 });
+
+test("transcript updates during IME composition stay deferred until compositionend flushes once", () => {
+	const gui = workbench();
+	gui.control(true);
+	const entry = { id: "stream", role: "assistant", at: 1, text: "v1" } as const;
+	gui.emit("transcript.append", { session, entries: [entry] });
+	const draft = gui.select<HTMLTextAreaElement>("#draft");
+	gui.dispatch(draft, "compositionstart");
+	// A shell rebuild lands while composing, so later incremental transcript
+	// updates must also hold: the candidate window must not be discarded and
+	// the DOM must not show a mix of intermediate states.
+	gui.emit("notice", { level: "info", message: "合成期间的广播" });
+	gui.emit("transcript.append", { session, entries: [{ ...entry, text: "v2" }] });
+	gui.emit("transcript.append", { session, entries: [{ ...entry, text: "v3" }] });
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("v1");
+	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
+	gui.dispatch(draft, "compositionend");
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("v3");
+	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
+});
+
+test("a fresh snapshot during streaming replaces the transcript and keeps the unsent draft", () => {
+	const gui = workbench();
+	gui.control(true);
+	const draft = gui.select<HTMLTextAreaElement>("#draft");
+	draft.value = "未发送的草稿";
+	gui.dispatch(draft, "input");
+	gui.emit("transcript.delta", {
+		session,
+		entries: [{ id: "m1", role: "assistant", at: 1, text: "部分正文" }],
+	});
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("部分正文");
+	gui.emit(
+		"snapshot",
+		{ ...snapshot, cursor: 9, transcript: [{ id: "m1", role: "assistant", at: 1, text: "最终正文" }] },
+		9,
+	);
+	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("最终正文");
+	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("未发送的草稿");
+});
+
+test("a runtime generation switch during streaming drops the previous session's entries", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("transcript.append", {
+		session,
+		entries: [{ id: "a1", role: "assistant", at: 1, text: "旧会话正文" }],
+	});
+	const otherSession = { presetId: session.presetId, sessionId: "session-b" };
+	gui.emit("runtime", {
+		...snapshot.runtime!,
+		scope: { ...scope, sessionId: "session-b", generation: 2 },
+		session: otherSession,
+	});
+	gui.emit("transcript.delta", {
+		session: otherSession,
+		entries: [{ id: "b1", role: "assistant", at: 1, text: "新会话流式" }],
+	});
+	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
+	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("新会话流式");
+	expect(gui.document.body.textContent).not.toContain("旧会话正文");
+});

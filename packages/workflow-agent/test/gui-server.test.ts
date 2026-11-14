@@ -36,10 +36,13 @@ class FakeWorker implements GuiWorkerHandle {
 	closed = false;
 	/** Lets tests keep a command in flight long enough to observe duplicate frames. */
 	delayMs = 0;
+	/** Lets tests keep a snapshot in flight long enough to overlap concurrent clients. */
+	snapshotDelayMs = 0;
 	snapshotHook?: () => void;
 
 	async snapshot(): Promise<GuiSnapshot> {
 		this.snapshotHook?.();
+		if (this.snapshotDelayMs) await Bun.sleep(this.snapshotDelayMs);
 		return snapshot;
 	}
 
@@ -143,6 +146,15 @@ async function redeem(server: GuiServer, origin: string, ticket = server.ticket)
 }
 
 const originOf = (server: GuiServer) => `http://127.0.0.1:${server.port}`;
+
+const noticeEvent = (message: string): GuiEvent => ({
+	v: 1,
+	serverEpoch: "worker-epoch",
+	seq: 0,
+	target: { kind: "workspace", projectId: "project-1" },
+	type: "notice",
+	payload: { level: "info", message },
+});
 
 async function withServer(run: (server: GuiServer, worker: FakeWorker) => Promise<void>): Promise<void> {
 	const worker = new FakeWorker();
@@ -520,4 +532,132 @@ test("without a built workbench the server falls back to the bootstrap page", as
 		await server.stop();
 		await fs.rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("concurrent re-snapshots deliver a flooding event log without gaps or duplicates", async () => {
+	await withServer(async (server, worker) => {
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const clients: SocketClient[] = [];
+		try {
+			for (let i = 0; i < 3; i++) {
+				const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+				await client.next(frame => frame.type === "event");
+				clients.push(client);
+			}
+			// Every socket is connected and past its opening snapshot. The three
+			// re-snapshots now overlap: each one's hook publishes an event while
+			// later sockets have not entered their own snapshot window yet, so the
+			// flood must reach each client exactly once through broadcast + replay.
+			worker.snapshotDelayMs = 60;
+			let flood = 0;
+			worker.snapshotHook = () => worker.emit(noticeEvent(`during-${++flood}`));
+			for (const client of clients) client.socket.send(JSON.stringify({ type: "resume", cursor: 999_999 }));
+			for (const client of clients) {
+				const events: GuiEvent[] = [];
+				for (let i = 0; i < 4; i++)
+					events.push((await client.next(frame => frame.type === "event")).event as GuiEvent);
+				const snapshots = events.filter(event => event.type === "snapshot");
+				expect(snapshots).toHaveLength(1);
+				expect(
+					events
+						.filter(event => event.type === "notice")
+						.map(event => event.payload.message)
+						.sort(),
+				).toEqual(["during-1", "during-2", "during-3"]);
+			}
+		} finally {
+			for (const client of clients) client.close();
+		}
+	});
+});
+
+test("a resume that would need its own snapshot defers to the opening snapshot in flight", async () => {
+	await withServer(async (server, worker) => {
+		worker.snapshotDelayMs = 50;
+		let snapshots = 0;
+		worker.snapshotHook = () => snapshots++;
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+		try {
+			// The opening snapshot is still being built. Both resumes arrive while
+			// this socket is inside snapshotSockets: one that would itself need a
+			// snapshot must not build a second one, and a replayable one must not
+			// emit anything ahead of the opening snapshot frame.
+			client.socket.send(JSON.stringify({ type: "resume", cursor: 999_999 }));
+			client.socket.send(JSON.stringify({ type: "resume", cursor: 0 }));
+			const first = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			expect(first.type).toBe("snapshot");
+			worker.emit(noticeEvent("after"));
+			const second = (await client.next(frame => frame.type === "event")).event as GuiEvent;
+			expect(second.type).toBe("notice");
+			expect(second.payload).toEqual({ level: "info", message: "after" });
+			expect(snapshots).toBe(1);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("an epoch reset during the opening snapshot retries once under the new epoch", async () => {
+	await withServer(async (server, worker) => {
+		let snapshots = 0;
+		worker.snapshotHook = () => {
+			snapshots++;
+			if (snapshots === 1) server.events.reset("epoch-2");
+		};
+		const { token } = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", token]);
+		try {
+			const snapshotFrame = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "snapshot")
+			).event as GuiEvent;
+			expect(snapshots).toBe(2);
+			expect(snapshotFrame.serverEpoch).toBe("epoch-2");
+			expect(snapshotFrame.seq).toBe(0);
+			worker.emit(noticeEvent("after-reset"));
+			const next = (
+				await client.next(frame => frame.type === "event" && (frame.event as GuiEvent).type === "notice")
+			).event as GuiEvent;
+			expect(next.serverEpoch).toBe("epoch-2");
+			expect(next.seq).toBe(1);
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("the command result cache evicts the oldest entry beyond 128 and re-executes it", async () => {
+	await withServer(async (server, worker) => {
+		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
+		const client = await connect(`ws://127.0.0.1:${server.port}/ws`, ["gui.v1", session.token]);
+		const command = (id: string): GuiCommand => ({
+			v: 1,
+			commandId: id,
+			controllerId: "cache-window",
+			type: "sessions.list",
+			target: { kind: "workspace", projectId: "project-1" },
+		});
+		try {
+			await client.next(frame => frame.type === "event");
+			for (let i = 0; i < 129; i++)
+				client.socket.send(JSON.stringify({ type: "command", command: command(`cache-${i}`) }));
+			for (let i = 0; i < 129; i++)
+				await client.next(
+					frame => frame.type === "result" && (frame.result as CommandResult).commandId === `cache-${i}`,
+				);
+			expect(worker.commands).toHaveLength(129);
+
+			client.socket.send(JSON.stringify({ type: "command", command: command("cache-0") }));
+			await client.next(frame => frame.type === "result" && (frame.result as CommandResult).commandId === "cache-0");
+			expect(worker.commands.filter(item => item.commandId === "cache-0")).toHaveLength(2);
+
+			client.socket.send(JSON.stringify({ type: "command", command: command("cache-128") }));
+			await client.next(
+				frame => frame.type === "result" && (frame.result as CommandResult).commandId === "cache-128",
+			);
+			expect(worker.commands.filter(item => item.commandId === "cache-128")).toHaveLength(1);
+		} finally {
+			client.close();
+		}
+	});
 });
