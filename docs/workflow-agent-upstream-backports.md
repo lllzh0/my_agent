@@ -1,5 +1,12 @@
 # OMP 上游稳定性修复移植
 
+## 2026-11-22 批次
+
+- [`49543a3a3a`](https://github.com/can1357/oh-my-pi/pull/19711) 让没有 HTTP 状态的 `stream interrupted` 进入已有的暂时性错误重试流程。明确的 HTTP 400 同类错误仍直接返回。
+- [`dafe7eebfc`](https://github.com/can1357/oh-my-pi/commit/dafe7eebfc2af04661f5edf4c86f19e61429c9df) 让 `/retry` 续接已从历史移除失败响应的原请求。按本地提交门禁和文件撤销记录适配。新建、重置、切换会话或跳转到其他历史节点时，会清除上一段对话保留的失败状态。
+
+macOS 离线定向回归 236 项通过，覆盖流错误分类、手动重试、会话切换、重试上限、产品命令与撤销。AI 和 coding-agent 类型检查通过，Edge 端到端 51 项通过。使用本地模拟模型，Windows 实机及真实供应商留待后续复验。
+
 ## 2026-11-08 批次：审查前沿后的七项
 
 上游快照已固定为 tag `upstream-snapshot-20261108`（`5e20c1cfb3`），并新增 `upstream` remote；审查前沿为 2026-11-02（`d76367ee`，输入恢复）。本批在其后按产品稳定性区域过滤 845 个 commit、深审 25 个候选后回移七项，保持 OMP 18.10.3、Bun 1.3.14 与现有依赖，未整体升级。开发分支 `codex/upstream-stability-20261108`。

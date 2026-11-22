@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- Retry statusless gateway errors that report `stream interrupted` ([#19711](https://github.com/can1357/oh-my-pi/pull/19711)).
+
 - Kept provider usage, response ids and attempt timing when the thinking-loop guard aborts a response.
 
 - OpenCode Go uses the current inference endpoint while account usage retains its Zen route; DeepSeek tool-call healing, parallel tool-call isolation and transient-network retries are more reliable.

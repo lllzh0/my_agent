@@ -3412,10 +3412,8 @@ export class AgentSession implements SettingsScope {
 	#lastAssistantMessage: AssistantMessage | undefined = undefined;
 	/**
 	 * Terminal failure whose turn was pruned from history at settle: a classifier
-	 * refusal (#3591) or an abandoned length-stop recovery. Retained until the next
-	 * run starts so post-settle readers ({@link getLastAssistantMessage}: print
-	 * mode, task executor) still see the terminal error instead of a silently
-	 * successful-looking state.
+	 * refusal (#3591) or an abandoned length-stop recovery. Retained for
+	 * post-settle readers and manual retry until the next run or transcript.
 	 */
 	#prunedTerminalFailure: AssistantMessage | undefined = undefined;
 
@@ -5911,6 +5909,7 @@ export class AgentSession implements SettingsScope {
 	#releaseRetainedSessionMemory(): void {
 		this.#releaseQueuedTtsrReservations();
 		this.agent.reset();
+		this.#prunedTerminalFailure = undefined;
 		this.#tools.releaseRestoredTranscript();
 		this.agent.setAppendOnlyContext(undefined);
 		this.rawSseDebugBuffer.clear();
@@ -6930,8 +6929,9 @@ export class AgentSession implements SettingsScope {
 		this.#rewoundToolResultIds.clear();
 	}
 
-	/** Drop mutable tool decisions and directives owned by the previous logical session. */
+	/** Drop tool state and retained failures owned by the previous logical session. */
 	#clearSessionScopedToolState(): void {
+		this.#prunedTerminalFailure = undefined;
 		this.agent.clearDeferredToolDirectives();
 		this.#toolChoiceQueue.clear();
 		this.#tools.clearAcpPermissionDecisions();
@@ -11144,9 +11144,9 @@ export class AgentSession implements SettingsScope {
 
 	/** Retry the last failed assistant turn when idle; opted-in custom notices survive the retry. */
 	async retry(options?: { skipCustomTypes?: readonly string[] }): Promise<boolean> {
-		const didRetry = await (this.#submissionGuard
-			? this.#admitSubmission(() => this.#recovery.retry(options))
-			: this.#recovery.retry(options));
+		const retry = () =>
+			this.#recovery.retry({ ...options, hasPrunedTerminalFailure: this.#prunedTerminalFailure !== undefined });
+		const didRetry = await (this.#submissionGuard ? this.#admitSubmission(retry) : retry());
 		// An accepted manual retry resumes the run the user previously interrupted.
 		if (didRetry) this.#advisors.autoResumeSuppressed = false;
 		return didRetry;
@@ -12617,6 +12617,7 @@ export class AgentSession implements SettingsScope {
 		}
 
 		// Update agent state — build display context to populate agent messages.
+		this.#prunedTerminalFailure = undefined;
 		const stateContext = this.sessionManager.buildSessionContext({
 			maxFrameDataBytes: frameDataBytesBudget(this.model),
 		});

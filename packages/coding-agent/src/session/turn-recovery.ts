@@ -3158,7 +3158,10 @@ export class TurnRecovery {
 	 *
 	 * @returns true if retry was initiated, false if no failed turn to retry or agent is busy
 	 */
-	async retry(options?: { skipCustomTypes?: readonly string[] }): Promise<boolean> {
+	async retry(options?: {
+		skipCustomTypes?: readonly string[];
+		hasPrunedTerminalFailure?: boolean;
+	}): Promise<boolean> {
 		if (this.#host.isStreaming() || this.#host.isCompacting() || this.isRetrying) return false;
 
 		const messages = this.#host.agent.state.messages;
@@ -3174,7 +3177,8 @@ export class TurnRecovery {
 		const end = beforeNotices(messages);
 		const inspected = messages.slice(0, end);
 		const notices = messages.slice(end);
-		const activeTurnEnd = retryableAssistantTurnEnd(inspected);
+		// A pruned failure already left a request-ready transcript.
+		const activeTurnEnd = options?.hasPrunedTerminalFailure ? undefined : retryableAssistantTurnEnd(inspected);
 		if (activeTurnEnd !== undefined) {
 			// Context-changing notices must remain on the persisted branch, including
 			// on immediate cancellation. Keep paired failed results and ask the model
@@ -3187,7 +3191,7 @@ export class TurnRecovery {
 				// results (same as auto-retry does before re-attempting).
 				this.#host.agent.replaceMessages([...messages.slice(0, activeTurnEnd - 1), ...notices]);
 			}
-		} else {
+		} else if (!options?.hasPrunedTerminalFailure) {
 			// A restored session already dropped the failed assistant turn (and its
 			// paired synthetic tool results) from provider context, so the persisted
 			// display transcript is the source of truth for a retryable failed tail.

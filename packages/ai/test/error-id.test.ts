@@ -146,6 +146,7 @@ describe("error-id classification", () => {
 	it.each([
 		"stream error: stream disconnected before completion: stream closed before response.completed",
 		"Upstream response stream was interrupted",
+		"Provider error: stream interrupted",
 		"Upstream stream ended before terminal chunk",
 		"Client network socket disconnected before secure TLS connection was established",
 	])("classifies statusless stream-drop families as transient + retryable on both paths: %s", errorMessage => {
@@ -155,13 +156,15 @@ describe("error-id classification", () => {
 		expect(AIError.isProviderRetryableError(new Error(errorMessage))).toBe(true);
 	});
 
-	it("keeps a stream-drop phrase riding on a terminal 4xx terminal", () => {
-		const errorMessage = "stream closed before response.completed";
-		const id = AIError.classifyMessage(message({ errorStatus: 400, errorMessage }));
-		expect(AIError.is(id, AIError.Flag.Transient)).toBe(false);
-		expect(AIError.retriable(id)).toBe(false);
-		expect(AIError.isProviderRetryableError(new AIError.ProviderHttpError(errorMessage, 400))).toBe(false);
-	});
+	it.each(["stream closed before response.completed", "Provider error: stream interrupted"])(
+		"keeps a stream-drop phrase riding on a terminal 4xx terminal: %s",
+		errorMessage => {
+			const id = AIError.classifyMessage(message({ errorStatus: 400, errorMessage }));
+			expect(AIError.is(id, AIError.Flag.Transient)).toBe(false);
+			expect(AIError.retriable(id)).toBe(false);
+			expect(AIError.isProviderRetryableError(new AIError.ProviderHttpError(errorMessage, 400))).toBe(false);
+		},
+	);
 
 	it("keeps transport wording on a terminal 4xx terminal while 408/429/5xx stay retryable (#13807)", () => {
 		const body =
