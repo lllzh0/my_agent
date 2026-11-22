@@ -29,6 +29,7 @@ import {
 	mainDraftKey,
 	newSessionCommand,
 	orderedProjectTasks,
+	presetSelectCommand,
 	projectApplyCommand,
 	projectProgress,
 	projectReadCommand,
@@ -1199,7 +1200,12 @@ function renderRuntimePanel(): string {
 			</label>
 		<label class="runtime-row"><input type="checkbox" id="traces-toggle" ${state.resourcesEnabled ? "checked" : ""}/> 记录请求轨迹</label>
 		<div class="runtime-row">计划模式：${runtime?.plan ? "开" : "关"} · 权限：${runtime?.permissions ?? "-"}（可在顶栏切换）</div>
-		<div class="runtime-row">当前预设：${esc(state.presets[0]?.id ?? "-")}（切换预设需终端交接）</div>
+		<div class="runtime-row">预设：<select id="preset-select" ${canSend() ? "" : "disabled"}>${state.presets
+			.map(
+				item =>
+					`<option value="${esc(item.id)}" ${item.id === runtime?.scope.presetId ? "selected" : ""}>${esc(item.label || item.id)}</option>`,
+			)
+			.join("")}</select>（切换会重启 worker 并载入新预设）</div>
 		<h3>资源</h3>
 		<ul class="resource-list">${resources}</ul>`;
 }
@@ -2097,6 +2103,21 @@ function bind(): void {
 	appRoot.querySelector("#plan-toggle")?.addEventListener("change", event => {
 		const command = setPlanCommand(state, (event.target as HTMLInputElement).checked, context());
 		if (command) send(command);
+	});
+	appRoot.querySelector("#preset-select")?.addEventListener("change", event => {
+		const select = event.currentTarget as HTMLSelectElement;
+		const command = presetSelectCommand(state, select.value, context());
+		if (!command) {
+			select.value = state.runtime?.scope.presetId ?? "";
+			return;
+		}
+		pendingResults.set(command.commandId, result => {
+			if (result && !result.ok) {
+				pushNotice("error", result.message ?? "预设切换失败");
+				render();
+			}
+		});
+		send(command);
 	});
 	appRoot.querySelector("#permissions")?.addEventListener("change", event => {
 		const mode = (event.target as HTMLSelectElement).value;

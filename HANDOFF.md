@@ -1,10 +1,12 @@
 # My Agent 当前开发交接
 
-更新：2026-11-12。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主线保持单 agent；TUI 和本地浏览器 GUI 共用产品控制层。
+更新：2026-11-22。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主线保持单 agent，TUI 和本地浏览器 GUI 共用产品控制层。
 
 ## 当前源码与 Git 状态
 
 本轮 GUI 任务片段基于本地主线的会话导航提交 `7f06d5c660`。Windows PDF 与搜索修复在 `cc5572402d`，GUI 源码准备在 `67e87d2ea3`。本地分支与远端跟踪分支的差异可用 `git status -sb` 查看。
+
+2026-11-14 起 Windows 实机在 `win` 分支工作（基线 `7c30c61c7d`）：Windows 夹具与预算复核见 `43145e417b`（test）与 `308c06ed2c`（docs），均为测试夹具改动，产品行为零改动。
 
 Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付与 Windows 基线](docs/verification/gui-delivery-baseline-2026-11-10.md)。PDF 字体路径和 grep 并发见 [PDF 与搜索验收](docs/verification/windows-pdf-search-2026-11-10.md)。
 
@@ -21,6 +23,11 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 
 ## 最新验证与边界
 
+- 11-22 将 `win` 截至 `afd01ba70f` 的 GUI 功能和测试合入主线。补测并修复了切换预设后恢复到错误预设、旧启动会话跨预设继承两种情况。macOS 定向回归 176 项通过，两包检查与 GUI 构建通过，Edge 离线端到端 51 项通过。另在 Edge 里从原配置切到纯聊天，结束实际 worker 后自动恢复且保留纯聊天预设，再成功切回原配置。
+
+- GUI worker 自动恢复与预设切换（11-14，`win` 分支）。新增监督层：worker 意外退出按指数退避有限次重拉（稳定期回满崩溃预算，启动即崩循环耗尽后才判永久死亡并关服务），服务端恢复时重置事件纪元、清待决审批并向全部浏览器推新快照——连接不断、未发草稿保留。GUI 预设切换落地：监督层拦截 `presets.select` 原地换出带新 preset 环境的 worker 子进程，快照合并全量预设列表，运行时面板由「需终端交接」提示改为真实选择器（失败提示并回退）。新增 9 项测试首跑全绿，GUI 组 109/109，完整 82 文件套件 **650 pass / 25 skip / 0 fail** 零回归，两包 check 通过。[验证记录](docs/verification/gui-worker-recovery-preset-2026-11-14.md)
+- GUI DOM 与快照并发测试补齐（11-14，`win` 分支）。服务端 4 项：3 socket 并发重快照叠加事件洪峰（逐 socket 断言恰好一次快照、三条事件无缺口无重复，靠「加入快照窗口前靠广播、窗口后靠重放」的机制在已连接 socket 上触发）、快照在途时 resume 让位不重复构建、epoch 重置恰好重试一次且新纪元游标归零、命令缓存 128 淘汰最旧重执行。DOM 3 项：IME 合成期间 shell 重建与增量更新一并延后、compositionend 单次冲刷最终态、流式中快照整帧替换 transcript 且保留未发草稿、generation 切换丢弃旧会话条目。新增 7 项首跑全绿，两文件 35/35 双遍稳定，GUI 组 9 文件 99/99，check 通过；产品代码零改动。[GUI 并发测试记录](docs/verification/gui-concurrency-tests-2026-11-14.md)
+- Windows 夹具与完整套件复核（11-14，`win` 分支）。`f86006df8a` 的可移植夹具在本机首次实机确认：commands 全量 20/20（含历史 undo mode 与扩展处理器预算两条失败所在的完整文件）、processes 全量 16/16 双遍稳定。期间新发现并修复一处夹具缺陷：探针实测 Bun 1.3.14 在 Windows 退出时会终止自己的直接子进程，旧夹具 bun→bun 链的叶子在 killTree 前已死亡，「detached 后代持有输出管道」场景此前在 win32 上从未真正执行 drainTimer 提示路径；win32 分支改为 PowerShell 中间层经 CreateProcess 句柄继承启动静默叶子后退出，POSIX setsid 机制不动，全部断言保留、无 skip、无产品超时放宽。完整 81 文件套件 **634 pass / 25 skip / 0 fail**（3128 断言，27 分钟），为 Windows 实机全量首次 0 fail（旧基线 602 pass / 23 fail / 1 hang）；skip 均为既有设计口径（Mac 实机类、未装系统沙箱的隔离分支、TTY 交互类），不计为通过。[夹具与预算复核](docs/verification/windows-fixture-recheck-2026-11-14.md)
 - GUI 中途停止（11-12）。复核 `codex/local-gui` 的探针交接（`f09537b237`）。原探针统计整张消息卡的 1533 字，其中 1516 字与保存的思考块长度一致，差值正好是该卡的署名、状态、思考标题和空格。记录无法证明停止前已有正文。用固定响应模型在原分支验证，思考阶段停止时正文为空，正文开始后停止保留已流出内容。主线补上「回答已停止」，自动验证停止前确有正文、停止后和刷新后仍保留。定向回归 167 项、Edge 端到端 38 个检查点通过。[GUI 自动化验收](docs/verification/local-gui-automated-checks.md)
 - 同日在 macOS Edge 用 `.env.local` 的凭据验证真实 `opencode-go/deepseek-v4.1-flash`。最初的探针在 95 秒内未观察到「仍在生成且已有至少 180 字正文」，当时未采集分段轨迹。换成逐行重复的输出请求后，约 5.8 秒时已显示 424 字，停止和刷新后仍保留全部正文及中文提示。随后一轮返回指定短句。两次请求均为 HTTP 200，首个流式数据分别在约 3.7 秒和 3.1 秒到达。
 - 同一长提示词累计五轮分段复测。首段正文在 40.3–53.4 秒出现，五轮均一次传输成功，均在正文前收到思考内容。95 秒未再复现，暂按偶发样本记录，原请求的等待阶段仍待确认。[分段计时记录](docs/verification/long-wait-2026-10-30.md#2026-11-12-macos-gui-复测)
@@ -43,13 +50,12 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 
 ## 接下来处理
 
-1. 处理剩余 Windows POSIX 命令/权限夹具及扩展处理器预算，再复核完整 Windows 套件；PDF 路径与 620 文件 grep 超时已定向修复。保留失败正文，修复前先复现；不要删除断言、直接加 skip 或笼统增加产品超时。搜索的更大目录、并行任务与 Mac 实机仍需独立测量。
-2. GUI 实机验收：Windows 审批→隔离工具→拒绝/取消→退出清理；Mac 同一共享链路；中文 IME、焦点、刷新/草稿竞态及窄窗。补 DOM 和快照并发测试；目前聊天仍以纯文本展示，Markdown 和长历史渲染成本待完善。[人工清单](docs/verification/local-gui-manual-checklist.md)。
-3. 用真实项目会话验收手动收录片段、聚合预览与返回阅读位置，再评估模型辅助分类。
-4. GUI 内预设交接目前返回 `restart_required`；worker 意外退出时关闭服务，未自动恢复。侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 属后续独立范围。
-5. Windows stdio MCP 隔离、依赖重装后的 Low 标签、真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
-6. zcode GUI 参考吸收（2026-11-14 调研）：录制回放式 e2e 夹具（同批修复停止丢正文）、对照 v4 恢复三规则核查事件流失序路径、Esc 语义过滤 + 快捷键表化、busy 队列服务端权威；Gen UI（Codex intelligent UI 对应物，zcode 称 Gen UI）按 MVP 分期立项。清单与设计见 [zcode 参考调研](docs/verification/local-gui-zcode-reference-2026-11-14.md)。
-7. 多 agent 协作（`codex/team-scheduler-wait`，2026-10-24 起停摆）：设计文档与验证记录已归档 main（[协作说明](docs/workflow-agent-collaboration.md)、[方案比较与 2026-11-15 修改建议](docs/workflow-agent-collaboration-comparison-2026-10-19.md)）；worktree 未提交工作已存档为分支提交 `fb10cf214a`。恢复投入前先在分支跑真实模型效率对照；移植走模块级路径（collaboration 依赖面窄、不依赖 presets），整分支 rebase 不可行。
+1. GUI 实机验收包括 Windows 和 Mac 的隔离工具审批、取消和退出清理，以及中文输入法、焦点、刷新与草稿、窄窗和长历史性能。DOM 与快照并发测试已补齐。流式回答显示纯文本，结束后渲染 Markdown。[并发测试记录](docs/verification/gui-concurrency-tests-2026-11-14.md) · [人工清单](docs/verification/local-gui-manual-checklist.md)
+2. 用真实项目会话验收手动收录片段、聚合预览与返回阅读位置，再评估模型辅助分类。
+3. Windows stdio MCP 隔离（上游 srt-win alpha 能力缺口，已有 HTTP MCP / 显式 full 出路）、依赖重装后的 Low 标签（单机环境问题，反应式处理）、win32-arm64 实机验收（已构建、缺硬件）继续单列。真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
+4. 后续独立范围：侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 桌面封装。
+5. ZCode GUI 参考与 Gen UI 分期方案见 [ZCode 参考调研](docs/verification/local-gui-zcode-reference-2026-11-14.md)。
+6. 多 agent 协作设计与验证已归档。恢复投入前先在协作分支跑真实模型效率对照，再按模块移植。[协作说明](docs/workflow-agent-collaboration.md) · [方案比较与修改建议](docs/workflow-agent-collaboration-comparison-2026-10-19.md)
 
 ## 开发约束
 

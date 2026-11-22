@@ -1101,16 +1101,24 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				break;
 			}
 			case "snapshot": {
-				const [snapshot, project, ui] = await Promise.all([
+				const [snapshot, project, ui, availablePresets] = await Promise.all([
 					controller.snapshot(),
 					workspace.project().catch(() => undefined),
 					workspace.ui().catch(() => undefined),
+					workspace.presetsAvailable().catch(() => []),
 				]);
+				// The selector must offer every preset, including the active one:
+				// listPresets skips the built-in legacy workspace, so merge it in.
+				const current = workspace.presets()[0];
+				const presets = availablePresets.some(item => item.id === current.id)
+					? availablePresets
+					: [current, ...availablePresets];
 				channel.send({
 					type: "snapshot",
 					id: message.id,
 					snapshot: {
 						...snapshot,
+						workspace: { ...snapshot.workspace, presets },
 						runtime: runtimeSnapshot(),
 						pending: workspace.pending(),
 						transcript: liveTranscript(),

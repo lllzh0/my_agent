@@ -41,6 +41,7 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 	const passthrough = Object.fromEntries(
 		Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
 	);
+	delete passthrough.MY_AGENT_GUI_RESUME;
 	return {
 		...passthrough,
 		MY_AGENT_HOME: options.home,

@@ -3,8 +3,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "bun:test";
 import { GUI_PROTOCOL_VERSION, type GuiCommand } from "@my-agent/workflow-ui-protocol";
-import { GuiWorkerClient } from "../src/gui/worker-client";
+import { guiWorkerEnvironment, GuiWorkerClient } from "../src/gui/worker-client";
 import { HOST_TEST_TIMEOUT } from "./helpers";
+
+test("a replacement worker cannot inherit the launcher session from a different preset", () => {
+	const previous = process.env.MY_AGENT_GUI_RESUME;
+	try {
+		const session = path.join("fixture", "old-session.jsonl");
+		process.env.MY_AGENT_GUI_RESUME = session;
+		const options = { home: os.tmpdir(), cwd: os.tmpdir(), preset: "coding" };
+		expect(guiWorkerEnvironment(options, "worker-token").MY_AGENT_GUI_RESUME).toBeUndefined();
+		expect(guiWorkerEnvironment({ ...options, resume: session }, "worker-token").MY_AGENT_GUI_RESUME).toBe(session);
+	} finally {
+		if (previous === undefined) delete process.env.MY_AGENT_GUI_RESUME;
+		else process.env.MY_AGENT_GUI_RESUME = previous;
+	}
+});
 
 test(
 	"worker client performs a real handshake, snapshot and command roundtrip",
