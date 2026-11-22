@@ -5,6 +5,7 @@
  * over node-style IPC with a one-shot token. The browser reaches these commands
  * only through the server, which re-validates every message.
  */
+import { realpath } from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
@@ -41,6 +42,7 @@ import type { ProjectCommand, ProjectSnapshot, UiStateUpdate, WorkspaceUiState }
 import { SideChatService, type SideChatSession } from "./sidechat";
 import { TraceService } from "./trace";
 import { listPresets } from "../presets/store";
+import { presetId as validatePresetId } from "../presets/presets";
 import { ProductActions } from "../control/actions";
 import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
 import { applyApprovalMode } from "../control/permissions";
@@ -48,7 +50,14 @@ import { openHost, type Host } from "../runtime/host";
 import { redact } from "../storage";
 import type { PreparedSkill } from "../skills/temporary";
 import { GuiController, type RuntimePort, type WorkspacePort } from "./controller";
-import { listSessions, readTaskFragment, readTranscriptPage, resolveSessionFile, type SessionRoot } from "./history";
+import {
+	listSessions,
+	readTaskFragment,
+	readTranscriptPage,
+	resolveSessionFile,
+	workspaceSessionRoot,
+	type SessionRoot,
+} from "./history";
 import { SessionSearch } from "./search";
 import { InteractionBroker, type InteractionRequest } from "./interaction-broker";
 import { jobSummaries, transcriptEntriesFromMessages } from "./projection";
@@ -68,6 +77,7 @@ export interface WorkerSettings {
 	cwd: string;
 	preset?: string;
 	resume?: string;
+	resumeSessionId?: string;
 	light: boolean;
 	demo: boolean;
 	permissions?: "manual" | "auto" | "full";
@@ -82,12 +92,14 @@ export function settingsFromEnvironment(): WorkerSettings {
 	if (!home || !cwd) throw new Error("GUI worker 缺少 MY_AGENT_HOME/MY_AGENT_CWD");
 	const preset = process.env.MY_AGENT_GUI_PRESET?.trim() || undefined;
 	const permissions = process.env.MY_AGENT_GUI_PERMISSIONS?.trim();
+	const resumeSessionId = process.env.MY_AGENT_GUI_RESUME_SESSION_ID?.trim();
 	return {
 		token,
 		home: path.resolve(home),
 		cwd: path.resolve(cwd),
 		...(preset ? { preset } : {}),
 		...(process.env.MY_AGENT_GUI_RESUME?.trim() ? { resume: process.env.MY_AGENT_GUI_RESUME.trim() } : {}),
+		...(resumeSessionId ? { resumeSessionId } : {}),
 		light: process.env.MY_AGENT_GUI_LIGHT === "1",
 		demo: process.env.MY_AGENT_GUI_DEMO === "1",
 		...(permissions === "manual" || permissions === "auto" || permissions === "full" ? { permissions } : {}),
@@ -95,7 +107,10 @@ export function settingsFromEnvironment(): WorkerSettings {
 	};
 }
 
-function projectWire(snapshot: ProjectSnapshot): ProjectSnapshotWire {
+function projectWire(
+	snapshot: ProjectSnapshot,
+	titles: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): ProjectSnapshotWire {
 	return {
 		v: 1,
 		projectId: snapshot.projectId,
@@ -111,7 +126,11 @@ function projectWire(snapshot: ProjectSnapshot): ProjectSnapshotWire {
 			focused: task.focus,
 			acceptance: task.acceptance,
 			evidence: task.evidence.map(item => ({ kind: item.kind, summary: item.summary, at: item.at })),
-			sessions: task.sessions.map(link => ({ presetId: link.presetId, sessionId: link.sessionId })),
+			sessions: task.sessions.map(({ presetId, sessionId }) => ({
+				presetId,
+				sessionId,
+				title: titles.get(presetId)?.get(sessionId),
+			})),
 			fragments: task.fragments?.map(({ session, sourceId, role, snippet, at }) => ({
 				session: { presetId: session.presetId, sessionId: session.sessionId },
 				sourceId,
@@ -533,13 +552,7 @@ class WorkerWorkspace implements WorkspacePort {
 
 	#root(presetId = this.#presetId()): SessionRoot {
 		const { home, cwd, sessionDirectory } = this.#host.state;
-		return {
-			sessionDir:
-				(presetId === this.#presetId() ? sessionDirectory : undefined) ??
-				(presetId === "legacy" ? path.join(home, "sessions") : path.join(home, "presets", presetId, "sessions")),
-			blobRoots: [],
-			scope: { home, cwd, presetId },
-		};
+		return workspaceSessionRoot(home, cwd, presetId, presetId === this.#presetId() ? sessionDirectory : undefined);
 	}
 
 	#activateGeneration(): void {
@@ -627,25 +640,25 @@ class WorkerWorkspace implements WorkspacePort {
 		this.#changed();
 	}
 
-	async #readableSessionRoot(key: SessionKey): Promise<SessionRoot> {
+	async #readableSessionRoot(presetId: string): Promise<SessionRoot> {
 		if (
-			key.presetId !== this.#presetId() &&
+			presetId !== this.#presetId() &&
 			!(await listPresets(this.#host.state.home)).some(
-				preset => preset.id === key.presetId && preset.status !== "invalid",
+				preset => preset.id === presetId && preset.status !== "invalid",
 			)
 		)
 			throw new Error("会话不属于有效预设");
-		return this.#root(key.presetId);
+		return this.#root(presetId);
 	}
 
 	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string) {
-		return readTranscriptPage({ root: await this.#readableSessionRoot(key), key, cursor, match, sourceId });
+		return readTranscriptPage({ root: await this.#readableSessionRoot(key.presetId), key, cursor, match, sourceId });
 	}
 
 	async searchSessions(query: string, cursor?: string, session?: SessionKey) {
 		const activePreset = this.#presetId();
 		if (session) {
-			const root = await this.#readableSessionRoot(session);
+			const root = await this.#readableSessionRoot(session.presetId);
 			return this.#search.search(
 				[
 					{
@@ -749,19 +762,34 @@ class WorkerWorkspace implements WorkspacePort {
 	}
 
 	async project(): Promise<ProjectSnapshotWire> {
-		return projectWire(await (await this.#stores()).project.read());
+		return this.#projectWithSessionTitles(await (await this.#stores()).project.read());
+	}
+
+	async #projectWithSessionTitles(project: ProjectSnapshot): Promise<ProjectSnapshotWire> {
+		const presetIds = new Set(project.tasks.flatMap(task => task.sessions.map(link => link.presetId)));
+		const titles = await Promise.all(
+			[...presetIds].map(async id => {
+				const sessions = await this.#readableSessionRoot(id)
+					.then(root => listSessions(root, id, id === this.#presetId() ? this.#host.state.sessionId : undefined))
+					.catch(() => []);
+				return [id, new Map(sessions.map(item => [item.key.sessionId, item.title]))] as const;
+			}),
+		);
+		return projectWire(project, new Map(titles));
 	}
 
 	async applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire> {
 		let change: ProjectCommand;
 		if (command.type === "attachFragment") {
 			const { session, sourceId } = command.fragment;
-			const root = await this.#readableSessionRoot(session);
+			const root = await this.#readableSessionRoot(session.presetId);
 			change = { ...command, fragment: await readTaskFragment(root, session, sourceId) };
 		} else {
 			change = command;
 		}
-		const snapshot = projectWire(await (await this.#stores()).project.apply(change, expectedRevision));
+		const snapshot = await this.#projectWithSessionTitles(
+			await (await this.#stores()).project.apply(change, expectedRevision),
+		);
 		this.#channel.event(this.workspaceScope(), "project", snapshot);
 		return snapshot;
 	}
@@ -832,11 +860,21 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	let emitResources: () => void = () => {};
 	let workspaceProjectId = "";
 
+	const resume = settings.resumeSessionId
+		? await resolveSessionFile(
+				workspaceSessionRoot(
+					settings.home,
+					await realpath(settings.cwd),
+					validatePresetId(settings.preset ?? "legacy"),
+				),
+				settings.resumeSessionId,
+			)
+		: settings.resume;
 	const host = await openHost({
 		home: settings.home,
 		cwd: settings.cwd,
 		...(settings.preset ? { preset: settings.preset } : {}),
-		...(settings.resume ? { resume: settings.resume } : {}),
+		...(resume ? { resume } : {}),
 		...(settings.light ? { light: true } : {}),
 		...(settings.demo ? { demo: true } : {}),
 		...(settings.permissions ? { permissions: settings.permissions } : {}),

@@ -225,7 +225,7 @@ export interface ProjectTaskWire extends ProjectTaskSnapshot {
 	description?: string;
 	acceptance: string[];
 	evidence: ProjectEvidenceWire[];
-	sessions: SessionKey[];
+	sessions: (SessionKey & { title?: string })[];
 	fragments?: ProjectFragmentWire[];
 	waiting?: ProjectWaitingWire;
 	updatedAt: number;
@@ -379,7 +379,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "jobs.list"; target: WorkspaceScope }
 		| { type: "jobs.output"; target: WorkspaceScope; jobId: string; cursor?: number }
 		| { type: "jobs.stop"; target: WorkspaceScope; jobId: string }
-		| { type: "presets.select"; target: WorkspaceScope; presetId: string }
+		| { type: "presets.select"; target: WorkspaceScope; presetId: string; sessionId?: string }
 		| { type: "chat.submit"; target: RuntimeScope; text: string }
 		| { type: "chat.queue.remove"; target: RuntimeScope; queueId: string }
 		| { type: "chat.stop"; target: RuntimeScope }

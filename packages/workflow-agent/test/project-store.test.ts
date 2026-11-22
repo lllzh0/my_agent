@@ -29,6 +29,27 @@ test("a missing project file reads as an empty versioned snapshot", async () => 
 	}
 });
 
+test("accepting a focused task frees a slot for another unfinished task", async () => {
+	const { root, store } = await fixture();
+	try {
+		const first = await created(store, "第一项");
+		const taskId = first.tasks[0]!.id;
+		let next = await store.apply({ type: "focus", taskId, focus: true }, first.revision);
+		for (const title of ["第二项", "第三项"]) {
+			next = await created(store, title);
+			next = await store.apply({ type: "focus", taskId: next.tasks.at(-1)!.id, focus: true }, next.revision);
+		}
+		next = await store.apply({ type: "accept", taskId, evidence: { kind: "user", summary: "通过" } }, next.revision);
+		expect(next.tasks[0]).toMatchObject({ stage: "done", focus: false });
+		next = await created(store, "第四项");
+		const fourth = next.tasks.at(-1)!.id;
+		const updated = await store.apply({ type: "focus", taskId: fourth, focus: true }, next.revision);
+		expect(updated.tasks.filter(task => task.focus).map(task => task.title)).toEqual(["第二项", "第三项", "第四项"]);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
 test("tasks get a stable id and only a human acceptance with evidence marks them done", async () => {
 	const { root, store } = await fixture();
 	try {

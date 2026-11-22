@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, test } from "bun:test";
 import { GUI_PROTOCOL_VERSION, type GuiCommand } from "@my-agent/workflow-ui-protocol";
 import { guiWorkerEnvironment, GuiWorkerClient } from "../src/gui/worker-client";
+import { GuiWorkerSupervisor } from "../src/gui/worker-supervisor";
 import { HOST_TEST_TIMEOUT } from "./helpers";
 
 test("a replacement worker cannot inherit the launcher session from a different preset", () => {
@@ -117,4 +118,51 @@ test(
 		}
 	},
 	HOST_TEST_TIMEOUT,
+);
+
+test(
+	"a cross-preset continuation only replaces the worker after opening the requested saved session",
+	async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "gui-cross-preset-"));
+		const options = {
+			home: path.join(root, "home"),
+			cwd: path.join(root, "workspace"),
+			demo: true,
+			readyTimeoutMs: HOST_TEST_TIMEOUT,
+		};
+		await fs.mkdir(options.cwd, { recursive: true });
+		const source = GuiWorkerClient.spawn({ ...options, preset: "chat" });
+		let supervisor: GuiWorkerSupervisor | undefined;
+		try {
+			const saved = (await source.waitReady()).runtime;
+			await source.close();
+			supervisor = new GuiWorkerSupervisor({ spawn: options });
+			const active = await supervisor.waitReady();
+			const select = (sessionId: string): GuiCommand => ({
+				v: GUI_PROTOCOL_VERSION,
+				type: "presets.select",
+				commandId: sessionId,
+				controllerId: "cross-preset",
+				target: active.workspace,
+				presetId: "chat",
+				sessionId,
+			});
+			await expect(supervisor.execute(select("missing"))).rejects.toThrow();
+			expect((await supervisor.snapshot()).runtime?.session).toMatchObject({
+				presetId: active.runtime.presetId,
+				sessionId: active.runtime.sessionId,
+			});
+			const result = await supervisor.execute(select(saved.sessionId));
+			expect(result.ok).toBe(true);
+			expect((await supervisor.snapshot()).runtime?.session).toMatchObject({
+				presetId: saved.presetId,
+				sessionId: saved.sessionId,
+			});
+		} finally {
+			await supervisor?.close();
+			await source.close();
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	},
+	HOST_TEST_TIMEOUT * 3,
 );

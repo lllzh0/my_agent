@@ -1,7 +1,14 @@
 import { beforeAll, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
-import type { CommandResult, GuiCommand, GuiEvent, GuiSnapshot, JobSummary } from "@my-agent/workflow-ui-protocol";
+import type {
+	CommandResult,
+	GuiCommand,
+	GuiEvent,
+	GuiSnapshot,
+	JobSummary,
+	ProjectSnapshotWire,
+} from "@my-agent/workflow-ui-protocol";
 import {
 	parseHTML,
 	type HTMLButtonElement,
@@ -485,7 +492,7 @@ function choose(gui: ReturnType<typeof workbench>, value: string): void {
 	gui.dispatch(select, "change");
 }
 
-test("the runtime panel offers preset switching and a failed select reverts the choice", () => {
+test("the runtime panel offers preset switching and a failed select reverts the choice", async () => {
 	const gui = workbench();
 	gui.control(true);
 	const alphaSession = { presetId: "alpha", sessionId: "a1" };
@@ -503,9 +510,12 @@ test("the runtime panel offers preset switching and a failed select reverts the 
 			},
 			runtime: {
 				...snapshot.runtime!,
+				status: "idle",
+				jobs: [],
 				scope: { ...scope, presetId: "alpha", sessionId: "a1", generation: 2 },
 				session: alphaSession,
 			},
+			pending: [],
 		},
 		9,
 	);
@@ -514,14 +524,17 @@ test("the runtime panel offers preset switching and a failed select reverts the 
 	expect(select.querySelectorAll("option")).toHaveLength(2);
 	expect(select.value).toBe("alpha");
 	choose(gui, "legacy");
+	await Bun.sleep(0);
 	const command = gui.commands.at(-1)!;
 	expect(command).toMatchObject({ type: "presets.select", presetId: "legacy" });
 	gui.reply({ commandId: command.commandId, ok: false, message: "预设不可用" });
+	await Bun.sleep(0);
 	expect(gui.select(".notices").textContent).toContain("预设不可用");
 	expect(gui.select<HTMLSelectElement>("#preset-select").value).toBe("alpha");
 	// A successful switch re-renders from the fresh scope once the server
 	// confirms and the replacement worker's snapshot lands.
 	choose(gui, "legacy");
+	await Bun.sleep(0);
 	const retry = gui.commands.at(-1)!;
 	gui.reply({ commandId: retry.commandId, ok: true, data: { preset: "legacy" } });
 	gui.emit(
@@ -534,4 +547,106 @@ test("the runtime panel offers preset switching and a failed select reverts the 
 		10,
 	);
 	expect(gui.select<HTMLSelectElement>("#preset-select").value).toBe("legacy");
+});
+
+const linkedSession = { presetId: "other", sessionId: "old-session", title: "联调会话" };
+const projectTask = {
+	id: "task-1",
+	number: 1,
+	title: "联调验收",
+	stage: "review" as const,
+	focused: true,
+	description: "重新连接后保留会话",
+	acceptance: ["重新连接后重放消息"],
+	sessions: [linkedSession],
+	waiting: { kind: "user" as const, reason: "确认回归结果" },
+	evidence: [],
+	updatedAt: 1,
+	revision: 1,
+};
+const projectFixture: ProjectSnapshotWire = {
+	v: 1,
+	projectId: scope.projectId,
+	workspace: "/fixture",
+	revision: 1,
+	updatedAt: 1,
+	tasks: [
+		projectTask,
+		{
+			...projectTask,
+			id: "task-2",
+			title: "等外部服务",
+			stage: "active",
+			focused: false,
+			waiting: { kind: "dependency", reason: "服务维护" },
+			sessions: [],
+		},
+	],
+};
+
+test("the project view groups decisions once and returns from a linked session to the same task", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("project", projectFixture);
+	const capsule = gui.select("#project-capsule");
+	expect(capsule.textContent).toContain("等你 1");
+	capsule.click();
+	expect(gui.document.querySelectorAll('[data-task-group="waiting"] [data-project-task]')).toHaveLength(1);
+	expect(gui.select('[data-project-task="task-1"]').textContent).toContain(projectTask.acceptance[0]!);
+	gui.select('[data-task-session="old-session"]').click();
+	const command = gui.commands.at(-1)!;
+	expect(command).toMatchObject({ type: "sessions.read", session: { presetId: "other", sessionId: "old-session" } });
+	gui.reply({ commandId: command.commandId, ok: true, data: { page: { session: linkedSession, entries: [] } } });
+	expect(gui.select("#close-preview").textContent).toContain("返回任务");
+	gui.select("#close-preview").click();
+	expect(gui.document.querySelector('[data-project-task="task-1"] [data-task-session="old-session"]')).not.toBeNull();
+});
+
+test("continuing a linked conversation requests its exact preset and session", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("snapshot", {
+		...snapshot,
+		cursor: 2,
+		pending: [],
+		project: projectFixture,
+		workspace: { ...snapshot.workspace, presets: [{ id: "other", label: "联调预设", light: false }] },
+		runtime: { ...snapshot.runtime!, status: "idle", jobs: [] },
+	});
+	gui.select("#project-capsule").click();
+	gui.select('[data-task-session="old-session"]').click();
+	const read = gui.commands.at(-1)!;
+	gui.reply({ commandId: read.commandId, ok: true, data: { page: { session: linkedSession, entries: [] } } });
+	expect(gui.select("#preview-activate").textContent).toContain("联调预设");
+	expect(gui.commands.some(command => command.type === "presets.select")).toBe(false);
+	gui.select("#preview-activate").click();
+	await Bun.sleep(0);
+	expect(gui.commands.at(-1)).toMatchObject({ type: "presets.select", presetId: "other", sessionId: "old-session" });
+});
+
+test("a rejected acceptance keeps the evidence and can retry after refreshing the task", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("snapshot", { ...snapshot, cursor: 2, project: projectFixture });
+	const initialRead = gui.commands.findLast(item => item.type === "project.read")!;
+	gui.reply({ commandId: initialRead.commandId, ok: true, data: { project: projectFixture } });
+	gui.select("#project-capsule").click();
+	gui.select('[data-action="accept"]').click();
+	const evidence = gui.select<HTMLTextAreaElement>('#task-form [name="summary"]');
+	evidence.value = "回归用例通过";
+	gui.dispatch(evidence, "input");
+	gui.dispatch(gui.select("#task-form"), "submit");
+	const command = gui.commands.at(-1)!;
+	expect(command).toMatchObject({ type: "project.apply", expectedRevision: 1, command: { type: "accept" } });
+	gui.reply({ commandId: command.commandId, ok: false, code: "conflict" });
+	await Bun.sleep(0);
+	const read = gui.commands.findLast(item => item.type === "project.read")!;
+	gui.reply({ commandId: read.commandId, ok: true, data: { project: { ...projectFixture, revision: 2 } } });
+	expect(gui.select<HTMLTextAreaElement>('#task-form [name="summary"]').value).toBe("回归用例通过");
+	gui.dispatch(gui.select("#task-form"), "submit");
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "project.apply",
+		expectedRevision: 2,
+		command: { type: "accept", evidence: { kind: "user", summary: "回归用例通过" } },
+	});
 });

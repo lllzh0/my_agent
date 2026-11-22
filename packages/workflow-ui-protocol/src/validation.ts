@@ -254,6 +254,7 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 		case "presets.select":
 			requireTarget(input, "workspace");
 			requireString(input, "presetId", "", MAX_ID_CHARS);
+			if (input.sessionId !== undefined) requireString(input, "sessionId", "", MAX_ID_CHARS);
 			break;
 		case "chat.submit":
 			requireTarget(input, "runtime");
@@ -364,7 +365,7 @@ export function parseProjectApplyCommand(input: unknown): ProjectApplyCommandWir
 		case "update":
 			requireString(input, "taskId", "command", MAX_ID_CHARS);
 			optionalString(input, "title", "command", MAX_TITLE_CHARS);
-			optionalString(input, "description", "command", MAX_TEXT_CHARS);
+			if (input.description !== "") optionalString(input, "description", "command", MAX_TEXT_CHARS);
 			if (input.acceptance !== undefined) requireStringList(input.acceptance, "command.acceptance");
 			return { ...input } as ProjectApplyCommandWire;
 		case "stage":

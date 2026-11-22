@@ -20,6 +20,7 @@ export interface WorkerSpawnOptions {
 	cwd: string;
 	preset?: string;
 	resume?: string;
+	resumeSessionId?: string;
 	light?: boolean;
 	demo?: boolean;
 	permissions?: "manual" | "auto" | "full";
@@ -42,6 +43,7 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 		Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
 	);
 	delete passthrough.MY_AGENT_GUI_RESUME;
+	delete passthrough.MY_AGENT_GUI_RESUME_SESSION_ID;
 	return {
 		...passthrough,
 		MY_AGENT_HOME: options.home,
@@ -49,6 +51,7 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 		MY_AGENT_GUI_TOKEN: token,
 		...(options.preset ? { MY_AGENT_GUI_PRESET: options.preset } : {}),
 		...(options.resume ? { MY_AGENT_GUI_RESUME: options.resume } : {}),
+		...(options.resumeSessionId ? { MY_AGENT_GUI_RESUME_SESSION_ID: options.resumeSessionId } : {}),
 		MY_AGENT_GUI_LIGHT: options.light ? "1" : "0",
 		MY_AGENT_GUI_DEMO: options.demo ? "1" : "0",
 		MY_AGENT_GUI_PLAN: options.plan ? "1" : "0",

@@ -6,6 +6,7 @@ import type {
 	GuiSnapshot,
 	RuntimeScope,
 } from "@my-agent/workflow-ui-protocol";
+import { presetId as validatePresetId } from "../presets/presets";
 import type { GuiWorkerHandle } from "./server";
 import { GuiWorkerClient, type WorkerSpawnOptions } from "./worker-client";
 import type { WorkerScopeInfo } from "./worker-protocol";
@@ -64,6 +65,7 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 	#readyAt?: number;
 	#restarts = 0;
 	#stopping = false;
+	#sessionOperations = 0;
 
 	constructor(supervisor: GuiWorkerSupervisorOptions) {
 		this.#spawn = supervisor.spawn;
@@ -117,13 +119,53 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 			const scope = await this.#swapToPreset(command);
 			return { commandId: command.commandId, ok: true, data: { preset: scope.runtime.presetId } };
 		}
-		return this.#client.execute(command);
+		if (
+			command.type !== "chat.submit" &&
+			command.type !== "sessions.activate" &&
+			command.type !== "sessions.new" &&
+			command.type !== "sidechat.submit"
+		)
+			return this.#client.execute(command);
+		if (this.#swapInFlight) throw new Error("正在切换预设，请稍后再操作");
+		this.#sessionOperations++;
+		try {
+			return await this.#client.execute(command);
+		} finally {
+			this.#sessionOperations--;
+		}
 	}
 
 	async #swapToPreset(command: Extract<GuiCommand, { type: "presets.select" }>): Promise<WorkerScopeInfo> {
 		const current = this.#scope;
-		if (current && command.presetId === current.runtime.presetId) return current;
-		return this.#swap({ ...this.#spawn, preset: command.presetId, resume: undefined });
+		if (!current || command.target.projectId !== current.workspace.projectId)
+			throw new Error("工作区已变化，请重新读取快照");
+		if (command.presetId === current.runtime.presetId) {
+			if (!command.sessionId || command.sessionId === current.runtime.sessionId) return current;
+			throw new Error("预设已切换，请重新打开该会话");
+		}
+		const preset = validatePresetId(command.presetId);
+		return this.#swap(
+			{
+				...this.#spawn,
+				preset,
+				light: false,
+				resume: undefined,
+				resumeSessionId: command.sessionId,
+			},
+			async () => {
+				if (this.#sessionOperations) throw new Error("当前会话仍在运行，请稍后切换预设");
+				const { runtime, pending } = await this.#client.snapshot();
+				if (
+					pending.length ||
+					(runtime &&
+						(runtime.status !== "idle" ||
+							runtime.queuedMessages?.length ||
+							runtime.goal?.status === "active" ||
+							runtime.jobs.some(job => job.status === "running")))
+				)
+					throw new Error("当前会话仍在运行或等待处理，请结束后再切换预设");
+			},
+		);
 	}
 
 	answerInteraction(requestId: string, scope: RuntimeScope, answer: GuiInteractionAnswer): void {
@@ -162,6 +204,7 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 			return;
 		}
 		await Bun.sleep(this.#restartBackoffMs * 2 ** this.#restarts);
+		await this.#swapInFlight?.catch(() => {});
 		this.#restarts += 1;
 		if (this.#stopping || client !== this.#client) return;
 		try {
@@ -181,9 +224,9 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 		}
 	}
 
-	async #swap(options: WorkerSpawnOptions): Promise<WorkerScopeInfo> {
+	async #swap(options: WorkerSpawnOptions, beforeSwap?: () => Promise<void>): Promise<WorkerScopeInfo> {
 		if (this.#swapInFlight) throw Object.assign(new Error("worker 正在重启或切换预设"), { code: "swap_in_progress" });
-		const swap = this.#performSwap(options);
+		const swap = beforeSwap ? beforeSwap().then(() => this.#performSwap(options)) : this.#performSwap(options);
 		this.#swapInFlight = swap;
 		try {
 			return await swap;
@@ -198,13 +241,15 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 		try {
 			scope = await replacement.waitReady();
 			if (this.#stopping) throw new Error("GUI 服务正在关闭");
+			if (options.resumeSessionId && scope.runtime.sessionId !== options.resumeSessionId)
+				throw new Error("新预设未打开指定的会话，仍在原预设");
 		} catch (error) {
 			await replacement.close().catch(() => {});
 			throw error;
 		}
 		const previous = this.#client;
 		this.#client = replacement;
-		this.#spawn = options;
+		this.#spawn = { ...options, resumeSessionId: undefined };
 		this.#scope = scope;
 		this.#readyAt = Date.now();
 		void previous.close().catch(() => {});

@@ -426,6 +426,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		pass("浏览器: 会话状态徽标");
 
 		await cdp.evaluate(`document.querySelector("[data-task-view='']")?.click()`);
+		await cdp.evaluate(`document.querySelector('#task-group-done[aria-expanded="false"]')?.click()`);
 		await cdp.waitFor(`document.querySelector("[data-action=link]") !== null`, 15_000, "打开关联任务面板");
 		await cdp.evaluate(`document.querySelector("[data-action=link]")?.click()`);
 		await cdp.waitFor(
@@ -448,6 +449,12 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			"从任务返回只读会话",
 		);
 		await cdp.evaluate(`document.querySelector("#close-preview")?.click()`);
+		await cdp.waitFor(
+			`document.querySelector(".project-panel [data-task-session]") !== null`,
+			15_000,
+			"关闭会话预览后返回原任务",
+		);
+		await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
 		pass("浏览器: 任务与会话双向导航");
 
 		await cdp.evaluate(`(() => {
@@ -624,13 +631,15 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		);
 		// Add in reverse order to test chronological grouping across intervening messages.
 		for (const body of ["$browser-gated 审批用例", "请用一句话确认收到。"]) {
-			await cdp.evaluate(`Array.from(document.querySelectorAll(".preview-transcript .role-user"))
+			const source = `Array.from(document.querySelectorAll(".preview-transcript .role-user"))
 				.find(entry => entry.querySelector(".entry-text")?.textContent.trim() === ${JSON.stringify(body)})
-				?.querySelector("[data-attach-fragment]")?.click()`);
+				?.querySelector("[data-attach-fragment]:not(:disabled)")`;
+			await cdp.waitFor(`Boolean(${source})`, 15_000, `片段原文可选择（${body}）`);
+			await cdp.evaluate(`(${source})?.click()`);
 			await cdp.waitFor(
 				`document.querySelector("#fragment-task")?.selectedOptions[0]?.textContent.includes("T1")`,
 				15_000,
-				"选择任务 T1",
+				`选择任务 T1（${body}）`,
 			);
 			await cdp.evaluate(`document.querySelector("#fragment-form")?.requestSubmit()`);
 			await cdp.waitFor(
@@ -710,6 +719,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await verifySideChat(cdp);
 		await verifyTracePanel(cdp);
 		await verifyInterruptedReply(cdp);
+		await verifyProjectAcceptance(cdp);
 
 		for (const width of [1440, 1024, 768, 390]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
@@ -818,7 +828,8 @@ async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
 	await enterDraft(cdp, originalDraft);
 	await activate(current, currentDraft);
 	await reload(currentDraft, 0);
-	await cdp.evaluate(`document.querySelector("[data-panel=project]").click()`);
+	await cdp.evaluate(`document.querySelector("[data-panel=project]").click();
+		document.querySelector('#task-group-done[aria-expanded="false"]')?.click();`);
 	await cdp.waitFor(
 		`document.querySelector(".project-panel .task-fragments .fragment-open")?.textContent.includes("$browser-gated 审批用例")`,
 		15_000,
@@ -965,6 +976,46 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	);
 	pass("浏览器: 正文开始后停止，刷新后仍保留正文和中文提示");
 	pass("浏览器: Esc 优先关闭面板，并在聊天中停止回答");
+}
+
+async function verifyProjectAcceptance(cdp: CdpSession): Promise<void> {
+	const title = "验收 GUI 任务回路";
+	const criterion = "确认返回任务后可以验收";
+	const setField = (name: string, value: string) =>
+		`const field = document.querySelector('#task-form [name="${name}"]');
+		field.value = ${JSON.stringify(value)};
+		field.dispatchEvent(new Event("input", { bubbles: true }));`;
+	const submit = `document.querySelector("#task-form").requestSubmit();`;
+	await cdp.evaluate(`document.querySelector("#project-capsule").click()`);
+	await cdp.waitFor(`document.querySelector("#create-task:not(:disabled)")`, 15_000, "项目任务可编辑");
+	await cdp.evaluate(`document.querySelector("#create-task").click()`);
+	await cdp.evaluate(`(() => { ${setField("title", title)} })()`);
+	await cdp.evaluate(`(() => { ${setField("acceptance", criterion)} ${submit} })()`);
+	const card = `Array.from(document.querySelectorAll(".project-task")).find(task => task.textContent.includes(${JSON.stringify(title)}))`;
+	await cdp.waitFor(
+		`(${card})?.textContent.includes(${JSON.stringify(criterion)}) && !document.querySelector("#task-form")`,
+		15_000,
+		"保存验收条件",
+	);
+	await cdp.evaluate(`(${card})?.querySelector('[data-action="review"]')?.click()`);
+	await cdp.waitFor(
+		`document.querySelector('[data-task-group="waiting"] .project-task')?.textContent.includes(${JSON.stringify(title)})
+		&& document.querySelector("#project-capsule")?.textContent.includes("等你 1")`,
+		15_000,
+		"任务送审后进入待我处理",
+	);
+	await cdp.evaluate(`(${card})?.querySelector('[data-action="accept"]')?.click()`);
+	await cdp.evaluate(`(() => { ${setField("summary", "回归用例通过")} ${submit} })()`);
+	await cdp.waitFor(
+		`!document.querySelector("#task-form") && document.querySelector("#project-capsule")?.textContent.includes("等你 0")
+		&& document.querySelector("#task-group-done")?.getAttribute("aria-expanded") === "false"`,
+		15_000,
+		"人工验收后收起完成项",
+	);
+	await cdp.evaluate(`document.querySelector("#task-group-done").click()`);
+	await cdp.waitFor(`(${card})?.textContent.includes("回归用例通过")`, 15_000, "已保存人工验收依据");
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	pass("浏览器: 保存验收条件、送审、人工验收并回看证据");
 }
 
 async function startInstance(modelConfig: Config): Promise<{

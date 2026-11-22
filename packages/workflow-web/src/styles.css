@@ -503,6 +503,56 @@ button.primary {
 	flex-direction: column;
 	gap: 0.5rem;
 }
+.task-group h3 {
+	margin: 0 0 0.4rem;
+	font-size: 0.88rem;
+}
+.task-group h3 button {
+	width: 100%;
+	text-align: left;
+}
+.task-description {
+	margin: 0.4rem 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.task-criteria {
+	margin-top: 0.4rem;
+	font-size: 0.82rem;
+	overflow-wrap: anywhere;
+}
+.task-criteria ul {
+	margin: 0.2rem 0 0;
+	padding-inline-start: 1.2rem;
+}
+.task-form {
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 0.65rem;
+}
+.task-form fieldset {
+	display: grid;
+	gap: 0.4rem;
+	border: 0;
+	padding: 0;
+	margin: 0.4rem 0 0;
+	min-inline-size: 0;
+}
+.task-form label {
+	display: grid;
+	gap: 0.15rem;
+	font-size: 0.85rem;
+}
+.task-form input,
+.task-form select,
+.task-form textarea {
+	font: inherit;
+	color: var(--text);
+	background: var(--panel-2);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 0.35rem;
+}
 .project-task {
 	border: 1px solid var(--border);
 	border-radius: 8px;

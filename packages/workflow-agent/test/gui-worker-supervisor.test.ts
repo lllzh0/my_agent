@@ -37,6 +37,7 @@ class FakeClient {
 	waitReadyError?: Error;
 	/** Blocks waitReady until released; lets tests hold a swap in flight. */
 	waitGate?: Promise<void>;
+	reportedSnapshot = snapshot;
 	closed = false;
 
 	constructor(options: WorkerSpawnOptions) {
@@ -65,7 +66,7 @@ class FakeClient {
 	}
 
 	async snapshot(): Promise<GuiSnapshot> {
-		return snapshot;
+		return this.reportedSnapshot;
 	}
 
 	async execute(command: GuiCommand): Promise<CommandResult> {
@@ -238,6 +239,23 @@ test("selecting the active preset succeeds without spawning a replacement", asyn
 	expect(clients()).toHaveLength(1);
 	expect(recovered).toHaveLength(0);
 	await supervisor.close();
+});
+
+test("switching presets leaves a live answer running in its original worker", async () => {
+	const { supervisor, clients } = supervise();
+	try {
+		const { runtime } = await supervisor.waitReady();
+		const [first] = clients();
+		first.reportedSnapshot = {
+			...snapshot,
+			runtime: { scope: runtime, session: runtime, status: "running", permissions: "manual", plan: false, jobs: [] },
+		};
+		await expect(supervisor.execute(selectCommand("busy", "alpha"))).rejects.toThrow(/仍在运行/);
+		expect(first.closed).toBe(false);
+		expect(clients()).toHaveLength(1);
+	} finally {
+		await supervisor.close();
+	}
 });
 
 test("a crash after switching presets recovers under the newly selected preset", async () => {

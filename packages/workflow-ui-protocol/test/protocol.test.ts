@@ -254,6 +254,13 @@ test("project.apply accepts only whitelisted user commands", () => {
 	expect(() => parseProjectApplyCommand({ type: "create", title: "t", apiKey: "secret" })).toThrow(GuiProtocolError);
 });
 
+test("a task update can clear its description while an omitted field leaves it alone", () => {
+	const cleared = parseProjectApplyCommand({ type: "update", taskId: "t", description: "" });
+	const unchanged = parseProjectApplyCommand({ type: "update", taskId: "t", title: "新标题" });
+	expect(cleared).toHaveProperty("description", "");
+	expect(unchanged).not.toHaveProperty("description");
+});
+
 test("ui.save validates draft keys, deletion and bounds", () => {
 	const key = { presetId: "default", sessionId: "session-1", channelId: "main" };
 	const parsed = parseGuiCommand(

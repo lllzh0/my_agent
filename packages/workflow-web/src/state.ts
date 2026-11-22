@@ -190,6 +190,7 @@ export function applyEvent(state: WorkbenchState, event: GuiEvent): WorkbenchSta
 				pending: state.pending.filter(entry => entry.requestId !== event.payload.requestId),
 			};
 		case "project":
+			if (state.project && event.payload.revision < state.project.revision) return next;
 			return { ...next, project: event.payload, projectError: undefined };
 		case "ui":
 			return { ...next, ui: event.payload };
@@ -249,6 +250,7 @@ export function presetSelectCommand(
 	state: WorkbenchState,
 	presetId: string,
 	context: CommandContext,
+	sessionId?: string,
 ): GuiCommand | undefined {
 	if (!state.projectId || !presetId) return undefined;
 	return {
@@ -256,6 +258,7 @@ export function presetSelectCommand(
 		type: "presets.select",
 		target: { kind: "workspace", projectId: state.projectId },
 		presetId,
+		...(sessionId ? { sessionId } : {}),
 	};
 }
 
@@ -382,16 +385,23 @@ export interface ProjectProgress {
 	waitingKinds: string[];
 }
 
+export function taskNeedsAttention(task: ProjectTaskWire): boolean {
+	return (
+		task.stage !== "done" &&
+		(task.stage === "review" || (task.waiting !== undefined && task.waiting.kind !== "dependency"))
+	);
+}
+
 /** Counts match the project capsule contract: waiting is by item, not by agent or model. */
 export function projectProgress(project: ProjectSnapshotWire | undefined): ProjectProgress {
 	if (!project) return { total: 0, done: 0, focused: 0, waiting: 0, waitingKinds: [] };
-	const waiting = project.tasks.filter(task => task.waiting);
+	const waiting = project.tasks.filter(taskNeedsAttention);
 	return {
 		total: project.tasks.length,
 		done: project.tasks.filter(task => task.stage === "done").length,
-		focused: project.tasks.filter(task => task.focused).length,
+		focused: project.tasks.filter(task => task.focused && task.stage !== "done").length,
 		waiting: waiting.length,
-		waitingKinds: [...new Set(waiting.map(task => task.waiting!.kind))],
+		waitingKinds: [...new Set(waiting.flatMap(task => (task.waiting ? [task.waiting.kind] : [])))],
 	};
 }
 
@@ -400,6 +410,7 @@ export function orderedProjectTasks(project: ProjectSnapshotWire | undefined): P
 	if (!project) return [];
 	const rank: Record<ProjectTaskWire["stage"], number> = { active: 0, review: 1, queued: 2, done: 3 };
 	return [...project.tasks].sort((left, right) => {
+		if ((left.stage === "done") !== (right.stage === "done")) return left.stage === "done" ? 1 : -1;
 		if (left.focused !== right.focused) return left.focused ? -1 : 1;
 		if (rank[left.stage] !== rank[right.stage]) return rank[left.stage] - rank[right.stage];
 		return right.updatedAt - left.updatedAt;

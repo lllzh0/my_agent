@@ -30,6 +30,16 @@ export interface SessionRoot {
 	scope?: { home: string; cwd: string; presetId: string };
 }
 
+export function workspaceSessionRoot(home: string, cwd: string, presetId: string, sessionDir?: string): SessionRoot {
+	return {
+		sessionDir:
+			sessionDir ??
+			(presetId === "legacy" ? path.join(home, "sessions") : path.join(home, "presets", presetId, "sessions")),
+		blobRoots: [],
+		scope: { home, cwd, presetId },
+	};
+}
+
 export interface TranscriptRequest {
 	root: SessionRoot;
 	key: SessionKey;

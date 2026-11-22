@@ -141,6 +141,7 @@ export function applyProjectCommand(
 		case "focus": {
 			const task = findTask(next, command.taskId);
 			if (command.focus) {
+				if (task.stage === "done") throw new ProjectStorageError("invalid", "已完成的任务无需关注");
 				const focused = next.tasks.filter(candidate => candidate.focus && candidate.id !== task.id).length;
 				if (focused >= MAX_FOCUSED_TASKS) throw new ProjectStorageError("invalid", "最多只能关注三项任务");
 			}
@@ -203,6 +204,7 @@ export function applyProjectCommand(
 			if (command.evidence.kind !== "user") throw new ProjectStorageError("invalid", "只有用户验收才能完成任务");
 			if (task.stage === "done") throw new ProjectStorageError("invalid", "任务已经完成");
 			task.stage = "done";
+			task.focus = false;
 			task.evidence.push({ kind: "user", summary, at: now });
 			task.waiting = undefined;
 			touch(task, now);
@@ -237,7 +239,7 @@ function parseTask(value: unknown, index: number): ProjectTask {
 			!task.fragments.every(isFragment))
 	)
 		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务片段无效`);
-	return task as ProjectTask;
+	return { ...(task as ProjectTask), focus: task.stage !== "done" && task.focus };
 }
 
 function parseSnapshot(value: unknown): ProjectSnapshot {
