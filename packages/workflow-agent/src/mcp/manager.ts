@@ -8,7 +8,7 @@ import type { Sandbox } from "../processes/sandbox";
 import { executionEnvironment } from "../processes/environment";
 import { Research } from "../research/research";
 import { digest, redact, record } from "../storage";
-import { expandMcpValues, parseMcpConfig, type ProductMcpConfig } from "./config";
+import { expandMcpValues, mcpRunsOnCurrentPlatform, parseMcpConfig, type ProductMcpConfig } from "./config";
 
 export interface TemporaryMcpHooks {
 	assertCurrent(): void;
@@ -63,7 +63,13 @@ export class ManagedMcp {
 				}
 				if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name))
 					throw new Error("MCP 名称仅支持 1–64 位字母、数字、点、下划线和短横线");
-				entry.config = parseMcpConfig(raw);
+				const config = parseMcpConfig(raw);
+				if (!mcpRunsOnCurrentPlatform(config)) {
+					entry.status = "disabled";
+					entry.error = `MCP 服务未配置在当前平台（${process.platform}）运行`;
+					continue;
+				}
+				entry.config = config;
 			} catch (error) {
 				entry.status = "invalid";
 				entry.error = this.#message(error);
@@ -75,6 +81,7 @@ export class ManagedMcp {
 		if (this.#closed || this.light || this.#entries.has(name)) return false;
 		if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) || record(raw, "MCP 服务").enabled === false) return false;
 		const config = parseMcpConfig(structuredClone(raw));
+		if (!mcpRunsOnCurrentPlatform(config)) return false;
 		this.#entries.set(name, { name, config, temporary: hooks, status: "configured" });
 		return true;
 	}
@@ -377,12 +384,12 @@ export class ManagedMcp {
 	}
 	disconnect(name: string): Promise<void> {
 		const entry = this.#entries.get(name);
-		if (!entry) return Promise.resolve();
+		if (!entry?.config) return Promise.resolve();
 		entry.closing ??= (async () => {
 			entry.controller?.abort(new Error("MCP 连接已断开"));
 			await entry.operation?.catch(() => undefined);
 			await this.#drop(entry);
-			if (entry.config) entry.status = "disconnected";
+			entry.status = "disconnected";
 			entry.error = undefined;
 		})();
 		return entry.closing.finally(() => {

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { sandboxCapabilities } from "../processes/sandbox-status";
 import { getBundledModel, isGeneratedProvider } from "@oh-my-pi/pi-catalog/models";
 import { loadConfig } from "../config/config";
-import { parseMcpConfig } from "../mcp/config";
+import { mcpRunsOnCurrentPlatform, parseMcpConfig } from "../mcp/config";
 import { record } from "../storage";
 import productPackage from "../../package.json" with { type: "json" };
 import ompPackage from "../../../coding-agent/package.json" with { type: "json" };
@@ -34,11 +34,9 @@ export async function diagnosticReport(home: string, cwd = process.cwd()) {
 		);
 		for (const server of Object.values(config.mcpServers)) {
 			try {
-				if (record(server, "MCP 服务").enabled === false) mcp.disabled++;
-				else {
-					parseMcpConfig(server);
-					mcp.configured++;
-				}
+				if (record(server, "MCP 服务").enabled === false || !mcpRunsOnCurrentPlatform(parseMcpConfig(server)))
+					mcp.disabled++;
+				else mcp.configured++;
 			} catch {
 				mcp.invalid++;
 			}

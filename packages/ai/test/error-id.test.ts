@@ -147,6 +147,8 @@ describe("error-id classification", () => {
 		"stream error: stream disconnected before completion: stream closed before response.completed",
 		"Upstream response stream was interrupted",
 		"Provider error: stream interrupted",
+		"Upstream stream failed before the response completed. (transport: ETIMEDOUT)",
+		"Upstream stream failed before the response completed. (transport: UND_ERR_SOCKET)",
 		"Upstream stream ended before terminal chunk",
 		"Client network socket disconnected before secure TLS connection was established",
 	])("classifies statusless stream-drop families as transient + retryable on both paths: %s", errorMessage => {

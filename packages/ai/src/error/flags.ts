@@ -118,13 +118,19 @@ const CONTEXT_OVERFLOW_EVIDENCE_PATTERNS = [
 // Numeric limit pattern — also matches media budgets, so must never veto a payload flag (#9235).
 const GENERIC_LIMIT_OVERFLOW_PATTERN = /exceeds the limit of \d+/i;
 const OVERFLOW_PATTERNS = [...CONTEXT_OVERFLOW_EVIDENCE_PATTERNS, GENERIC_LIMIT_OVERFLOW_PATTERN];
+const CONTEXT_OVERFLOW_CODE_PATTERN =
+	/^(?:context_length_exceeded|context_window_exceeded|model_context_window_exceeded)$/;
+
+function hasContextOverflowCode(error: object): boolean {
+	return "code" in error && typeof error.code === "string" && CONTEXT_OVERFLOW_CODE_PATTERN.test(error.code);
+}
 
 /** Token-context evidence only — excludes GENERIC_LIMIT_OVERFLOW_PATTERN which media budgets also match (#9235). */
 function hasTokenContextOverflowEvidence(text: string): boolean {
 	return CONTEXT_OVERFLOW_EVIDENCE_PATTERNS.some(p => p.test(text));
 }
 
-/** Checks every cause-chain link; a wrapper whose nested 413 names the token budget stays overflow-only (#9235). */
+/** Checks every cause-chain link for text or a code identifying a context limit. */
 function hasCauseTokenContextOverflowEvidence(error: unknown): boolean {
 	const seen = new Set<object>();
 	let link: unknown = error;
@@ -139,6 +145,7 @@ function hasCauseTokenContextOverflowEvidence(error: unknown): boolean {
 			const message: unknown = link.message;
 			if (typeof message === "string" && hasTokenContextOverflowEvidence(message)) return true;
 		}
+		if (hasContextOverflowCode(link)) return true;
 		if ("cause" in link) {
 			link = link.cause;
 			continue;
@@ -218,7 +225,7 @@ export function isCodexSteerRejection(message: { api?: Api; errorMessage?: strin
 }
 
 export const TRANSIENT_TRANSPORT_PATTERN =
-	/\b(?:no[_ -]?capacity|(?:high|peak)[ _-]?demand|(?:at|over|insufficient)[ _-]?capacity|capacity[ _-]?(?:exceeded|exhausted)|peak[ _-]?load)\b|overloaded|provider.?returned.?error|rate.?limit|too many requests|auth-gateway\s+5\d{2}(?=[:\s]|$)|\b(?:429|500|502|503|504)\b|service.?unavailable|temporar(?:y|ily)[ _-]?unavailable|server.?error|internal.?error|retry your request|network.?error|connection.?error|connection.?refused|unable.?to.?connect\.\s*is the computer able to access the url\?|other side closed|use of closed network connection|fetch failed|upstream.?connect|upstream.?request.?failed|reset before headers|socket hang up|timed? out|timeout|terminated|retry delay|stream stall|no error details in response|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)|nghttp2_(?:internal_error|refused_stream)|stream closed with error code nghttp2_(?:internal_error|refused_stream)|couldn.?t reach|couldn.?t connect to|tls certificate verification failed|malformed.?function.?call/i;
+	/\b(?:no[_ -]?capacity|(?:high|peak)[ _-]?demand|(?:at|over|insufficient)[ _-]?capacity|capacity[ _-]?(?:exceeded|exhausted)|peak[ _-]?load)\b|overloaded|provider.?returned.?error|rate.?limit|too many requests|auth-gateway\s+5\d{2}(?=[:\s]|$)|\b(?:429|500|502|503|504)\b|service.?unavailable|temporar(?:y|ily)[ _-]?unavailable|server.?error|internal.?error|retry your request|network.?error|connection.?error|connection.?refused|unable.?to.?connect\.\s*is the computer able to access the url\?|other side closed|use of closed network connection|fetch failed|upstream.?connect|upstream.?request.?failed|reset before headers|socket hang up|timed? out|timeout|terminated|retry delay|stream stall|no error details in response|HTTP2(?:StreamReset|RefusedStream|EnhanceYourCalm)|nghttp2_(?:internal_error|refused_stream)|stream closed with error code nghttp2_(?:internal_error|refused_stream)|\bE(?:TIMEOUT|TIMEDOUT|NOTFOUND|NETUNREACH|HOSTUNREACH|AI_AGAIN|CONNABORTED|CONNREFUSED|CONNRESET|PIPE)\b|\bUND_ERR_(?:BODY_TIMEOUT|CLOSED|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET)\b|couldn.?t reach|couldn.?t connect to|tls certificate verification failed|malformed.?function.?call/i;
 const AUTH_FAILURE_PATTERN =
 	/\b(?:401|403|unauthorized|forbidden|authentication|auth[_ ]?unavailable|no auth available|(?:invalid|no)[_ ]?api[_ ]?key)\b/i;
 const MALFORMED_FUNCTION_CALL_PATTERN = /\bmalformed.?function.?call\b/i;
@@ -719,6 +726,8 @@ export function classify(error: unknown, api?: Api): number {
 	let kinds = 0;
 	const seen = new Set<object>();
 	const causeTokenEvidence = hasCauseTokenContextOverflowEvidence(error);
+	const outerStatus = status(error);
+	let governingStatus = outerStatus;
 	let link: unknown = error;
 	// A terminal 4xx on an outer link governs its own cause diagnostics: a
 	// wrapped truncation or transport phrase is describing why the deterministic
@@ -727,6 +736,8 @@ export function classify(error: unknown, api?: Api): number {
 	// cause.
 	let governingTerminalStatus: number | undefined;
 	while (link !== undefined && link !== null) {
+		const linkStatus = status(link);
+		governingStatus ??= linkStatus;
 		if (typeof link === "object") {
 			if (seen.has(link)) break;
 			seen.add(link);
@@ -741,6 +752,7 @@ export function classify(error: unknown, api?: Api): number {
 					kinds |= Flag.AccountPolicy;
 				}
 			}
+			if (hasContextOverflowCode(link) && !isUsageLimitStatus(linkStatus)) kinds |= Flag.ContextOverflow;
 		}
 
 		if (link instanceof AwsCredentialsError) {
@@ -812,7 +824,6 @@ export function classify(error: unknown, api?: Api): number {
 			}
 		}
 
-		const linkStatus = status(link);
 		const textId = classifyText(linkMessage, linkStatus ?? governingTerminalStatus, causeTokenEvidence, api);
 		kinds |= textId & KIND_MASK;
 		if (isTerminalClientErrorStatus(linkStatus)) governingTerminalStatus = linkStatus;
@@ -820,7 +831,9 @@ export function classify(error: unknown, api?: Api): number {
 		link = typeof link === "object" && "cause" in link ? (link as { cause: unknown }).cause : undefined;
 	}
 
-	return kinds !== 0 ? create(kinds) : (status(error) ?? 0);
+	// An outer quota response governs recovery even if a nested diagnostic reports context exhaustion.
+	if (isUsageLimitStatus(governingStatus)) kinds &= ~Flag.ContextOverflow;
+	return kinds !== 0 ? create(kinds) : (outerStatus ?? 0);
 }
 
 /**
@@ -974,6 +987,7 @@ export function classifyMessage(message: {
 	);
 
 	let kinds = ((existingId ?? 0) | textId) & KIND_MASK;
+	if (isUsageLimitStatus(currentStatus)) kinds &= ~Flag.ContextOverflow;
 	// Two-phase finalization: drop stale status-inferred payload bit when final text proves token overflow (#9235).
 	if (
 		currentStatus === 413 &&

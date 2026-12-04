@@ -168,6 +168,70 @@ describe("AgentSession manual retry", () => {
 		expect(mock.calls).toHaveLength(action === "retry" ? 3 : 2);
 	});
 
+	it("prunes a refused turn together with the synthetic results of its unrun tool calls", async () => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
+		if (!model) throw new Error("Expected bundled Anthropic test model to exist");
+
+		const executed: string[] = [];
+		const schema = type({ value: type("string") });
+		const tool: AgentTool<typeof schema> = {
+			name: "probe",
+			label: "Probe",
+			description: "Records the value of a tool that actually runs",
+			parameters: schema,
+			async execute(_id, { value }) {
+				executed.push(value);
+				return { content: [{ type: "text", text: value }] };
+			},
+		};
+		const mock = createMockModel({
+			responses: [
+				{
+					content: [{ type: "toolCall", id: "completed-call", name: "probe", arguments: { value: "completed" } }],
+					stopReason: "toolUse",
+				},
+				{
+					content: [{ type: "toolCall", id: "refused-call", name: "probe", arguments: { value: "unrun" } }],
+					stopReason: "error",
+					stopDetails: { type: "refusal", category: "cyber", explanation: "Declined." },
+					errorMessage: "Refusal (cyber): Declined.",
+				},
+				{ content: ["next answer"], stopReason: "stop" },
+			],
+		});
+		const agent = new Agent({
+			getApiKey: model => `${model.provider}-test-key`,
+			initialState: { model, systemPrompt: ["Test"], tools: [tool], messages: [] },
+			streamFn: mock.stream,
+		});
+		session = new AgentSession({
+			agent,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({
+				"compaction.enabled": false,
+				"retry.enabled": false,
+				"retry.modelFallback": false,
+			}),
+			modelRegistry,
+		});
+
+		await session.prompt("refused prompt");
+		await session.waitForIdle();
+		expect(session.getLastAssistantMessage()?.stopReason).toBe("error");
+		expect(session.agent.state.messages.map(message => message.role)).toEqual(["user", "assistant", "toolResult"]);
+		expect(session.agent.state.messages.at(-1)).toMatchObject({ role: "toolResult", toolCallId: "completed-call" });
+
+		await session.prompt("next prompt");
+		await session.waitForIdle();
+		expect(mock.calls[2].context.messages.map(message => message.role)).toEqual([
+			"user",
+			"assistant",
+			"toolResult",
+			"user",
+		]);
+		expect(executed).toEqual(["completed"]);
+	});
+
 	it("returns false when the trailing assistant turn succeeded", async () => {
 		const model = getBundledModel("anthropic", "claude-sonnet-4-5");
 		if (!model) {

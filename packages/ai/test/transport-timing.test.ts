@@ -4,6 +4,33 @@ import { fetchWithRetry } from "@oh-my-pi/pi-utils";
 import type { FetchImpl, TransportEvent } from "../src/types";
 import { withTransportFetch } from "../src/utils/transport-fetch";
 
+test("requests aborted before dispatch reach neither the custom fetch nor transport timing", async () => {
+	const events: TransportEvent[] = [];
+	let calls = 0;
+	const fetch: FetchImpl = async () => {
+		calls++;
+		return new Response("mock");
+	};
+	const observed = withTransportFetch(model, {
+		fetch,
+		onTransportEvent: (event: TransportEvent) => {
+			events.push(event);
+		},
+	});
+	const cancelled = new AbortController();
+	const reason = new Error("cancelled before dispatch");
+	cancelled.abort(reason);
+	const url = "https://provider.test/completions";
+	const abortedRequest = new Request(url, { signal: cancelled.signal });
+	await expect(observed.fetch(url, { signal: cancelled.signal })).rejects.toBe(reason);
+	await expect(observed.fetch(abortedRequest, { signal: undefined })).rejects.toBe(reason);
+	expect(calls).toBe(0);
+	expect(events).toEqual([]);
+	expect((await observed.fetch(abortedRequest, { signal: null })).status).toBe(200);
+	expect(calls).toBe(1);
+	expect(events.map(event => event.type)).toEqual(["request", "response"]);
+});
+
 const model = getBundledModel("opencode-go", "deepseek-v4.1-flash")!;
 
 test("transport timing exposes retries without replacing or consuming the successful response", async () => {

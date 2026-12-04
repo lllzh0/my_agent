@@ -4,7 +4,7 @@ import type { Config } from "../config/config";
 import { digest, record } from "../storage";
 import type { RunState } from "../runtime/state";
 import type { TemporaryAccess } from "../runtime/temporary-access";
-import { parseMcpConfig, type ProductMcpConfig } from "./config";
+import { mcpRunsOnCurrentPlatform, parseMcpConfig, type ProductMcpConfig } from "./config";
 import type { ManagedMcp, TemporaryMcpHooks } from "./manager";
 
 interface Candidate {
@@ -160,6 +160,7 @@ export class TemporaryMcp {
 			const raw = structuredClone(this.#base.mcpServers[name]);
 			if (record(raw, "MCP 服务").enabled === false) return;
 			const config = parseMcpConfig(raw);
+			if (!mcpRunsOnCurrentPlatform(config)) return;
 			return {
 				name,
 				raw,

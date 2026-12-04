@@ -404,3 +404,36 @@ describe("isTextAmbiguousContextOverflow - dual-flag arbitration shared by fallb
 		expect(AIError.isTextAmbiguousContextOverflow(id, undefined, 200_000)).toBe(true);
 	});
 });
+// Structured codes must survive the same finalize step used by providers before recovery.
+it("a structured overflow code distinguishes context exhaustion, payload limits and quota", async () => {
+	const code = "context_length_exceeded";
+	const codedCause = Object.assign(new Error("gateway rejected the request"), { code });
+	for (const status of [400, 413, 429, 402]) {
+		const err = new AIError.ProviderHttpError("gateway rejected the request", status, { cause: codedCause });
+		const result = await AIError.finalize(err, { api: "openai-completions" });
+		expect(AIError.is(result.id, AIError.Flag.ContextOverflow)).toBe(status === 400 || status === 413);
+		expect(AIError.is(result.id, AIError.Flag.PayloadRejected)).toBe(false);
+	}
+	const direct = await AIError.finalize(new AIError.ProviderHttpError("request rejected", 400, { code }), {
+		api: "openai-completions",
+	});
+	expect(AIError.is(direct.id, AIError.Flag.ContextOverflow)).toBe(true);
+});
+
+it.each([429, 402])("the outer quota response %i wins over a nested context error", async status => {
+	const cause = new AIError.ProviderHttpError("Too many tokens", 400, { code: "context_window_exceeded" });
+	const wrapped = new AIError.ProviderHttpError("gateway rejected the request", status, { cause });
+	let nested: Error = wrapped;
+	for (let index = 0; index < 3; index++) nested = new Error("wrapper", { cause: nested });
+	for (const error of [wrapped, nested]) {
+		const result = await AIError.finalize(error, { api: "openai-completions" });
+		expect(AIError.is(result.id, AIError.Flag.ContextOverflow)).toBe(false);
+	}
+
+	const classified = AIError.classifyMessage({
+		errorId: AIError.classify(cause),
+		errorStatus: status,
+		errorMessage: "Too many tokens",
+	});
+	expect(AIError.is(classified, AIError.Flag.ContextOverflow)).toBe(false);
+});

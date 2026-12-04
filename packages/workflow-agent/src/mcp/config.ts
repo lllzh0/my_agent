@@ -4,7 +4,26 @@ import { record } from "../storage";
 
 export type ProductMcpConfig = (MCPHttpServerConfig | MCPStdioServerConfig) & {
 	researchTools?: Record<string, McpResearchIntent>;
+	platforms?: NodeJS.Platform[];
 };
+
+const mcpPlatforms = new Set<string>([
+	"aix",
+	"android",
+	"cygwin",
+	"darwin",
+	"freebsd",
+	"haiku",
+	"linux",
+	"netbsd",
+	"openbsd",
+	"sunos",
+	"win32",
+] satisfies NodeJS.Platform[]);
+
+export function mcpRunsOnCurrentPlatform(config: ProductMcpConfig): boolean {
+	return config.platforms?.includes(process.platform) ?? true;
+}
 
 const reference = /^(?:[A-Za-z][A-Za-z0-9_-]* )?\$\{([A-Z_][A-Z0-9_]*)\}$/;
 const reservedEnvironment =
@@ -31,6 +50,7 @@ export function parseMcpConfig(input: unknown): ProductMcpConfig {
 	const allowed = new Set([
 		"type",
 		"enabled",
+		"platforms",
 		"timeout",
 		"researchTools",
 		"requestIdFormat",
@@ -39,6 +59,14 @@ export function parseMcpConfig(input: unknown): ProductMcpConfig {
 	for (const key of Object.keys(raw))
 		if (!allowed.has(key)) throw new Error(`MCP 字段 ${key} 尚未接入；本地工作目录固定为当前工作区`);
 	if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") throw new Error("MCP enabled 必须是布尔值");
+	const platforms = raw.platforms;
+	if (
+		platforms !== undefined &&
+		(!Array.isArray(platforms) ||
+			!platforms.every(item => typeof item === "string" && mcpPlatforms.has(item)) ||
+			new Set(platforms).size !== platforms.length)
+	)
+		throw new Error("MCP platforms 必须是无重复的系统名称列表，例如 darwin、linux 或 win32");
 	const timeout = raw.timeout ?? 30_000;
 	if (!Number.isInteger(timeout) || Number(timeout) < 100 || Number(timeout) > 120_000)
 		throw new Error("MCP timeout 必须是 100–120000 毫秒，不能关闭超时");
@@ -57,6 +85,7 @@ export function parseMcpConfig(input: unknown): ProductMcpConfig {
 		researchTools,
 		timeout: Number(timeout),
 		requestIdFormat: raw.requestIdFormat as "string" | "number" | undefined,
+		...(platforms === undefined ? {} : { platforms: platforms as NodeJS.Platform[] }),
 	};
 	if (type === "http") {
 		if (typeof raw.url !== "string") throw new Error("MCP url 必须是 HTTP(S) 地址");

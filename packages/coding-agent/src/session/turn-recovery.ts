@@ -141,6 +141,22 @@ function syntheticToolResultTailStart(messages: readonly AgentMessage[]): number
 	return index;
 }
 
+/** A failed assistant turn can own a tail of synthetic results for calls that never ran. */
+function assistantTailStart(messages: readonly AgentMessage[]): number | undefined {
+	const afterAssistant = syntheticToolResultTailStart(messages);
+	const assistant = messages[afterAssistant - 1];
+	if (assistant?.role !== "assistant") return;
+	if (afterAssistant < messages.length) {
+		const ids = new Set(assistant.content.flatMap(block => (block.type === "toolCall" ? [block.id] : [])));
+		for (let index = afterAssistant; index < messages.length; index++) {
+			const result = messages[index];
+			if (!isSyntheticToolResultMessage(result) || result.details?.executed !== false || !ids.has(result.toolCallId))
+				return;
+		}
+	}
+	return afterAssistant - 1;
+}
+
 function retryableAssistantTurnEnd(messages: readonly AgentMessage[]): number | undefined {
 	const turnEnd = syntheticToolResultTailStart(messages);
 	const message = messages[turnEnd - 1];
@@ -1208,17 +1224,22 @@ export class TurnRecovery {
 		reason = "assistant-context-cleanup",
 	): void {
 		const messages = this.#host.agent.state.messages;
-		const lastMessage = messages[messages.length - 1];
-		const lastAssistant: AssistantMessage | undefined = lastMessage?.role === "assistant" ? lastMessage : undefined;
-		if (lastAssistant !== undefined && this.#isSameAssistantMessage(lastAssistant, assistantMessage)) {
-			this.#host.agent.replaceMessages(messages.slice(0, -1));
+		const start = assistantTailStart(messages);
+		const candidate = start === undefined ? undefined : messages[start];
+		const lastAssistant = candidate?.role === "assistant" ? candidate : undefined;
+		if (
+			start !== undefined &&
+			lastAssistant !== undefined &&
+			this.#isSameAssistantMessage(lastAssistant, assistantMessage)
+		) {
+			this.#host.agent.replaceMessages(messages.slice(0, start));
 			return;
 		}
 		// A miss means the failed turn is still in active context (or was never
 		// there); log just enough to explain why the identity check failed.
 		logger.debug("agent active context assistant removal missed", {
 			reason,
-			lastRole: lastMessage?.role,
+			lastRole: messages.at(-1)?.role,
 			candidateTimestamp: assistantMessage.timestamp,
 			lastTimestamp: lastAssistant?.timestamp,
 			candidateStopReason: assistantMessage.stopReason,
@@ -3001,14 +3022,16 @@ export class TurnRecovery {
 	 */
 	#stripFailedAssistantTail(): void {
 		const messages = this.#host.agent.state.messages;
-		const tail = messages[messages.length - 1];
+		const start = assistantTailStart(messages);
+		if (start === undefined) return;
+		const tail = messages[start];
 		if (tail?.role !== "assistant") return;
 		if (tail.stopReason !== "error" && tail.stopReason !== "aborted") return;
 		logger.debug("agent active context failed assistant tail stripped positionally", {
 			stopReason: tail.stopReason,
 			timestamp: tail.timestamp,
 		});
-		this.#host.agent.replaceMessages(messages.slice(0, -1));
+		this.#host.agent.replaceMessages(messages.slice(0, start));
 	}
 
 	/**

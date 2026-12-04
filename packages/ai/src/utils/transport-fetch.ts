@@ -12,6 +12,11 @@ const TRANSPORT_OBSERVER = Symbol("omp.transportObserver");
 type TransportObserver = (event: TransportEvent) => void | Promise<void>;
 type TransportFetch = FetchImpl & { [TRANSPORT_FETCH]?: true; [TRANSPORT_OBSERVER]?: TransportObserver };
 
+function throwIfRequestAborted(input: Parameters<FetchImpl>[0], init?: RequestInit): void {
+	const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
+	signal?.throwIfAborted();
+}
+
 /**
  * The one fetch every inference request goes through. Per call it applies, in
  * order: the inference User-Agent default, `NODE_EXTRA_CA_CERTS`, the
@@ -32,12 +37,14 @@ export function transportFetch(model: Model<Api>, fetchImpl: FetchImpl | undefin
 	const proxyUrl = getProxyForProvider(model.provider);
 
 	const fetch: TransportFetch = async (input, init) => {
+		throwIfRequestAborted(input, init);
 		init = withInferenceUserAgent(input, init);
 		const extraCa = resolveExtraCa();
 		if (extraCa) init = withExtraCaInit(init, extraCa);
 		if (proxyUrl) init = withProxyInit(input, init, proxyUrl);
 		if (!isRequestDebugEnabled()) return base(input, init);
 		const session = await createFetchRequestDebugSession(input, init);
+		throwIfRequestAborted(input, init);
 		return session.wrapResponse(await base(input, init));
 	};
 	if (base.preconnect) fetch.preconnect = base.preconnect;
@@ -67,6 +74,7 @@ function observeTransport(base: FetchImpl, observer: TransportObserver): FetchIm
 		}
 	};
 	const fetch: TransportFetch = async (input, init) => {
+		throwIfRequestAborted(input, init);
 		const id = ++sequence;
 		const start = performance.now();
 		emit({ type: "request", id, timestamp: Date.now() });

@@ -54,6 +54,20 @@ const rateLimited = (): AssistantMessage =>
 const fast = { baseDelayMs: 1, maxAttempts: 3 } as const;
 
 describe("retryTransientCompletion", () => {
+	it("retries a relay socket timeout while leaving an explicit bad request terminal", async () => {
+		const errorMessage = "Upstream stream failed before the response completed. (transport: ETIMEDOUT)";
+		const run = async (errorStatus?: number) => {
+			let calls = 0;
+			const final = await retryTransientCompletion(
+				async () => (++calls === 1 ? message({ stopReason: "error", errorMessage, errorStatus }) : message()),
+				fast,
+			);
+			return { calls, stopReason: final.stopReason };
+		};
+		expect(await run()).toEqual({ calls: 2, stopReason: "stop" });
+		expect(await run(400)).toEqual({ calls: 1, stopReason: "error" });
+	});
+
 	it("re-issues an Anthropic 529 error-stop and returns the eventual success", async () => {
 		const results = [overloaded(), overloaded(), message({ stopReason: "stop" })];
 		let calls = 0;

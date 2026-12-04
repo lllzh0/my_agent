@@ -94,6 +94,36 @@ test("unselected MCP candidates stay outside the active manager until explicitly
 	}
 });
 
+test("a server for another platform cannot connect through baseline or temporary access", async () => {
+	const other = process.platform === "win32" ? "darwin" : "win32";
+	const f = await fixture(true, [other]);
+	try {
+		expect(f.manager.status()).toMatchObject([{ name: "fixture", status: "disabled" }]);
+		await expect(f.manager.list("fixture")).rejects.toThrow(/平台/);
+		await f.manager.disconnect("fixture");
+		expect(f.manager.status()).toMatchObject([{ name: "fixture", status: "disabled" }]);
+		await expect(f.manager.list("fixture")).rejects.toThrow(/平台/);
+		expect(f.temporary.available("fixture")).toBe(false);
+		await expect(f.temporary.discover("fixture", "inspect")).rejects.toThrow(/已登记候选/);
+		expect(f.requests).toEqual([]);
+		expect(f.server.connections).toBe(0);
+	} finally {
+		await f.close();
+	}
+});
+
+test("an MCP server for the current platform can be discovered with existing approval", async () => {
+	const f = await fixture(false, [process.platform]);
+	try {
+		expect(f.temporary.available("fixture")).toBe(true);
+		await f.temporary.discover("fixture", "inspect");
+		expect(f.requests.map(request => request.kind)).toEqual(["mcp"]);
+		expect(f.server.connections).toBe(1);
+	} finally {
+		await f.close();
+	}
+});
+
 test("a tool schema changed while approval is pending never reaches business execution", async () => {
 	const f = await fixture();
 	try {
@@ -120,12 +150,12 @@ test("a tool schema changed while approval is pending never reaches business exe
 	}
 });
 
-async function fixture(baseline = false) {
+async function fixture(baseline = false, platforms?: string[]) {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "temporary-mcp-"));
 	const server = remote();
 	const base = defaultConfig();
 	base.mcpServers = {
-		fixture: { url: server.url },
+		fixture: { url: server.url, ...(platforms ? { platforms } : {}) },
 		invalid: { type: "sse", url: server.url },
 		disabled: { enabled: false, command: "/bin/false" },
 	};

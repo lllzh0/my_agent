@@ -1,5 +1,16 @@
 # OMP 上游稳定性修复移植
 
+## 2026-12-04 批次
+
+对照 OMP 上游快照 [`3e1db36223`](https://github.com/can1357/oh-my-pi/commit/3e1db3622399bfb194bed1d1b3ba60899aab0890)，基于本地 `12e52b5d02` 适配，继续使用 OMP 18.10.3 和现有锁定依赖。
+
+- 补上中转网络故障重试，修正中文推理循环识别，并在发出请求前检查取消信号。进入传输层时已取消的请求跳过 HTTP 尝试计数。 [`b49a75d27d`](https://github.com/can1357/oh-my-pi/commit/b49a75d27d) · [`ab906cf3d6`](https://github.com/can1357/oh-my-pi/commit/ab906cf3d6) · [`7b5eebe584`](https://github.com/can1357/oh-my-pi/commit/7b5eebe584)
+- 按错误码识别上下文超限。外层的 429 或 402 优先走原有恢复路径。状态为 413 时，错误码可区分上下文超限和仅凭状态推断的负载过大。 [`37730522cc`](https://github.com/can1357/oh-my-pi/commit/37730522cc) · [`a88a76b9b7`](https://github.com/can1357/oh-my-pi/commit/a88a76b9b7) · [`a37f01da62`](https://github.com/can1357/oh-my-pi/commit/a37f01da62)
+- 从下一轮上下文一并移除失败回复和对应的未执行工具占位结果。配对按工具调用 ID 检查，实际执行过的结果继续保留。 [`d607b85077`](https://github.com/can1357/oh-my-pi/commit/d607b85077)
+- 将 `platforms` 接入产品配置、诊断和临时授权。平台不匹配的服务在断开操作后仍会保持停用。 [`2847f53b50`](https://github.com/can1357/oh-my-pi/commit/2847f53b50) · [外部工具配置](workflow-agent-mcp.md#配置示例)
+
+macOS 验证中，产品、GUI 前端和协议套件共 704 项通过、17 项跳过、0 项失败。模型与会话专项 515 项通过，GUI 服务端端到端 25 个检查点通过。修改文件的 lint、格式检查、三个改动包的类型检查及 GUI 构建均通过。端到端使用本机模拟模型。Windows 实机、真实供应商和浏览器交互走查留待复测。
+
 ## 2026-11-22 批次
 
 - [`49543a3a3a`](https://github.com/can1357/oh-my-pi/pull/19711) 让没有 HTTP 状态的 `stream interrupted` 进入已有的暂时性错误重试流程。明确的 HTTP 400 同类错误仍直接返回。

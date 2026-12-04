@@ -39,6 +39,7 @@ MCP 是让 agent 调用其他程序工具的协议。本次复用 OMP 现有客�
       "command": "/绝对路径/已安装的程序",
       "args": ["--stdio"],
       "env": { "SERVICE_KEY": "${LOCAL_MCP_KEY}" },
+      "platforms": ["darwin", "linux"],
       "timeout": 30000,
       "enabled": false
     }
@@ -49,6 +50,8 @@ MCP 是让 agent 调用其他程序工具的协议。本次复用 OMP 现有客�
 远程支持 Streamable HTTP：外部地址必须使用 HTTPS，HTTP 只允许 `localhost`、`127.0.0.1` 或 `[::1]`。地址不能含用户名、密码、查询参数或片段；认证放在环境变量引用中。跨来源跳转会被阻止，不会将请求正文或认证头发到另一个来源。MCP OAuth、旧 SSE、服务端模型采样请求和任意宿主代码扩展尚未开放。
 
 `headers`、`env` 的值必须是 `${ENV_NAME}`，认证头可带 `Bearer ` 等前缀。不支持执行命令取密钥。模型和搜索密钥不会自动传给本地程序；`HOME` 使用产品临时目录，`PATH` 等启动变量由产品管理。多组变量或其他认证头可编辑配置文件。连接/调用超时默认 30 秒，可设为 100–120000 毫秒，不能设为 0；HTTP 关闭请求最多额外等 1 秒。
+
+`platforms` 可用于 HTTP 和本地服务。常见取值为 macOS 的 `darwin`、Windows 的 `win32` 和 Linux 的 `linux`。省略时沿用各系统可用的默认行为，空数组会在所有系统停用该服务。系统不匹配时，服务在当前预设里显示停用，也无法通过临时授权连接。
 
 ## 批准与执行边界
 

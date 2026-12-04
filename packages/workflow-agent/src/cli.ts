@@ -8,7 +8,7 @@ import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mod
 import { loadConfig, saveConfig, recoverConfig } from "./config/config";
 import { openHost } from "./runtime/host";
 import { redact, record } from "./storage";
-import { parseMcpConfig } from "./mcp/config";
+import { mcpRunsOnCurrentPlatform, parseMcpConfig } from "./mcp/config";
 import { productKeybindings, productResumeCommand } from "./tui/options";
 import { parseProductCommand, productCommandCatalog } from "./tui/commands";
 import { runProductInputLoop } from "./tui/input-loop";
@@ -110,7 +110,12 @@ async function run(): Promise<void> {
 						try {
 							if (record(value, "MCP 服务").enabled === false) return { name, status: "disabled" };
 							const server = parseMcpConfig(value);
-							return { name, type: server.type, status: "configured", connected: false };
+							return {
+								name,
+								type: server.type,
+								status: mcpRunsOnCurrentPlatform(server) ? "configured" : "disabled",
+								connected: false,
+							};
 						} catch (error) {
 							return { name, status: "invalid", error: error instanceof Error ? error.message : String(error) };
 						}

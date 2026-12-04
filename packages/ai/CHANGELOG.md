@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- Retry temporary socket failures reported by a relay, including `ETIMEDOUT`, while preserving terminal HTTP responses ([#21111](https://github.com/can1357/oh-my-pi/pull/21111) by [@Maziar123](https://github.com/Maziar123)).
+- Detect repetitive Chinese reasoning without aborting healthy paragraphs that reuse English tool names ([#20096](https://github.com/can1357/oh-my-pi/issues/20096)).
+- Stop requests cancelled before they reach the network, including when a custom fetch ignores the cancellation signal ([#20673](https://github.com/can1357/oh-my-pi/pull/20673) by [@sjawhar](https://github.com/sjawhar)).
+- Recognize structured context-window error codes while keeping quota responses on the existing recovery path ([#20401](https://github.com/can1357/oh-my-pi/pull/20401) by [@JamieJ5926](https://github.com/JamieJ5926)).
+
 - Retry statusless gateway errors that report `stream interrupted` ([#19711](https://github.com/can1357/oh-my-pi/pull/19711)).
 
 - Kept provider usage, response ids and attempt timing when the thinking-loop guard aborts a response.
