@@ -1,10 +1,19 @@
 # My Agent 当前开发交接
 
-更新：2026-11-22。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主线保持单 agent，TUI 和本地浏览器 GUI 共用产品控制层。
+更新于 2026-12-05。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主线保持单 agent，TUI 和本地浏览器 GUI 共用产品控制层。
 
 ## 当前源码与 Git 状态
 
-本轮 GUI 任务片段基于本地主线的会话导航提交 `7f06d5c660`。Windows PDF 与搜索修复在 `cc5572402d`，GUI 源码准备在 `67e87d2ea3`。本地分支与远端跟踪分支的差异可用 `git status -sb` 查看。
+截至 2026-12-05 核对，已提交的本地产品基线为 `29f305bee4`。远端 `origin/main` 为 `7c30c61c7d`，`origin/win` 为 `2b8a00c2c7`。后续同步状态以 `git status -sb` 为准。
+
+| 本地提交 | 内容 |
+| --- | --- |
+| `29f305bee4` | Code Mode Auto 在证据搜集早期提供批处理，限制回传大小，首次空查找后保留一次修正机会。 |
+| `23c693d57b` | TUI 与 GUI 接入会话级只读 Code Mode、命名预设默认值和脚本调用卡片。 |
+| `2a076b0c94` | 回移 OMP 的传输取消和重试、错误分类、会话恢复及 MCP 平台过滤。 |
+| `12e52b5d02` | 完善 GUI 项目任务验收、跨预设打开历史会话和返回任务。 |
+
+核对时，本地工作区另有一批待提交的 GUI 任务卡改动。任务可填写「下一步」，可从任务卡新建并关联会话或继续最后关联的会话。创建和切换会话由用户触发，消息由用户另行发送。GUI 控制器、工作台、项目存储和协议的定向测试共 70 项通过。这批改动的实机和浏览器验收待补。
 
 2026-11-14 起 Windows 实机在 `win` 分支工作（基线 `7c30c61c7d`）：Windows 夹具与预算复核见 `43145e417b`（test）与 `308c06ed2c`（docs），均为测试夹具改动，产品行为零改动。
 
@@ -19,9 +28,13 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 - PDF 字体目录转换为 pdfjs 接受的本地路径；grep 按排序路径进行最多 16 文件并发，保留逐次授权、稳定分页和原 15 秒上限。Win/Mac 共用实现，本批运行证据在 Windows。
 - 本地 GUI：`bun run agent --gui`；流式聊天/停止、会话历史与只读预览、审批问答、按会话草稿、项目任务与人工验收、只读侧聊、模型/权限/计划/资源管理、请求轨迹。服务只监听 `127.0.0.1`，一次性票据、控制租约、世代校验、命令去重和重连均已接线；浏览器会话凭证通过 sessionStorage 支持刷新，模型密钥不交给浏览器。
 - 项目任务按 `queued / active / review / done` 保存，最多关注三项；完成须人工验收和非空依据。任务支持关联整个会话，也可从只读历史手动收录分散的已保存消息。任务卡按原文时间排列片段，可跳转原文、返回阅读位置或移除关联。
+- Code Mode 默认关闭。TUI 用 `/code-mode off|on|auto`，GUI 在「运行时」面板切换。脚本可串联预设已允许的 `find`、`grep`、`read`。Auto 优先在首次请求或普通搜索后做一次批处理，证据正文最多 4 KiB，查空后最多修正一次。 [操作与实测记录](docs/verification/code-mode-2026-12-05.md)
 - `/trace` 记录实际传输尝试和 payload/响应头/首个 SSE 阶段。已捕获连接失败与重试造成长等待的证据；未证明唯一根因，不更改默认 max 思考或连接复用设置。
 
 ## 最新验证与边界
+
+- 12-05 Code Mode 最终离线回归 136 项通过，含空查找后直接修正、先普通查找再批处理、再次查空后收回入口。空查找修复前的 Auto 版本在 macOS Edge 通过 53 项端到端检查。真实模型实测覆盖单文件查询与 Vite 批量题，空查找修复后的真实模型和 Windows 实机待复测。 [验证记录](docs/verification/code-mode-2026-12-05.md)
+- 12-04 OMP 回移批次在 macOS 跑通 704 项产品、GUI 与协议检查，17 项跳过，模型与会话专项 515 项通过。GUI 服务端 25 个端到端检查点通过。 [回移详情](docs/workflow-agent-upstream-backports.md#2026-12-04-批次)
 
 - 11-22 将 `win` 截至 `afd01ba70f` 的 GUI 功能和测试合入主线。补测并修复了切换预设后恢复到错误预设、旧启动会话跨预设继承两种情况。macOS 定向回归 176 项通过，两包检查与 GUI 构建通过，Edge 离线端到端 51 项通过。另在 Edge 里从原配置切到纯聊天，结束实际 worker 后自动恢复且保留纯聊天预设，再成功切回原配置。
 
@@ -49,6 +62,8 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 - [临时工具](docs/verification/temporary-tools-2026-10-29.md)、[临时技能与 MCP](docs/verification/temporary-resources-2026-10-29.md)、[终端交接](docs/verification/batch3-terminal-handoff-2026-10-29.md)、[Mac 交接](docs/verification/mac-preset-handoff-2026-10-29.md)、[Windows 真实模型预设任务](docs/verification/preset-real-agent-2026-10-29.md) 保留原始测试数字和边界，各组有重叠，不累加。
 
 ## 接下来处理
+
+Code Mode 的下一步是用相同的 Vite 批量题复测空查找修复，检查修正后的脚本是否实际拿到证据，再比较普通模式、旧 Auto 和当前 Auto 的请求数及 token。Windows 实机验证也待补。
 
 1. GUI 实机验收包括 Windows 和 Mac 的隔离工具审批、取消和退出清理，以及中文输入法、焦点、刷新与草稿、窄窗和长历史性能。DOM 与快照并发测试已补齐。流式回答显示纯文本，结束后渲染 Markdown。[并发测试记录](docs/verification/gui-concurrency-tests-2026-11-14.md) · [人工清单](docs/verification/local-gui-manual-checklist.md)
 2. 用真实项目会话验收手动收录片段、聚合预览与返回阅读位置，再评估模型辅助分类。
