@@ -328,8 +328,30 @@ button.primary {
 	align-self: center;
 	margin: 0.25rem;
 }
-#reply-status {
+.run-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem 0.65rem;
+	padding: 0.45rem 1.25rem;
+	border-top: 1px solid var(--border);
+	background: var(--panel);
 	color: var(--muted);
+	font-size: 0.85rem;
+}
+.run-status[hidden] {
+	display: none;
+}
+#reply-status {
+	color: var(--text);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.run-status button {
+	padding: 0.15rem 0.45rem;
+}
+.run-status:not([hidden]) + .composer {
+	border-top: 0;
 }
 #toggle-sidebar,
 #close-sidebar,
@@ -926,6 +948,7 @@ button.primary {
 	}
 	.chat > .transcript,
 	.composer,
+	.run-status,
 	.interactions {
 		padding-inline: 0.65rem;
 	}

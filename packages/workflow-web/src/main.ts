@@ -35,6 +35,7 @@ import {
 	projectReadCommand,
 	readSessionCommand,
 	removeQueuedCommand,
+	runtimePending,
 	sameSession,
 	selectModelCommand,
 	setPermissionsCommand,
@@ -102,6 +103,7 @@ const answerDrafts = new Map<string, string>();
 let jobLog: { id: string; text?: string; truncated?: boolean; loading: boolean; error?: string } | undefined;
 const stoppingJobs = new Set<string>();
 let hasNewMessages = false;
+let replyClock: Timer | undefined;
 let traceList: TraceSummaryWire[] = [];
 let traceDetail: TraceDetailWire | undefined;
 let traceCompareResult: TraceCompareWire | undefined;
@@ -687,10 +689,13 @@ function renderLiveEntries(updates: TranscriptEntry[]): boolean {
 	transcript.querySelector(":scope > .empty")?.remove();
 	for (const entry of state.transcript) {
 		if (!changedIds.has(entry.id)) continue;
-		const current = transcript.querySelector(`[data-entry-id="${CSS.escape(entry.id)}"]`);
+		const selector = `[data-entry-id="${CSS.escape(entry.id)}"]`;
+		const current = transcript.querySelector(selector);
 		if (current) {
+			const focused = current === document.activeElement;
 			const expanded = current.querySelector("details")?.open;
 			current.outerHTML = renderEntry(entry, undefined, false, expanded);
+			if (focused) transcript.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
 		} else transcript.insertAdjacentHTML("beforeend", renderEntry(entry));
 	}
 	if (follow) transcript.scrollTop = transcript.scrollHeight;
@@ -709,17 +714,124 @@ function updateNewMessages(visible: boolean): void {
 	if (button) button.hidden = !visible;
 }
 
-function replyStatus(): string {
-	if (state.pending.some(item => item.kind !== "question")) return "等待批准";
-	if (state.pending.length) return "等待你回答";
-	if (!isRunning(state)) return "";
-	return state.transcript.some(entry => entry.streaming) ? "正在输出" : "等待正文";
+interface ReplyStatus {
+	label: string;
+	since?: number;
+	note?: string;
+	jump?: { label: string; requestId: string } | { label: string; entryId: string };
+}
+
+function replyStatus(): ReplyStatus | undefined {
+	const runtime = state.runtime;
+	const pending = runtimePending(state);
+	const request = pending.find(item => item.kind !== "question") ?? pending[0];
+	const activity = runtime?.activity;
+	if (state.status !== "open" || replay)
+		return runtime && (runtime.status !== "idle" || request || runtime.jobs.some(job => job.status === "running"))
+			? { label: "正在确认运行状态" }
+			: undefined;
+	if (request)
+		return {
+			label: request.kind === "question" ? "等待你回答" : "等待你批准",
+			since: request.createdAt,
+			jump: { label: request.kind === "question" ? "查看问题" : "查看审批", requestId: request.requestId },
+		};
+	if (runtime?.status === "stopping") return { label: "正在停止" };
+	if (activity?.kind === "retry") return { label: "正在重试模型请求", since: activity.since };
+	if (!isRunning(state)) return;
+	if (activity?.kind === "tool") {
+		const entry = state.transcript.findLast(item => item.tool?.callId === activity.toolCallId);
+		return {
+			label: activity.toolName === "bash" ? "正在处理命令" : `正在执行工具 · ${activity.toolName}`,
+			since: activity.since,
+			...(entry ? { jump: { label: "查看工具调用", entryId: entry.id } } : {}),
+		};
+	}
+	if (activity?.kind === "thinking") return { label: "模型正在思考", since: activity.since };
+	const streaming = state.transcript.findLast(entry => entry.streaming);
+	if (activity?.kind === "reply" || (!activity && streaming))
+		return {
+			label: "正在输出正文",
+			since: activity?.since,
+			...(streaming ? { jump: { label: "查看当前回复", entryId: streaming.id } } : {}),
+		};
+	const lastTool = activity?.kind === "model" || activity?.kind === "preparing" ? activity.lastTool : undefined;
+	return {
+		label: activity?.kind === "model" ? "等待模型响应" : "正在准备下一步",
+		since: activity?.since,
+		...(lastTool
+			? {
+					note: `上一步 · ${lastTool.name === "bash" ? "命令" : lastTool.name}${lastTool.failed ? "失败" : "已结束"}`,
+				}
+			: {}),
+	};
 }
 
 function updateReplyStatus(): void {
-	const element = appRoot.querySelector("#reply-status");
-	const message = replyStatus();
-	if (element && element.textContent !== message) element.textContent = message;
+	const bar = appRoot.querySelector<HTMLElement>("#run-status");
+	if (!bar) return;
+	const progress = replyStatus();
+	const jobs = state.status === "open" && !replay ? runningJobs() : [];
+	const label = bar.querySelector("#reply-status");
+	if (label && label.textContent !== (progress?.label ?? "")) label.textContent = progress?.label ?? "";
+	const note = bar.querySelector<HTMLElement>("#reply-note");
+	if (note) {
+		note.hidden = !progress?.note;
+		if (note.textContent !== (progress?.note ?? "")) note.textContent = progress?.note ?? "";
+	}
+	const jump = bar.querySelector<HTMLButtonElement>("#reply-jump");
+	if (jump) {
+		jump.hidden = !progress?.jump;
+		if (jump.textContent !== (progress?.jump?.label ?? "")) jump.textContent = progress?.jump?.label ?? "";
+	}
+	const commands = bar.querySelector<HTMLButtonElement>("#running-jobs");
+	if (commands) {
+		commands.hidden = !jobs.length;
+		commands.disabled = !canSend();
+		const text = jobs.length ? `${jobs.length} 条命令运行中 · ${jobs.length > 1 ? "查看最新日志" : "查看日志"}` : "";
+		if (commands.textContent !== text) commands.textContent = text;
+	}
+	bar.hidden = !progress && !jobs.length;
+	const job = progress ? undefined : jobs.at(-1);
+	updateReplyClock(
+		progress?.since ?? (job?.startedAt || undefined),
+		job ? (jobs.length > 1 ? "最新命令已运行" : "命令已运行") : "本阶段",
+	);
+}
+
+function runningJobs(): JobSummary[] {
+	return state.runtime?.jobs.filter(job => job.status === "running") ?? [];
+}
+
+function updateReplyClock(since: number | undefined, labelPrefix: string): void {
+	const label = appRoot.querySelector<HTMLElement>("#reply-elapsed");
+	if (!label) return;
+	label.hidden = since === undefined;
+	if (since === undefined) {
+		if (replyClock) clearTimeout(replyClock);
+		replyClock = undefined;
+		return;
+	}
+	const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+	const minutes = Math.floor(seconds / 60);
+	const text = `${labelPrefix} ${minutes ? `${minutes} 分 ` : ""}${seconds % 60} 秒`;
+	if (label.textContent !== text) label.textContent = text;
+	replyClock ??= setTimeout(() => {
+		replyClock = undefined;
+		updateReplyStatus();
+	}, 1000);
+}
+
+function jumpToReplyActivity(): void {
+	const jump = replyStatus()?.jump;
+	if (!jump) return;
+	const target =
+		"requestId" in jump
+			? document.getElementById(`interaction-${jump.requestId}`)
+			: appRoot.querySelector<HTMLElement>(`.chat > .transcript [data-entry-id="${CSS.escape(jump.entryId)}"]`);
+	if (!target) return;
+	target.focus({ preventScroll: true });
+	target.scrollIntoView?.({ block: "nearest" });
 }
 
 function render(): void {
@@ -734,6 +846,7 @@ function render(): void {
 	const scrollTop = transcriptBefore?.scrollTop ?? 0;
 	const focused = document.activeElement;
 	const focusedId = appRoot.contains(focused) ? focused?.id : undefined;
+	const focusedEntry = transcriptBefore?.contains(focused) ? focused?.getAttribute("data-entry-id") : undefined;
 	const selection =
 		focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement
 			? ([focused.selectionStart, focused.selectionEnd] as const)
@@ -761,6 +874,7 @@ function render(): void {
 			details.open = true;
 	}
 	bind();
+	updateReplyStatus();
 	const transcriptAfter = appRoot.querySelector<HTMLElement>(".transcript");
 	if (transcriptAfter) {
 		transcriptAfter.scrollTop = wasAtBottom ? transcriptAfter.scrollHeight : scrollTop;
@@ -775,8 +889,8 @@ function render(): void {
 	if (skillList && skillTop !== undefined) skillList.scrollTop = skillTop;
 	const sidebar = appRoot.querySelector(".sidebar");
 	if (sidebar && jobsTop !== undefined) sidebar.scrollTop = jobsTop;
-	document.title =
-		state.status === "open" && state.pending.length ? `(${state.pending.length} 等待处理) My Agent` : "My Agent";
+	const pendingCount = runtimePending(state).length;
+	document.title = state.status === "open" && pendingCount ? `(${pendingCount} 等待处理) My Agent` : "My Agent";
 	const draftElement = appRoot.querySelector<HTMLTextAreaElement>("#draft");
 	if (draftElement) draftElement.value = draft;
 	if (focusedId) {
@@ -789,6 +903,10 @@ function render(): void {
 			(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
 		)
 			element.setSelectionRange(...selection);
+	} else if (focusedEntry && transcriptAfter?.dataset.scope === transcriptBefore?.dataset.scope) {
+		transcriptAfter
+			?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(focusedEntry)}"]`)
+			?.focus({ preventScroll: true });
 	}
 	syncDrawerFocus();
 }
@@ -874,7 +992,7 @@ function shell(): string {
 		runtime && !state.sessions.some(item => sameSession(item.key, runtime.session))
 			? [{ key: runtime.session, title: "新会话", updatedAt: 0, active: true }, ...state.sessions]
 			: state.sessions;
-	const interactions = state.pending.map(renderInteraction).join("");
+	const interactions = runtimePending(state).map(renderInteraction).join("");
 	const notices = state.notices
 		.slice(-6)
 		.map(item => `<div class="notice notice-${item.level}">${esc(item.message)}</div>`)
@@ -916,7 +1034,7 @@ function shell(): string {
 		<main class="chat">
 			${previewSession ? "" : renderSessionTasks(state.session)}
 			${searchOpen && searchSession ? renderSearch() : ""}
-			<section class="transcript">
+			<section class="transcript" data-scope="${esc(`${state.epoch}:${runtime?.scope.generation}`)}" aria-label="当前会话">
 				${state.transcript.map(entry => renderEntry(entry)).join("") || '<p class="empty">发送第一条消息开始。</p>'}
 			</section>
 			<button type="button" id="latest-message" ${hasNewMessages ? "" : "hidden"}>有新消息 · 回到最新</button>
@@ -930,6 +1048,13 @@ function shell(): string {
 			</section>`
 					: ""
 			}
+			<div class="run-status" id="run-status" hidden>
+				<span id="reply-status" role="status"></span>
+				<span id="reply-elapsed" hidden></span>
+				<span id="reply-note" hidden></span>
+				<button type="button" id="reply-jump" hidden></button>
+				<button type="button" id="running-jobs" hidden></button>
+			</div>
 			<form class="composer" id="composer">
 				${renderSkills()}
 		<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
@@ -937,7 +1062,6 @@ function shell(): string {
 				<div class="composer-actions">
 					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession ? "" : "disabled"}>${submitPending ? "发送中…" : running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
-					<span id="reply-status" role="status">${replyStatus()}</span>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
 					<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
 				${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
@@ -1581,7 +1705,7 @@ function renderEntry(
 		body = `<div class="entry-text markdown">${renderMarkdown(entry.text)}</div>`;
 	else if (entry.role === "tool" && entry.id.endsWith(":result"))
 		body = `<details ${expanded || entry.error ? "open" : ""}><summary>${esc(entry.tool?.summary ?? "工具输出")}</summary>${plain}</details>`;
-	return `<article data-entry-id="${esc(entry.id)}" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
+	return `<article data-entry-id="${esc(entry.id)}" tabindex="-1" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
 		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
 		${body}
 	</article>`;
@@ -1606,6 +1730,7 @@ function roleLabel(role: TranscriptEntry["role"]): string {
 function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 	const title = `<h3>${esc(pending.title)}</h3>${pending.detail ? `<pre>${esc(pending.detail)}</pre>` : ""}`;
 	const request = `data-request="${esc(pending.requestId)}"`;
+	const target = `id="interaction-${esc(pending.requestId)}" tabindex="-1"`;
 	if (pending.kind === "question") {
 		const options = (pending.options ?? [])
 			.map(
@@ -1613,7 +1738,7 @@ function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 					`<button data-answer="option" data-value="${esc(option.value)}" ${request}>${esc(option.label)}</button>`,
 			)
 			.join("");
-		return `<div class="interaction">${title}<div class="interaction-actions">${options}
+		return `<div class="interaction" ${target}>${title}<div class="interaction-actions">${options}
 			<input id="answer-${esc(pending.requestId)}" class="free-answer" ${request} value="${esc(answerDrafts.get(pending.requestId) ?? "")}" placeholder="或输入自己的回答" />
 			<button data-answer="free" ${request}>回答</button>
 			<button data-answer="cancel" ${request}>取消</button></div></div>`;
@@ -1630,7 +1755,7 @@ function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 					{ value: "run", label: "本次运行" },
 					{ value: "deny", label: "拒绝" },
 				];
-	return `<div class="interaction">${title}<div class="interaction-actions">${decisions
+	return `<div class="interaction" ${target}>${title}<div class="interaction-actions">${decisions
 		.map(decision => `<button data-decision="${decision.value}" ${request}>${decision.label}</button>`)
 		.join("")}</div></div>`;
 }
@@ -1658,13 +1783,13 @@ function awaitCommand(command: GuiCommand, timeoutMs = 20_000): Promise<CommandR
 	return result;
 }
 
-async function readJobLog(id: string): Promise<void> {
+async function readJobLog(id: string, opener = `job-log-${id}`): Promise<void> {
 	const projectId = state.projectId;
 	if (!projectId || !canSend()) return;
 	const previous = jobLog?.id === id ? jobLog : undefined;
 	const reading = { id, text: previous?.text, truncated: previous?.truncated, loading: true };
 	jobLog = reading;
-	if (activePanel !== "jobs") panelOpener = `job-log-${id}`;
+	if (activePanel !== "jobs") panelOpener = opener;
 	activePanel = "jobs";
 	render();
 	const result = await awaitCommand(
@@ -2045,6 +2170,13 @@ function updateSkillCursor(textarea: HTMLTextAreaElement): void {
 }
 
 function bind(): void {
+	appRoot.querySelector("#reply-jump")?.addEventListener("click", jumpToReplyActivity);
+	appRoot.querySelector("#running-jobs")?.addEventListener("click", () => {
+		const job = runningJobs().at(-1);
+		if (!job) return;
+		void readJobLog(job.id, "running-jobs");
+		appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
+	});
 	appRoot.querySelector("#find-in-session")?.addEventListener("click", findInSession);
 	appRoot.querySelector("#toggle-sidebar")?.addEventListener("click", () => {
 		sidebarOpen = true;

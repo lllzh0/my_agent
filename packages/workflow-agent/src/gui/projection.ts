@@ -65,30 +65,22 @@ function entry(
 	return { id, role, text: clipped.text, at: atMs, ...(clipped.truncated ? { truncated: true } : {}), ...extra };
 }
 
-interface ToolOutcome {
-	status: "succeeded" | "failed";
-	isError: boolean;
-}
-
 /**
  * Projects persisted agent messages into the browser-safe transcript contract.
- * Thinking blocks and provider payloads never cross; tool calls are paired with
- * their results by `toolCallId` so the browser shows one card per call.
+ * Thinking blocks and provider payloads never cross. A call can show its
+ * outcome when the result is present in the same projection.
  */
 export function transcriptEntriesFromMessages(
 	messages: readonly AgentMessage[],
 	searchText = false,
 	sources?: ReadonlyMap<number, string>,
 ): TranscriptEntry[] {
-	const outcomes = new Map<string, ToolOutcome>();
+	const outcomes = new Map<string, "succeeded" | "failed">();
 	for (const raw of messages) {
 		const message = readable(raw);
 		if (message.role !== "toolResult") continue;
 		if (typeof message.toolCallId !== "string") continue;
-		outcomes.set(message.toolCallId, {
-			status: message.isError === true ? "failed" : "succeeded",
-			isError: message.isError === true,
-		});
+		outcomes.set(message.toolCallId, message.isError === true ? "failed" : "succeeded");
 	}
 
 	const entries: TranscriptEntry[] = [];
@@ -142,12 +134,13 @@ export function transcriptEntriesFromMessages(
 					);
 				else if (!searchText && block?.type === "toolCall" && typeof block.name === "string") {
 					const id = (block as { id?: unknown }).id;
-					const outcome = typeof id === "string" ? outcomes.get(id) : undefined;
+					const status = typeof id === "string" ? outcomes.get(id) : undefined;
 					entries.push(
 						entry(`${base}:call:${blockIndex}`, "tool", `调用 ${block.name}`, messageAt, {
 							tool: {
 								name: block.name,
-								status: outcome ? (outcome.isError ? "failed" : "succeeded") : "running",
+								...(typeof id === "string" ? { callId: id } : {}),
+								...(status ? { status } : {}),
 							},
 						}),
 					);

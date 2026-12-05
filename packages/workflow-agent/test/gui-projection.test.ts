@@ -69,9 +69,13 @@ test("assistant text and tool calls pair with tool results", () => {
 		]),
 	);
 	expect(entries.map(entry => entry.role)).toEqual(["user", "assistant", "tool", "tool"]);
-	expect(entries[2]?.tool).toEqual({ name: "bash", status: "succeeded" });
+	expect(entries[2]?.tool).toEqual({ name: "bash", callId: "call-1", status: "succeeded" });
 	expect(entries[3]).toMatchObject({ text: "file.txt", tool: { name: "bash", status: "succeeded" } });
 	expect(JSON.stringify(entries)).not.toContain("PRIVATE_REASONING");
+	const liveCall = transcriptEntriesFromMessages(
+		messages([{ role: "assistant", content: [{ type: "toolCall", id: "live", name: "bash" }], timestamp: 4 }]),
+	);
+	expect(liveCall[0]?.tool).toEqual({ name: "bash", callId: "live" });
 });
 
 test("a failed tool result is marked failed on both the call and the result", () => {

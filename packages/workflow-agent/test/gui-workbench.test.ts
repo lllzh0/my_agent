@@ -166,6 +166,41 @@ test("Escape closes overlays and leaves composition and approvals alone before s
 	expect(stops()).toHaveLength(1);
 });
 
+test("the run status separates the model from live commands and links to the current decision", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("snapshot", {
+		...snapshot,
+		cursor: 2,
+		pending: [],
+		runtime: { ...snapshot.runtime!, activity: { kind: "model", since: Date.now() - 5_000 } },
+	});
+	expect(gui.select("#reply-status").textContent).toBe("等待模型响应");
+	expect(gui.select("#reply-elapsed").textContent).toContain("5 秒");
+	expect(gui.select("#running-jobs").textContent).toContain("1 条命令运行中");
+	gui.select("#running-jobs").click();
+	expect(gui.commands.at(-1)).toMatchObject({ type: "jobs.output", jobId: job.id });
+	gui.select("#close-panel").click();
+
+	gui.emit("interaction", { requestId: "ask", scope, kind: "question", title: "请选择目标", createdAt: 2 });
+	gui.emit("interaction", { requestId: "allow", scope, kind: "approval", title: "允许修改？", createdAt: 3 });
+	expect(gui.select("#reply-status").textContent).toBe("等待你批准");
+	const approval = [...gui.document.querySelectorAll(".interaction")].find(item =>
+		item.textContent?.includes("允许修改？"),
+	)!;
+	let reachedApproval = false;
+	Object.assign(approval, { scrollIntoView: () => (reachedApproval = true) });
+	gui.select("#reply-jump").click();
+	expect(reachedApproval).toBe(true);
+	gui.emit("interaction.settled", { requestId: "allow" });
+	expect(gui.select("#reply-status").textContent).toBe("等待你回答");
+	gui.emit("interaction.settled", { requestId: "ask" });
+	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
+	expect(gui.select("#reply-status").textContent).toBe("");
+	expect(gui.select("#running-jobs").textContent).toContain("1 条命令运行中");
+	expect(gui.select("#reply-elapsed").textContent).toContain("命令已运行");
+});
+
 test("Ctrl or Cmd+F searches only the active session and locates saved matches", () => {
 	const gui = workbench();
 	gui.control(true);

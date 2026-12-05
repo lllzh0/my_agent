@@ -93,7 +93,7 @@ export interface TranscriptEntry {
 	role: "user" | "assistant" | "tool" | "notice" | "custom";
 	text: string;
 	at: number;
-	tool?: { name: string; status?: "running" | "succeeded" | "failed"; summary?: string };
+	tool?: { name: string; callId?: string; status?: "running" | "succeeded" | "failed"; summary?: string };
 	truncated?: boolean;
 	error?: boolean;
 }
@@ -175,10 +175,16 @@ export interface QueuedMessage {
 
 export type CodeMode = "off" | "on" | "auto";
 
+export type RuntimeActivity =
+	| { kind: "preparing" | "model"; since: number; lastTool?: { name: string; failed: boolean } }
+	| { kind: "thinking" | "reply" | "retry"; since: number }
+	| { kind: "tool"; since: number; toolName: string; toolCallId: string };
+
 export interface RuntimeSnapshot {
 	scope: RuntimeScope;
 	session: SessionKey;
 	status: RuntimeStatus;
+	activity?: RuntimeActivity;
 	model?: ModelSelection;
 	thinkingLevels?: string[];
 	plan: boolean;

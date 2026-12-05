@@ -331,6 +331,17 @@ export function jobsOf(state: WorkbenchState): JobSummary[] {
 	return state.runtime?.jobs ?? [];
 }
 
+export function runtimePending(state: WorkbenchState): WorkbenchState["pending"] {
+	const scope = state.runtime?.scope;
+	if (!scope) return [];
+	return state.pending.filter(
+		item =>
+			item.scope.generation === scope.generation &&
+			item.scope.projectId === scope.projectId &&
+			sameSession(item.scope, scope),
+	);
+}
+
 export function isRunning(state: WorkbenchState): boolean {
 	return state.runtime?.status === "running";
 }

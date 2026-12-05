@@ -63,6 +63,7 @@ import {
 import { SessionSearch } from "./search";
 import { InteractionBroker, type InteractionRequest } from "./interaction-broker";
 import { jobSummaries, transcriptEntriesFromMessages } from "./projection";
+import { RuntimeActivityTracker } from "./runtime-activity";
 import {
 	GUI_WORKER_TOKEN_ENV,
 	parseWorkerMessage,
@@ -964,10 +965,12 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		dir: projectStore.dir,
 	});
 	const runtime = new WorkerRuntime(host, () => workspace.scope(), actions, sidechat, channel);
+	const activity = new RuntimeActivityTracker();
 	const runtimeSnapshot = (): RuntimeSnapshot => ({
 		scope: workspace.scope(),
 		session: { presetId: presetId(), sessionId: host.state.sessionId },
 		status: runtime.status(),
+		activity: activity.get(workspace.generation),
 		outcome: runtime.outcome(),
 		...(runtime.model() ? { model: runtime.model() } : {}),
 		thinkingLevels: runtime.thinkingLevels(),
@@ -1051,30 +1054,20 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	};
 
 	const unsubscribe = host.session.subscribe(event => {
-		const raw = event as unknown as {
-			type?: string;
-			message?: unknown;
-			assistantMessageEvent?: { type?: string };
-		};
-		switch (raw.type) {
-			case "agent_start":
+		const activityChanged = activity.observe(event, workspace.generation, Date.now());
+		if (activityChanged || event.type === "agent_end" || event.type === "tool_execution_end") emitRuntime();
+		switch (event.type) {
 			case "agent_end":
-			case "tool_execution_start":
-			case "tool_execution_end":
-				emitRuntime();
-				if (raw.type === "agent_end") {
-					flushDelta();
-					void emitSessions();
-				}
+				flushDelta();
+				void emitSessions();
 				break;
 			case "message_update": {
-				if (!raw.message) break;
-				const delta = raw.assistantMessageEvent;
+				const delta = event.assistantMessageEvent;
 				// The partial message already contains the accumulated text. text_start
 				// and text_end also carry it, so all three update the same entry id.
 				if (delta?.type !== "text_start" && delta?.type !== "text_delta" && delta?.type !== "text_end") break;
 				ensureTranscript();
-				const message = raw.message as AgentMessage;
+				const message = event.message;
 				const key = partial?.generation === workspace.generation ? partial.key : messageKey(message);
 				const entries = remapEntries(transcriptEntriesFromMessages([message]), key);
 				if (!entries.length) break;
@@ -1089,9 +1082,8 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			}
 			case "message_end": {
 				flushDelta();
-				if (!raw.message) break;
 				ensureTranscript();
-				const message = raw.message as AgentMessage;
+				const message = event.message;
 				if (message.role === "user") emitRuntime();
 				const key =
 					message.role === "assistant" && partial?.generation === workspace.generation

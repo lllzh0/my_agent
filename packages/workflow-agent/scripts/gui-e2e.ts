@@ -597,6 +597,14 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		const waitingSkill = `document.querySelector(".interaction h3")?.textContent.includes("browser-gated")
 			&& document.querySelector(".session.active .status-approval") !== null && document.title.includes("1 等待处理")`;
 		await cdp.waitFor(waitingSkill, 15_000, "技能临时审批、会话徽标和标签页计数");
+		await cdp.evaluate(`document.querySelector("#reply-jump").click()`);
+		await cdp.waitFor(
+			`document.querySelector("#reply-status")?.textContent === "等待你批准" &&
+				document.activeElement?.matches(".interaction") &&
+				document.activeElement?.textContent.includes("browser-gated")`,
+			15_000,
+			"运行状态可定位到当前审批",
+		);
 		await cdp.evaluate(`document.querySelector(".interaction [data-decision=deny]")?.click()`);
 		await cdp.waitFor(
 			`!document.title.includes("等待处理") && document.querySelector(".notice-error") !== null
@@ -615,7 +623,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			15_000,
 			"单次授权后执行并显示用户调用文字",
 		);
-		pass("浏览器: 真实技能审批、徽标和标签页计数");
+		pass("浏览器: 真实技能审批、运行状态定位、徽标和标签页计数");
 
 		await cdp.waitFor(
 			`document.querySelector(".session.active .status-idle") !== null && document.querySelector("#draft")?.value === ""`,
@@ -971,9 +979,17 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
 	await cdp.waitFor(
 		`document.querySelector("#stop:not([disabled])") && ${bodyCount} === ${initialBodyCount + 1}
+			&& document.querySelector("#reply-status")?.textContent === "正在输出正文"
 			&& document.querySelector("#draft")?.value === ""`,
 		15_000,
 		"长回答输出时已清除发送草稿，正文可见且可以停止",
+	);
+	await cdp.evaluate(`document.querySelector("#reply-jump").click()`);
+	await cdp.waitFor(
+		`document.activeElement?.matches(".chat > .transcript > .role-assistant")
+			&& document.activeElement.querySelector(".entry-text")?.textContent === ${JSON.stringify(stoppedText)}`,
+		15_000,
+		"从运行状态跳到正在输出的回复",
 	);
 	await enterDraft(cdp, "浏览器待撤回的消息");
 	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
@@ -1186,6 +1202,14 @@ async function verifyStreamReplay(client: ProtoClient, runtime: ReturnType<typeo
 	await client.waitEvent(
 		event => event.seq > final.seq && event.type === "runtime" && event.payload.status === "idle",
 	);
+	const stages = client.events.flatMap(event =>
+		event.seq > cursor && event.type === "runtime" && event.payload.activity ? [event.payload.activity.kind] : [],
+	);
+	let stageIndex = -1;
+	for (const stage of ["model", "thinking", "reply"] as const) {
+		stageIndex = stages.indexOf(stage, stageIndex + 1);
+		if (stageIndex === -1) throw new Error(`流式回放缺少按顺序到达的运行阶段：${stage}`);
+	}
 	pass("按真实响应间隔回放思考、正文和结束事件");
 }
 const jobCases = [

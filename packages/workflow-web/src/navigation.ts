@@ -1,5 +1,5 @@
 import type { ProjectTaskWire, ResourceSummary, SessionKey, SessionSummary } from "@my-agent/workflow-ui-protocol";
-import { sameSession, type WorkbenchState } from "./state";
+import { runtimePending, sameSession, type WorkbenchState } from "./state";
 
 export function tasksForSession(tasks: readonly ProjectTaskWire[], session: SessionKey | undefined): ProjectTaskWire[] {
 	return tasks.filter(
@@ -28,12 +28,7 @@ export function sessionBadge(summary: SessionSummary, state: WorkbenchState): Se
 	const active = runtime && sameSession(runtime.session, summary.key);
 	if (active) {
 		if (state.status !== "open") return { kind: "unknown", label: "状态待确认" };
-		const pending = state.pending.filter(
-			item =>
-				sameSession(item.scope, runtime.scope) &&
-				item.scope.projectId === runtime.scope.projectId &&
-				item.scope.generation === runtime.scope.generation,
-		);
+		const pending = runtimePending(state);
 		if (pending.some(item => item.kind !== "question")) return { kind: "approval", label: "等待审批" };
 		if (pending.length) return { kind: "question", label: "等待回答" };
 		if (runtime.status !== "idle")
