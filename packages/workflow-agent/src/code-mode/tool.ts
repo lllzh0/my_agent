@@ -3,10 +3,12 @@ import { validateToolArguments } from "@oh-my-pi/pi-ai";
 import type { ToolDefinition } from "@oh-my-pi/pi-coding-agent/sdk";
 import { Type } from "@oh-my-pi/omptype/typebox";
 import { Text } from "@oh-my-pi/pi-tui";
+import { truncateHeadBytes } from "@oh-my-pi/pi-tui/tools/streaming-output";
 import type { RunState } from "../runtime/state";
+import type { FindResult, GrepResult } from "../search/search";
 import { redact } from "../storage";
 import { CODE_RUN_TOOL, codeMode, codeTools, codeRunSteps, codeRunTitle } from "./control";
-import { runCode, type CodeRun } from "./runner";
+import { MAX_AUTO_CODE_OUTPUT, runCode, type CodeRun } from "./runner";
 import description from "../prompts/tool-code-run.md" with { type: "text" };
 
 const parameters = Type.Object(
@@ -67,11 +69,14 @@ export function codeRunTool(
 			const mode = codeMode(state);
 			if (!mode || mode === "off") throw new Error("当前会话的 Code Mode 未启用。");
 			const sessionId = state.sessionId;
+			const finishAuto = mode === "auto" ? state.codeMode!.beginAutoBatch(sessionId) : undefined;
 			const turn = state.turn;
 			const revision = state.policy.revision;
 			const tools = codeTools(state);
+			let emptyLookups = 0;
 			const run = await runCode({
 				script,
+				outputLimit: finishAuto ? MAX_AUTO_CODE_OUTPUT : undefined,
 				tools,
 				signal,
 				onProgress: details => update?.({ content: [], details }),
@@ -91,19 +96,41 @@ export function codeRunTool(
 					childSignal.throwIfAborted();
 					const text = reply.content.flatMap(item => (item.type === "text" ? [item.text] : [])).join("\n");
 					if (name === "read") return redact(text);
-					const page = JSON.parse(text) as { path: string };
+					const page = JSON.parse(text) as FindResult | GrepResult;
+					if (page.matches.length === 0) emptyLookups++;
 					return redact({ ...page, path: path.relative(state.cwd, page.path).split(path.sep).join("/") || "." });
 				},
 			});
-			const { calls, durationMs, status } = run;
+			const { calls, durationMs } = run;
+			const evidence = run.output ? String(redact(run.output)) : "";
+			// Redaction can replace a short match with a longer marker.
+			const evidenceClipped = mode === "auto" && Buffer.byteLength(evidence) > MAX_AUTO_CODE_OUTPUT;
+			const output = evidenceClipped ? truncateHeadBytes(evidence, MAX_AUTO_CODE_OUTPUT).text : evidence;
+			const status = evidenceClipped && run.status === "succeeded" ? "limited" : run.status;
 			const details = { calls, durationMs, status };
 			state.codeMode?.record(sessionId, details);
-			const label = [codeRunTitle(run), run.error ? String(redact(run.error)) : undefined];
+			const emptyDiscovery =
+				emptyLookups > 0 && emptyLookups === calls.length && calls.every(call => call.status === "succeeded");
+			const recovery = finishAuto?.({ ...run, status }, emptyDiscovery);
+			const autoAdvice = finishAuto
+				? recovery === "empty-discovery"
+					? "这次查找没有匹配。可以修正范围后再做一次批处理，把查找和读取合进同一段脚本。"
+					: recovery === "empty-failure"
+						? "自动脚本尚未获得证据，本轮可以修正脚本一次。"
+						: "自动脚本批次已结束。证据齐全时直接回答，有缺项时用普通工具补查。"
+				: undefined;
+			const lines = [
+				codeRunTitle(details),
+				run.error ? String(redact(run.error)) : undefined,
+				evidenceClipped ? "脱敏后的脚本证据已截取到 4 KiB。" : undefined,
+				autoAdvice,
+				output,
+			];
 			return {
 				content: [
 					{
 						type: "text",
-						text: [...label, run.output ? String(redact(run.output)) : undefined].filter(Boolean).join("\n"),
+						text: lines.filter(Boolean).join("\n"),
 					},
 				],
 				details,

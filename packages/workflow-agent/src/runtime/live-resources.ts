@@ -1,3 +1,4 @@
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { CODE_RUN_TOOL, codeMode } from "../code-mode/control";
@@ -88,15 +89,15 @@ export class LiveResources {
 		if (goal?.enabled || goal?.mode === "exiting") throw new Error("请先 /goal pause 暂停目标，再切换资源。");
 	}
 	/** Reapply the selection after native goal/session tool snapshots are restored. */
-	async syncTools(): Promise<void> {
+	async syncTools(messages?: readonly AgentMessage[]): Promise<void> {
 		const session = this.#session;
 		const state = this.#state;
+		const mode = codeMode(state);
+		if (mode === "auto" && messages) state.codeMode?.prepareAuto(state.sessionId, messages);
 		const current = session.getEnabledToolNames();
 		const next = this.#toolNames.filter(name => {
-			if (name === CODE_RUN_TOOL) {
-				const mode = codeMode(state);
-				return mode !== undefined && mode !== "off";
-			}
+			if (name === CODE_RUN_TOOL)
+				return mode === "on" || (mode === "auto" && state.codeMode?.canAutoRun(state.sessionId));
 			if (resourceDisabled(state.config, `tool:${name}`) && !state.toolAccess?.isEnabled(name)) return false;
 			// Goal owns activation of its lifecycle tool.
 			return name !== "goal" || current.includes("goal");

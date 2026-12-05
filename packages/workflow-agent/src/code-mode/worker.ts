@@ -1,6 +1,6 @@
 import { getQuickJS, type QuickJSDeferredPromise } from "quickjs-emscripten";
 import { truncateHeadBytes } from "@oh-my-pi/pi-tui/tools/streaming-output";
-import { MAX_CALL_INPUT, MAX_CALLS, MAX_CODE_OUTPUT, type CodeWorkerInput, type CodeWorkerOutput } from "./runner";
+import { MAX_CALL_INPUT, MAX_CALLS, type CodeWorkerInput, type CodeWorkerOutput } from "./runner";
 
 /** Trusted worker entrypoint. Only QuickJS values and bounded JSON cross into the guest. */
 export async function serveCodeWorker(): Promise<void> {
@@ -82,8 +82,8 @@ async function execute(input: Extract<CodeWorkerInput, { type: "run" }>, send: (
 			vm.setProp(vm.global, `__${tool}`, fn);
 		}
 		using emit = vm.newFunction("__emit", value => {
-			if (emittedBytes >= MAX_CODE_OUTPUT || emits >= 128) return limited("output");
-			const text = truncateHeadBytes(vm.getString(value), MAX_CODE_OUTPUT + 4 - emittedBytes).text;
+			if (emittedBytes >= input.outputLimit || emits >= 128) return limited("output");
+			const text = truncateHeadBytes(vm.getString(value), input.outputLimit + 4 - emittedBytes).text;
 			emittedBytes += Buffer.byteLength(text) + 1;
 			if (text) {
 				emits++;
@@ -126,7 +126,7 @@ async function execute(input: Extract<CodeWorkerInput, { type: "run" }>, send: (
 		const settled = vm.resolvePromise(promise);
 		resume();
 		using value = vm.unwrapResult(await settled);
-		send({ type: "done", text: truncateHeadBytes(vm.getString(value), MAX_CODE_OUTPUT + 4).text });
+		send({ type: "done", text: truncateHeadBytes(vm.getString(value), input.outputLimit + 4).text });
 	} finally {
 		process.off("message", receive);
 		for (const deferred of pending.values()) deferred.dispose();

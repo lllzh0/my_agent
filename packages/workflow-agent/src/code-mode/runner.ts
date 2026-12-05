@@ -6,6 +6,7 @@ export const CODE_WORKER_ARG = "__my_agent_code_worker";
 export const CODE_TOOLS = ["find", "grep", "read"] as const;
 export type CodeTool = (typeof CODE_TOOLS)[number];
 export const MAX_CODE_OUTPUT = 16 * 1024;
+export const MAX_AUTO_CODE_OUTPUT = 4 * 1024;
 export const MAX_CALLS = 16;
 const MAX_PENDING = 3;
 export const MAX_CALL_INPUT = 8 * 1024;
@@ -27,7 +28,7 @@ export interface CodeRun {
 }
 
 export type CodeWorkerInput =
-	| { type: "run"; script: string; tools: readonly CodeTool[]; deadline: number }
+	| { type: "run"; script: string; tools: readonly CodeTool[]; deadline: number; outputLimit: number }
 	| { type: "reply"; id: number; body: string };
 
 export type CodeWorkerOutput =
@@ -44,6 +45,7 @@ interface RunnerOptions {
 	call: (tool: CodeTool, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	outputLimit?: number;
 	onProgress?: (run: Pick<CodeRun, "calls" | "durationMs">) => void;
 }
 
@@ -55,6 +57,8 @@ export async function runCode(options: RunnerOptions): Promise<CodeRun> {
 	if (options.signal?.aborted) return { status: "cancelled", calls, durationMs: 0 };
 	if (Buffer.byteLength(options.script) > MAX_CODE_OUTPUT)
 		return { status: "limited", calls, durationMs: 0, error: "脚本超过 16 KiB" };
+	const outputLimit = options.outputLimit ?? MAX_CODE_OUTPUT;
+	const outputLimitMessage = `脚本输出达到 ${outputLimit / 1024} KiB 上限`;
 	const deadline = Date.now() + (options.timeoutMs ?? DEADLINE_MS);
 	const lifetime = new AbortController();
 	const result = Promise.withResolvers<CodeRun>();
@@ -67,14 +71,14 @@ export async function runCode(options: RunnerOptions): Promise<CodeRun> {
 	let worker: Subprocess<"ignore", "ignore", "ignore">;
 	const append = (text: string) => {
 		if (!text) return;
-		const remaining = MAX_CODE_OUTPUT - outputBytes - Number(output.length > 0);
+		const remaining = outputLimit - outputBytes - Number(output.length > 0);
 		if (remaining <= 0) {
-			limited ??= "脚本输出达到 16 KiB 上限";
+			limited ??= outputLimitMessage;
 			return;
 		}
 		const size = Buffer.byteLength(text);
 		const clipped = size > remaining ? truncateHeadBytes(text, remaining).text : text;
-		if (size > remaining) limited ??= "脚本输出达到 16 KiB 上限";
+		if (size > remaining) limited ??= outputLimitMessage;
 		outputBytes += Buffer.byteLength(clipped) + Number(output.length > 0);
 		output.push(clipped);
 	};
@@ -189,6 +193,7 @@ export async function runCode(options: RunnerOptions): Promise<CodeRun> {
 			script: options.script,
 			tools: options.tools,
 			deadline,
+			outputLimit,
 		} satisfies CodeWorkerInput);
 	return result.promise;
 }

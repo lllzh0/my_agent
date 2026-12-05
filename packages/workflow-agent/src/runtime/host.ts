@@ -281,8 +281,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			]);
 			await state.liveResources.syncTools();
 			session.addDisposer(
-				session.agent.addBeforeModelCallHook(async () => {
-					await state.liveResources!.syncTools();
+				session.agent.addBeforeModelCallHook(async (_signal, context) => {
+					await state.liveResources!.syncTools(context.messages);
 					await state.liveResources!.syncSkills();
 				}),
 			);
