@@ -15,6 +15,7 @@ import { atomicJson, readJson, record } from "../storage";
 import { loadResources } from "./resources";
 import { LiveResources } from "./live-resources";
 import type { RunState } from "./state";
+import { CODE_RUN_TOOL, CodeModeControl } from "../code-mode/control";
 import { productTools } from "./tools";
 import { productExtension } from "../tui/extension";
 import { startDemo } from "./demo";
@@ -137,6 +138,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			research: activeRuntime.research,
 			workflow: activeRuntime.workflow,
 			turn: "initial",
+			codeMode: new CodeModeControl(preset?.definition.codeMode),
 			snapshotWritable: false,
 			ui: options.ui,
 		};
@@ -193,14 +195,15 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				getActiveModel: () => models!.activeModel(),
 				hasEditTool: true,
 			};
-			const tools = light ? [] : productTools(state, toolContext);
+			const tools = light ? [] : productTools(state, toolContext, true);
 			if (
 				!light &&
-				(tools.length !== PRODUCT_TOOL_NAMES.length - 1 + CONTROL_TOOL_NAMES.length ||
+				(tools.length !== PRODUCT_TOOL_NAMES.length + CONTROL_TOOL_NAMES.length ||
 					new Set(tools.map(tool => tool.name)).size !== tools.length ||
 					tools.some(
 						tool =>
-							(!(CONTROL_TOOL_NAMES as readonly string[]).includes(tool.name) &&
+							(tool.name !== CODE_RUN_TOOL &&
+								!(CONTROL_TOOL_NAMES as readonly string[]).includes(tool.name) &&
 								!(PRODUCT_TOOL_NAMES as readonly string[]).includes(tool.name)) ||
 							tool.name === "goal",
 					))

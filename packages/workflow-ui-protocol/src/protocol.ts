@@ -93,7 +93,7 @@ export interface TranscriptEntry {
 	role: "user" | "assistant" | "tool" | "notice" | "custom";
 	text: string;
 	at: number;
-	tool?: { name: string; status?: "running" | "succeeded" | "failed" };
+	tool?: { name: string; status?: "running" | "succeeded" | "failed"; summary?: string };
 	truncated?: boolean;
 	error?: boolean;
 }
@@ -173,6 +173,8 @@ export interface QueuedMessage {
 	text: string;
 }
 
+export type CodeMode = "off" | "on" | "auto";
+
 export interface RuntimeSnapshot {
 	scope: RuntimeScope;
 	session: SessionKey;
@@ -180,6 +182,7 @@ export interface RuntimeSnapshot {
 	model?: ModelSelection;
 	thinkingLevels?: string[];
 	plan: boolean;
+	codeMode?: CodeMode;
 	permissions: ApprovalMode;
 	jobs: JobSummary[];
 	queuedMessages?: QueuedMessage[];
@@ -389,6 +392,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "interaction.answer"; target: RuntimeScope; requestId: string; answer: GuiInteractionAnswer }
 		| { type: "model.select"; target: RuntimeScope; model: ModelSelection }
 		| { type: "mode.setPlan"; target: RuntimeScope; plan: boolean }
+		| { type: "mode.setCode"; target: RuntimeScope; mode: CodeMode }
 		| { type: "permissions.set"; target: RuntimeScope; mode: ApprovalMode }
 		| { type: "traces.setEnabled"; target: RuntimeScope; enabled: boolean }
 		| { type: "sidechat.submit"; target: RuntimeScope; channelId: string; prompt: string }

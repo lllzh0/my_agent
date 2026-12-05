@@ -1,5 +1,6 @@
 import type {
 	ApprovalMode,
+	CodeMode,
 	CommandResult,
 	GoalSnapshot,
 	GuiCommand,
@@ -66,6 +67,7 @@ export interface RuntimePort {
 	model(): ModelSelection | undefined;
 	thinkingLevels?(): string[];
 	plan(): boolean;
+	codeMode?(): CodeMode | undefined;
 	permissions(): ApprovalMode;
 	goal(): GoalSnapshot | undefined;
 	submit(text: string): Promise<{ admitted: boolean; error?: string }>;
@@ -75,6 +77,7 @@ export interface RuntimePort {
 	pauseGoal(): Promise<void>;
 	dropGoal(): Promise<void>;
 	setPlan(plan: boolean): void;
+	setCodeMode?(mode: CodeMode): void;
 	setPermissions(mode: ApprovalMode): Promise<void>;
 	selectModel(model: ModelSelection): Promise<void>;
 	setTracesEnabled(enabled: boolean): void;
@@ -149,6 +152,7 @@ export class GuiController {
 							...(runtime.model() ? { model: runtime.model() } : {}),
 							...(runtime.thinkingLevels ? { thinkingLevels: runtime.thinkingLevels() } : {}),
 							plan: runtime.plan(),
+							codeMode: runtime.codeMode?.(),
 							permissions: runtime.permissions(),
 							jobs: workspace.jobs(),
 							...(runtime.queuedMessages ? { queuedMessages: runtime.queuedMessages() } : {}),
@@ -293,6 +297,10 @@ export class GuiController {
 				return undefined;
 			case "mode.setPlan":
 				runtime.setPlan(command.plan);
+				return undefined;
+			case "mode.setCode":
+				if (!runtime.setCodeMode) fail("unsupported", "当前运行不支持 Code Mode");
+				runtime.setCodeMode(command.mode);
 				return undefined;
 			case "permissions.set":
 				await runtime.setPermissions(command.mode);

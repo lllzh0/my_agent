@@ -27,6 +27,8 @@ import sourceImportDescription from "../prompts/tool-import-mcp-source.md" with 
 import sourceReadDescription from "../prompts/tool-read-source.md" with { type: "text" };
 import sourceSearchDescription from "../prompts/tool-search-source.md" with { type: "text" };
 import lsDescription from "../prompts/tool-ls.md" with { type: "text" };
+import { readCodeText } from "../code-mode/read-text";
+import { codeRunTool } from "../code-mode/tool";
 import { Search } from "../search/search";
 import { Text } from "@oh-my-pi/pi-tui";
 import { formatCommandOutput, formatCommandResult, type CommandResultDetails } from "../tui/command-result";
@@ -75,7 +77,7 @@ function plainPath(value: string): string {
 	return value;
 }
 
-export function productTools(state: RunState, context: ToolSession): ToolDefinition[] {
+export function productTools(state: RunState, context: ToolSession, includeCodeMode = false): ToolDefinition[] {
 	const tools: ToolDefinition[] = [];
 	const pi: Pick<ExtensionAPI, "registerTool"> = {
 		registerTool(tool) {
@@ -85,7 +87,7 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 		},
 	};
 	const { policy } = state;
-	const search = new Search(policy);
+
 	const pendingFiles = new Map<string, { revision: number; signal?: AbortSignal; before: string | null }>();
 	const captureFile = <T>(
 		target: string,
@@ -179,20 +181,23 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 	const read = new ReadTool(fileContext);
 	const write = new WriteTool(fileContext);
 	const edit = new EditTool(fileContext, "replace");
-	pi.registerTool({
+	const readParameters = Type.Object({
+		path: Type.String(),
+		offset: Type.Optional(Type.Integer({ minimum: 1 })),
+		limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 2000 })),
+	});
+	const readTool = (workspaceOnly = false): ToolDefinition<typeof readParameters> => ({
 		name: "read",
 		label: "读取文件",
 		description: readDescription,
-		parameters: Type.Object({
-			path: Type.String(),
-			offset: Type.Optional(Type.Integer({ minimum: 1 })),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 2000 })),
-		}),
+		parameters: readParameters,
 		approval: "read",
 		async execute(id, input, signal, update) {
-			const path = plainPath(await policy.resolvePath(plainPath(input.path), "read"));
+			const path = plainPath(await policy.resolvePath(plainPath(input.path), "read", workspaceOnly));
 			await policy.authorize({ tool: "read", kind: "read", target: path }, signal);
+			if (workspaceOnly) return result(await readCodeText(path, input.offset, input.limit, signal));
 			await fs.stat(path);
+			signal?.throwIfAborted();
 			const start = input.offset ?? 1;
 			const selector =
 				input.offset !== undefined || input.limit !== undefined
@@ -204,6 +209,7 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 			return output;
 		},
 	});
+	pi.registerTool(readTool());
 	pi.registerTool({
 		name: "write",
 		label: "写入文件",
@@ -303,19 +309,22 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 		offset: Type.Optional(Type.Integer({ minimum: 0 })),
 		limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
 	};
-	for (const name of ["grep", "find"] as const)
-		pi.registerTool({
+	const searchTool = (name: "grep" | "find", workspaceOnly = false) => {
+		const parameters = Type.Object({
+			...searchFields,
+			pattern: name === "grep" ? Type.String() : Type.Optional(Type.String()),
+			literal: Type.Optional(Type.Boolean()),
+			ignoreCase: Type.Optional(Type.Boolean()),
+		});
+		const search = new Search(policy, workspaceOnly);
+		return {
 			name,
 			label: name === "grep" ? "搜索文件内容" : "查找文件",
 			description: name === "grep" ? toolDescriptions.grep : toolDescriptions.find,
-			parameters: Type.Object({
-				...searchFields,
-				pattern: name === "grep" ? Type.String() : Type.Optional(Type.String()),
-				literal: Type.Optional(Type.Boolean()),
-				ignoreCase: Type.Optional(Type.Boolean()),
-			}),
+			parameters,
 			approval: "read",
 			async execute(_id, input, signal) {
+				if (workspaceOnly) await policy.resolvePath(input.path ?? ".", "read", true);
 				await policy.authorize({ tool: name, kind: "read", target: input.path ?? "." }, signal);
 				return result(
 					name === "grep"
@@ -323,7 +332,18 @@ export function productTools(state: RunState, context: ToolSession): ToolDefinit
 						: await search.find(input, signal),
 				);
 			},
-		});
+		} satisfies ToolDefinition<typeof parameters>;
+	};
+	pi.registerTool(searchTool("grep"));
+	pi.registerTool(searchTool("find"));
+	if (includeCodeMode)
+		pi.registerTool(
+			codeRunTool(state, [
+				readTool(true),
+				searchTool("grep", true),
+				searchTool("find", true),
+			] as unknown as ToolDefinition[]),
+		);
 	pi.registerTool({
 		name: "ls",
 		label: "目录列表",

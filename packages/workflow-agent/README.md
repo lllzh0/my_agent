@@ -20,6 +20,8 @@
 
 目标模式与旁问已复用 OMP 原生实现：`/goal set 目标` 启动持续工作，`/goal pause` 暂停，恢复旧会话后需主动 `/goal resume`；`/btw 问题` 在独立面板回答，不执行工具、不写入主聊天。用法、预算和权限边界见 [目标模式与旁问](../../docs/workflow-agent-goal-btw.md)。
 
+Code Mode 在一次脚本里串联 `find`、`grep` 和 `read`。终端用 `/code-mode on` 手动开启、`/code-mode auto` 让模型按任务选择、`/code-mode off` 关闭，浏览器在「运行时」面板切换。默认关闭，命名预设可在编辑菜单设定 `Code Mode 默认`。脚本只使用当前预设已允许的工作区只读工具，每段最多 16 次调用、15 秒和 16 KiB 输出，最多 3 路并发，其余调用排队。对话里的脚本卡片和 `/trace list` 会显示子调用摘要。
+
 ## 在当前工作区启动
 
 本地浏览器 GUI（首版）：首次或更新源码后先运行 `bun run agent:prepare`，冻结安装依赖并生成工作台，再运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，兑换后从 URL 移除；会话凭证按浏览器标签页保存，支持刷新）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前证据和边界见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md) 与 [交付基线](../../docs/verification/gui-delivery-baseline-2026-11-10.md)，E2E 可运行 `bun run gui:e2e`。

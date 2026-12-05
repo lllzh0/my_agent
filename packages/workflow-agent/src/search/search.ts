@@ -170,7 +170,10 @@ function page(
 export class Search {
 	readonly #policy: Policy;
 
-	constructor(policy: Policy) {
+	constructor(
+		policy: Policy,
+		readonly workspaceOnly = false,
+	) {
 		this.#policy = policy;
 	}
 
@@ -351,7 +354,9 @@ export class Search {
 						skipped.excluded.add(subject);
 						return { error: { code: "EACCES", message: "搜索排除的目录" } };
 					}
-					const approved = await untilAborted(signal, () => this.#policy.resolvePath(subject, "read"));
+					const approved = await untilAborted(signal, () =>
+						this.#policy.resolvePath(subject, "read", this.workspaceOnly),
+					);
 					if (request.op === ShellFsOp.Open && (await fs.lstat(subject)).isSymbolicLink()) {
 						skipped.symlinks.add(subject);
 						return { error: { code: "EACCES", message: "搜索不读取符号链接" } };
@@ -374,7 +379,9 @@ export class Search {
 
 	async #scope(input: SearchInput, signal: AbortSignal): Promise<SearchScope> {
 		throwIfAborted(signal);
-		const root = await untilAborted(signal, () => this.#policy.resolvePath(input.path ?? ".", "read"));
+		const root = await untilAborted(signal, () =>
+			this.#policy.resolvePath(input.path ?? ".", "read", this.workspaceOnly),
+		);
 		if (this.#excluded(root)) throw new Error("目标属于搜索排除的目录");
 		const metadata = await untilAborted(signal, () => fs.stat(root));
 		if (!metadata.isFile() && !metadata.isDirectory()) throw new Error("搜索路径必须是普通文件或目录");
@@ -421,7 +428,9 @@ export class Search {
 			return undefined;
 		}
 		try {
-			const target = await untilAborted(signal, () => this.#policy.resolvePath(candidate, "read"));
+			const target = await untilAborted(signal, () =>
+				this.#policy.resolvePath(candidate, "read", this.workspaceOnly),
+			);
 			const metadata = await untilAborted(signal, () => fs.lstat(candidate));
 			if (metadata.isSymbolicLink()) scope.skipped.symlinks.add(candidate);
 			else if (metadata.isFile()) return target;

@@ -124,9 +124,11 @@ export class Policy {
 		if (request.kind === "network" && !this.settings.allowNetwork && this.#approvalMode !== "full")
 			throw new Error("联网读取已禁用");
 	}
-	async resolvePath(path: string, kind: "read" | "write"): Promise<string> {
+	async resolvePath(path: string, kind: "read" | "write", workspaceOnly = false): Promise<string> {
 		const target = await canonicalPath(resolve(this.workspace, path));
-		if (this.#approvalMode === "full") return target;
+		if (workspaceOnly && !contained(await canonicalPath(this.workspace), target))
+			throw new Error("脚本工具只能读取当前工作区内的路径");
+		if (!workspaceOnly && this.#approvalMode === "full") return target;
 		for (const root of this.protectedRoots) {
 			const protectedRoot = await canonicalPath(root);
 			if (!contained(protectedRoot, target)) continue;

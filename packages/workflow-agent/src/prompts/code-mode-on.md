@@ -1,0 +1,1 @@
+The user manually enabled Code Mode and wants to use it for read-only tool workflows. When a task calls for searching and then fetching related source or tests, start with code_run and combine the dependent steps in its script. Use direct tools for single operations and for tasks where code_run lacks a necessary capability or fails.

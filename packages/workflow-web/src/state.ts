@@ -1,5 +1,6 @@
 import type {
 	ApprovalMode,
+	CodeMode,
 	DraftKeyWire,
 	GuiCommand,
 	GuiEvent,
@@ -294,6 +295,16 @@ export function setPlanCommand(state: WorkbenchState, plan: boolean, context: Co
 	const scope = runtimeScope(state);
 	if (!scope) return undefined;
 	return { ...meta(context), type: "mode.setPlan", target: scope, plan };
+}
+
+export function setCodeModeCommand(
+	state: WorkbenchState,
+	mode: CodeMode,
+	context: CommandContext,
+): GuiCommand | undefined {
+	const scope = runtimeScope(state);
+	if (!scope || state.runtime?.codeMode === undefined) return undefined;
+	return { ...meta(context), type: "mode.setCode", target: scope, mode };
 }
 
 export function setPermissionsCommand(

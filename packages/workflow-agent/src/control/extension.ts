@@ -1,4 +1,7 @@
 import * as path from "node:path";
+import { codeMode } from "../code-mode/control";
+import codeModeAuto from "../prompts/code-mode-auto.md" with { type: "text" };
+import codeModeOn from "../prompts/code-mode-on.md" with { type: "text" };
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { atomicJson } from "../storage";
@@ -25,6 +28,12 @@ export interface ProductGuardHost {
 export function registerProductGuards(api: ExtensionAPI, state: RunState, host: ProductGuardHost): void {
 	api.on("agent_start", () => {
 		state.turn = Bun.randomUUIDv7();
+	});
+	api.on("before_agent_start", event => {
+		const mode = codeMode(state);
+		const instruction = mode === "on" ? codeModeOn : mode === "auto" ? codeModeAuto : undefined;
+		if (instruction && !event.systemPrompt.includes(instruction))
+			return { systemPrompt: [...event.systemPrompt, instruction] };
 	});
 	api.on("tool_call", event => {
 		if (

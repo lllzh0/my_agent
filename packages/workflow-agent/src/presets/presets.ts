@@ -2,6 +2,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { contained } from "../policy/paths";
 import { normalizeProfileName } from "@oh-my-pi/pi-utils/profile-name";
+import type { CodeMode } from "@my-agent/workflow-ui-protocol";
+import { CODE_TOOLS } from "../code-mode/runner";
 import type { Config } from "../config/config";
 import { digest, readJson, record } from "../storage";
 import { PRODUCT_TOOL_NAMES, BARE_TOOL_NAMES } from "../runtime/tool-catalog";
@@ -20,6 +22,7 @@ export interface PresetDefinition {
 	resources: { instructions: PresetPath[]; skills: PresetPath[]; appendSystem: PresetPath[] };
 	tools: string[];
 	mcpServers: string[];
+	codeMode?: CodeMode;
 	permissions?: Config["permissions"];
 }
 export interface PresetIdentity {
@@ -58,7 +61,11 @@ function keys(input: Record<string, unknown>, allowed: string[], label: string):
 
 export function validatePreset(input: unknown): PresetDefinition {
 	const value = record(input, "预设");
-	keys(value, ["version", "id", "name", "mode", "model", "resources", "tools", "mcpServers", "permissions"], "预设");
+	keys(
+		value,
+		["version", "id", "name", "mode", "model", "resources", "tools", "mcpServers", "permissions", "codeMode"],
+		"预设",
+	);
 	if (value.version !== 1 || typeof value.id !== "string") throw new Error("预设 version 或 ID 无效");
 	presetId(value.id);
 	if (typeof value.name !== "string" || !value.name.trim() || value.name.length > 80)
@@ -83,6 +90,10 @@ export function validatePreset(input: unknown): PresetDefinition {
 	const tools = strings(value.tools, "tools");
 	if (tools.some(name => !(PRODUCT_TOOL_NAMES as readonly string[]).includes(name)))
 		throw new Error("预设包含未知或未开放的产品工具");
+	if (value.codeMode !== undefined && value.codeMode !== "off") {
+		if (value.codeMode !== "auto" && value.codeMode !== "on") throw new Error("预设 codeMode 须为 off、on 或 auto");
+		if (!CODE_TOOLS.some(name => tools.includes(name))) throw new Error("Code Mode 需要至少一种只读文件工具");
+	}
 	const mcp = strings(value.mcpServers, "mcpServers");
 	if ((resources.skills as unknown[]).length && !tools.includes("read")) throw new Error("技能需要 read 工具");
 	if (tools.includes("bash") && (!tools.includes("job_output") || !tools.includes("job_stop")))
@@ -207,11 +218,16 @@ export async function compilePreset(
 		}),
 	);
 	if (definition.permissions) config.permissions = structuredClone(definition.permissions);
+	// A session may change its Code Mode preference without changing the preset’s capabilities.
 	return {
 		definition,
 		config,
 		light: definition.mode === "chat",
-		identity: { version: 1, id, signature: digest(JSON.stringify({ ...definition, name: undefined })) },
+		identity: {
+			version: 1,
+			id,
+			signature: digest(JSON.stringify({ ...definition, name: undefined, codeMode: undefined })),
+		},
 		agentDir: path.join(home, "omp", "presets", id, "agent"),
 		sessionDir: path.join(home, "presets", id, "sessions"),
 	};

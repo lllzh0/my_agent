@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/sdk";
 import { replaceTabs } from "@oh-my-pi/pi-tui";
+import { codeRunSteps, codeRunTitle } from "../code-mode/control";
 import type { RunState } from "../runtime/state";
 import { compareTraceRequests } from "../diagnostics/trace-data";
 import type { ModelTraceRecord } from "../diagnostics/model-trace";
@@ -29,6 +30,11 @@ export async function traceFromCommand(state: RunState, ctx: ExtensionContext, a
 	if (!traces) throw new Error("轨迹管理尚未初始化。");
 	const parts = args.trim().split(/\s+/);
 	const action = parts[0];
+	const scripts = () =>
+		state.codeMode
+			?.runs(state.sessionId)
+			.map(run => [codeRunTitle(run), codeRunSteps(run)].filter(Boolean).join("\n"))
+			.join("\n\n");
 	const show = async (title: string, value: string) => {
 		await ctx.ui.editor(title, replaceTabs(value));
 	};
@@ -43,7 +49,7 @@ export async function traceFromCommand(state: RunState, ctx: ExtensionContext, a
 		const records = await traces.list();
 		await show(
 			"模型请求轨迹",
-			`${traces.enabled ? "记录开启" : "记录关闭"}\n${notice}\n\n${records.map(summary).join("\n") || "当前会话没有已记录请求。"}\n${traces.warning ?? ""}`,
+			`${traces.enabled ? "记录开启" : "记录关闭"}\n${notice}\n\n${records.map(summary).join("\n") || "当前会话没有已记录请求。"}\n${traces.warning ?? ""}${scripts() ? `\n\n当前会话的脚本摘要\n${scripts()}` : ""}`,
 		);
 	} else if (action === "show" && parts.length === 2) {
 		await show("模型请求详情", JSON.stringify(await traces.get(parts[1]), null, 2));

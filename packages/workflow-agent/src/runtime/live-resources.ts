@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { CODE_RUN_TOOL, codeMode } from "../code-mode/control";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { saveConfig, validateConfig, type Config } from "../config/config";
 import { atomicJson, readJson, digest } from "../storage";
@@ -44,13 +45,15 @@ export class LiveResources {
 		const state = this.#state;
 		const active = new Set(this.#session.getEnabledToolNames());
 		return [
-			...this.#toolNames.map(name => ({
-				id: `tool:${name}`,
-				kind: "tool",
-				name,
-				enabled: !resourceDisabled(state.config, `tool:${name}`) || state.toolAccess?.isEnabled(name) === true,
-				active: active.has(name),
-			})),
+			...this.#toolNames
+				.filter(name => name !== CODE_RUN_TOOL)
+				.map(name => ({
+					id: `tool:${name}`,
+					kind: "tool",
+					name,
+					enabled: !resourceDisabled(state.config, `tool:${name}`) || state.toolAccess?.isEnabled(name) === true,
+					active: active.has(name),
+				})),
 			...state.resources.entries
 				.filter(entry => entry.kind !== "extension")
 				.map(entry => ({
@@ -90,6 +93,10 @@ export class LiveResources {
 		const state = this.#state;
 		const current = session.getEnabledToolNames();
 		const next = this.#toolNames.filter(name => {
+			if (name === CODE_RUN_TOOL) {
+				const mode = codeMode(state);
+				return mode !== undefined && mode !== "off";
+			}
 			if (resourceDisabled(state.config, `tool:${name}`) && !state.toolAccess?.isEnabled(name)) return false;
 			// Goal owns activation of its lifecycle tool.
 			return name !== "goal" || current.includes("goal");

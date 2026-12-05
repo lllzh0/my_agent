@@ -1,3 +1,4 @@
+import type { CodeModeControl } from "../code-mode/control";
 import type { Config } from "../config/config";
 import type { Resources } from "./resources";
 import type { Policy } from "../policy/policy";
@@ -48,6 +49,7 @@ export interface RunState {
 	skillAccess?: TemporarySkills;
 	mcpAccess?: TemporaryMcp;
 	traces?: ModelTraces;
+	codeMode?: CodeModeControl;
 	/** Non-terminal interaction surface; absent keeps the original terminal behavior. */
 	ui?: ProductUI;
 	handoff?: PresetHandoff;

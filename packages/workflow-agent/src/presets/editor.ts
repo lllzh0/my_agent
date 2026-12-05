@@ -191,6 +191,7 @@ export async function editPreset(
 			"模型连接",
 			"MCP 服务",
 			"权限范围",
+			"Code Mode 默认",
 			"检查草稿",
 			"预览并保存",
 			"放弃编辑",
@@ -207,6 +208,7 @@ export async function editPreset(
 					if (mode === "chat") {
 						definition.resources = { instructions: [], skills: [], appendSystem: [] };
 						definition.tools = [];
+						delete definition.codeMode;
 						definition.mcpServers = [];
 					}
 				}
@@ -251,7 +253,16 @@ export async function editPreset(
 				);
 				if (selected) definition.mcpServers = selected;
 			} else if (choice === "权限范围") await editPermissions(definition, base, cwd, ui);
-			else if (choice === "检查草稿") {
+			else if (choice === "Code Mode 默认") {
+				const mode = await ui.select(`Code Mode 默认 · ${definition.codeMode ?? "off"}`, [
+					"off",
+					"on",
+					"auto",
+					"返回",
+				]);
+				if (mode === "off") delete definition.codeMode;
+				else if (mode === "on" || mode === "auto") definition.codeMode = mode;
+			} else if (choice === "检查草稿") {
 				await checkPresetDraft(home, cwd, draft);
 				ui.notify("草稿与引用检查通过；没有连接模型或 MCP，也没有保存。");
 			} else if (choice === "预览并保存") {

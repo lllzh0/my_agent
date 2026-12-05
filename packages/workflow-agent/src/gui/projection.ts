@@ -3,6 +3,8 @@ import { isUserInterruptAbort, operatorTitleText } from "@oh-my-pi/pi-coding-age
 import type { SessionInfo } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import type { JobSummary, SessionSummary, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
 import type { Job } from "../processes/supervisor";
+import { CODE_RUN_TOOL, codeRunSteps } from "../code-mode/control";
+import type { CodeCall } from "../code-mode/runner";
 import { redact } from "../storage";
 
 /** Keep one transcript entry readable without shipping unbounded tool output to the browser. */
@@ -22,6 +24,7 @@ interface ReadableMessage {
 	stopReason?: unknown;
 	errorMessage?: unknown;
 	toolName?: unknown;
+	details?: unknown;
 	toolCallId?: unknown;
 	isError?: unknown;
 	customType?: unknown;
@@ -165,9 +168,22 @@ export function transcriptEntriesFromMessages(
 		if (message.role === "toolResult") {
 			const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
 			const text = textOfContent(message.content).trim();
+			const details =
+				toolName === CODE_RUN_TOOL ? (message.details as { calls?: CodeCall[] } | undefined) : undefined;
+			const calls = details?.calls;
+			const script =
+				Array.isArray(calls) &&
+				calls.every(call => call && typeof call.tool === "string") &&
+				text.startsWith("脚本 · ");
+			const [heading, ...output] = script ? text.split("\n") : [];
+			const body = script ? [codeRunSteps({ calls }), ...output].filter(Boolean).join("\n") : text;
 			entries.push(
-				entry(`${base}:result`, "tool", text || `${toolName} 无输出`, messageAt, {
-					tool: { name: toolName, status: message.isError === true ? "failed" : "succeeded" },
+				entry(`${base}:result`, "tool", body || (script ? "无额外输出" : `${toolName} 无输出`), messageAt, {
+					tool: {
+						name: toolName,
+						status: message.isError === true ? "failed" : "succeeded",
+						...(script ? { summary: heading } : {}),
+					},
 					...(message.isError === true ? { error: true } : {}),
 				}),
 			);

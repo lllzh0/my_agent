@@ -4,11 +4,18 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { readPreset } from "./presets/presets";
 import { presetCommand } from "./presets/cli";
+import { CODE_WORKER_ARG } from "./code-mode/runner";
+import { serveCodeWorker } from "./code-mode/worker";
 import { CLI_OPTIONS } from "./cli-options";
 import { launchPreset } from "./presets/defaults";
 import { quoteCommand } from "./processes/quote";
 import { HandoffInbox, type HandoffSession, type PresetTarget } from "./presets/handoff-protocol";
 import { processHandoffPeer, receiveHandoff, superviseHandoffs, type HandoffPeer } from "./presets/handoff-supervisor";
+
+if (process.argv[2] === CODE_WORKER_ARG) {
+	await serveCodeWorker();
+	process.exit(0);
+}
 
 // The SDK caches directories during module initialization. Keep this process
 // free of SDK imports and give the session child its owned paths up front.

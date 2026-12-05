@@ -35,7 +35,18 @@ export function parseProductSkill(text: string): ParsedProductSkill | undefined 
 }
 
 /** Product commands that only a human may invoke, even from an extension/model turn. */
-const HUMAN_ONLY_COMMANDS = ["model", "review", "resources", "agent", "trace", "preset", "tools", "skills", "mcp"];
+const HUMAN_ONLY_COMMANDS = [
+	"model",
+	"review",
+	"resources",
+	"agent",
+	"trace",
+	"preset",
+	"tools",
+	"skills",
+	"mcp",
+	"code-mode",
+];
 const HUMAN_ONLY_SESSION_COMMANDS = ["resume", "new"];
 const HUMAN_ONLY_GOAL_COMMANDS = ["goal", "btw"];
 const HUMAN_ONLY_PERMISSIONS = /^\/permissions(?:\s|$)/;

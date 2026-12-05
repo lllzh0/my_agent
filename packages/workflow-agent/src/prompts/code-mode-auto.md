@@ -1,0 +1,1 @@
+Code Mode is available when it fits the task. For an investigation that needs searches and follow-up reads to collect evidence from both implementation and tests, prefer gathering those results in one code_run script with bounded outputs. Use a direct tool for isolated calls or when an operation is unavailable in code_run.

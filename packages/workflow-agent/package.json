@@ -25,6 +25,7 @@
 		"@mozilla/readability": "0.6.0",
 		"linkedom": "0.18.12",
 		"pdfjs-dist": "5.4.624",
+		"quickjs-emscripten": "0.32.0",
 		"diff": "catalog:"
 	},
 	"devDependencies": {

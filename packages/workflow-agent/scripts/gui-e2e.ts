@@ -718,6 +718,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await verifyDraftRecovery(cdp);
 		await verifySideChat(cdp);
 		await verifyTracePanel(cdp);
+		await verifyCodeMode(cdp);
 		await verifyInterruptedReply(cdp);
 		await verifyProjectAcceptance(cdp);
 
@@ -923,6 +924,42 @@ async function verifyTracePanel(cdp: CdpSession): Promise<void> {
 	pass("浏览器: 轨迹默认关闭、列表无正文、详情和两条请求对比");
 }
 
+const codePrompt = "GUI fixture: combine selected files";
+
+async function verifyCodeMode(cdp: CdpSession): Promise<void> {
+	await cdp.evaluate(`document.querySelector("[data-panel=runtime]").click()`);
+	await cdp.waitFor(`document.querySelector("#code-mode-select")?.value === "off"`, 15_000, "Code Mode 默认关闭");
+	const setMode = async (mode: "auto" | "off") => {
+		await cdp.evaluate(`(() => {
+			const input = document.querySelector("#code-mode-select");
+			input.value = ${JSON.stringify(mode)};
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+		})()`);
+		await cdp.waitFor(
+			`document.querySelector("#code-mode-select")?.value === ${JSON.stringify(mode)}`,
+			15_000,
+			"会话 Code Mode 开关已同步",
+		);
+	};
+	await setMode("auto");
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	await enterDraft(cdp, codePrompt);
+	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+	await cdp.waitFor(
+		`(() => {
+		const card = [...document.querySelectorAll(".role-tool details")].find(item => item.querySelector("summary")?.textContent.includes("2 次调用"));
+		return card && card.textContent.includes("find · 完成") && card.textContent.includes("read · 完成")
+			&& card.textContent.includes("GUI_CODE_FIXTURE") && document.querySelector(".session.active .status-idle");
+	})()`,
+		20_000,
+		"Code Mode 卡片有调用明细和实际文件结果",
+	);
+	await cdp.evaluate(`document.querySelector("[data-panel=runtime]").click()`);
+	await setMode("off");
+	await cdp.evaluate(`document.querySelector("#close-panel").click()`);
+	pass("浏览器: Code Mode 默认关闭、按会话打开和展示实际子调用");
+}
+
 async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	const bodyCount = `Array.from(document.querySelectorAll(".chat .role-assistant .entry-text"))
 		.filter(entry => entry.textContent.trim() === ${JSON.stringify(stoppedText)}).length`;
@@ -1041,6 +1078,7 @@ async function startInstance(modelConfig: Config): Promise<{
 	const gated = path.join(workspace, "browser-gated", "SKILL.md");
 	await fs.mkdir(path.dirname(gated), { recursive: true });
 	await Bun.write(gated, "---\nname: browser-gated\ndescription: Requires approval.\n---\nConfirm the request.\n");
+	await Bun.write(path.join(workspace, "code-mode-fixture.txt"), "GUI_CODE_FIXTURE");
 	const config = modelConfig;
 	config.resources.skills = [skill, gated];
 	config.resources.disabled = ["skill:browser-gated"];
@@ -1681,6 +1719,19 @@ try {
 					})),
 				],
 				finishDelayMs: deepseekStreamShape.finishDelayMs,
+			};
+		if (
+			text?.includes(codePrompt) &&
+			request.tools?.some(tool => tool.function.name === "code_run") &&
+			request.messages.at(-1)?.role !== "tool"
+		)
+			return {
+				call: {
+					name: "code_run",
+					arguments: {
+						script: `const p = await tool.find({pattern: "code-mode-fixture.txt"}); return tool.read({path: p.matches[0].path});`,
+					},
+				},
 			};
 		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
 		const job = jobCases.find(item => text?.includes(item.prompt));

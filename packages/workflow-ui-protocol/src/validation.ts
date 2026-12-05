@@ -2,6 +2,7 @@ import {
 	GUI_FORBIDDEN_PAYLOAD_KEYS,
 	GUI_PROTOCOL_VERSION,
 	type ApprovalMode,
+	type CodeMode,
 	type GuiCommand,
 	type GuiInteractionAnswer,
 	type ProjectApplyCommandWire,
@@ -282,6 +283,10 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 		case "mode.setPlan":
 			requireTarget(input, "runtime");
 			requireBoolean(input, "plan", "");
+			break;
+		case "mode.setCode":
+			requireTarget(input, "runtime");
+			requireEnum(input, "mode", "", ["off", "on", "auto"] satisfies CodeMode[]);
 			break;
 		case "permissions.set":
 			requireTarget(input, "runtime");

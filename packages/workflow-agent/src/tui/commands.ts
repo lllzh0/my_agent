@@ -18,6 +18,7 @@ import { collectProductDiff } from "../review/diff";
 import { reviewFromCommand } from "./review";
 import { resourcesFromCommand } from "./resources";
 import { resourceDisabled } from "../runtime/resources";
+import { codeMode, setCodeMode } from "../code-mode/control";
 import { traceFromCommand } from "./trace";
 import { presetFromCommand } from "./presets";
 import { toolsFromCommand } from "./tool-access";
@@ -30,6 +31,12 @@ const commands: SlashCommand[] = [
 		name: "preset",
 		description: "切换预设，管理草稿、资源和启动默认",
 		argumentHint: "[use|show|edit|create|copy|bind|default|defaults] [ID] [--new]",
+		allowArgs: true,
+	},
+	{
+		name: "code-mode",
+		description: "查看或切换当前会话的 Code Mode",
+		argumentHint: "[status|off|on|auto]",
 		allowArgs: true,
 	},
 	{ name: "context", description: "查看上下文用量和已加载资源" },
@@ -261,6 +268,13 @@ export async function handleProductCommand(
 						sessionDirectory: state.sessionDirectory,
 					}),
 				);
+				break;
+			case "code-mode":
+				if (args === "on" || args === "off" || args === "auto") {
+					ensureIdle();
+					setCodeMode(state, args);
+				} else if (args && args !== "status") return usage();
+				ctx.ui.notify(`Code Mode 当前会话：${codeMode(state) ?? "不可用"}`, "info");
 				break;
 			case "resources":
 				await resourcesFromCommand(state, ctx, args);

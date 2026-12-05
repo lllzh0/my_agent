@@ -38,6 +38,7 @@ import {
 	sameSession,
 	selectModelCommand,
 	setPermissionsCommand,
+	setCodeModeCommand,
 	setPlanCommand,
 	stopCommand,
 	submitCommand,
@@ -1325,6 +1326,20 @@ function renderRuntimePanel(): string {
 					${levels.map(level => `<option value="${esc(level)}" ${level === currentLevel ? "selected" : ""}>${esc(level)}</option>`).join("")}
 				</select>
 			</label>
+		${
+			runtime?.codeMode === undefined
+				? ""
+				: `<label class="runtime-row">Code Mode
+			<select id="code-mode-select" ${canSend() && !isRunning(state) && !switchingSession && runtime.goal?.status !== "active" ? "" : "disabled"}>
+				${Object.entries({ off: "关闭", on: "手动开启", auto: "自动使用" })
+					.map(
+						([mode, label]) =>
+							`<option value="${mode}" ${mode === runtime.codeMode ? "selected" : ""}>${label}</option>`,
+					)
+					.join("")}
+			</select>
+		</label>`
+		}
 		<label class="runtime-row"><input type="checkbox" id="traces-toggle" ${state.resourcesEnabled ? "checked" : ""}/> 记录请求轨迹</label>
 		<div class="runtime-row">计划模式：${runtime?.plan ? "开" : "关"} · 权限：${runtime?.permissions ?? "-"}（可在顶栏切换）</div>
 		<div class="runtime-row">预设：<select id="preset-select" ${canSend() && !switchingSession && !presetSwitchBlocked() ? "" : "disabled"}>${state.presets
@@ -1565,7 +1580,7 @@ function renderEntry(
 	if (entry.role === "assistant" && !entry.streaming && !matched)
 		body = `<div class="entry-text markdown">${renderMarkdown(entry.text)}</div>`;
 	else if (entry.role === "tool" && entry.id.endsWith(":result"))
-		body = `<details ${expanded || entry.error ? "open" : ""}><summary>工具输出</summary>${plain}</details>`;
+		body = `<details ${expanded || entry.error ? "open" : ""}><summary>${esc(entry.tool?.summary ?? "工具输出")}</summary>${plain}</details>`;
 	return `<article data-entry-id="${esc(entry.id)}" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
 		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
 		${body}
@@ -2408,6 +2423,14 @@ function bind(): void {
 		appRoot.querySelector(`#preview-${direction}`)?.addEventListener("click", () => {
 			if (previewSession) openPreview(previewSession, { direction });
 		});
+	appRoot.querySelector("#code-mode-select")?.addEventListener("change", event => {
+		const select = event.currentTarget as HTMLSelectElement;
+		const mode = select.value;
+		select.value = state.runtime?.codeMode ?? "off";
+		if (mode !== "on" && mode !== "auto" && mode !== "off") return;
+		const command = setCodeModeCommand(state, mode, context());
+		if (command) send(command);
+	});
 	appRoot.querySelector("#plan-toggle")?.addEventListener("change", event => {
 		const command = setPlanCommand(state, (event.target as HTMLInputElement).checked, context());
 		if (command) send(command);

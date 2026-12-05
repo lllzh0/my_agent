@@ -32,7 +32,15 @@ test("extension-origin text never becomes the user task", () => {
 });
 
 test("model-origin guarded commands stay handled and never reach the model", () => {
-	for (const text of ["/model deepseek", "/preset use x", "/resume", "/new", "/goal 继续", "/permissions full"]) {
+	for (const text of [
+		"/model deepseek",
+		"/preset use x",
+		"/resume",
+		"/new",
+		"/goal 继续",
+		"/permissions full",
+		"/code-mode on",
+	]) {
 		const decision = classifyProductInput({ text, source: "extension" }, NO_CAPABILITIES);
 		expect(decision.kind).toBe("handled");
 		if (decision.kind === "handled") expect(decision.notice?.level).toBe("error");

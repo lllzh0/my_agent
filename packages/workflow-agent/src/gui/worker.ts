@@ -6,6 +6,7 @@
  * only through the server, which re-validates every message.
  */
 import { realpath } from "node:fs/promises";
+import { codeMode, setCodeMode } from "../code-mode/control";
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
@@ -23,6 +24,7 @@ import type {
 	ResourceSummary,
 	RuntimeScope,
 	RuntimeSnapshot,
+	CodeMode,
 	RuntimeStatus,
 	SessionKey,
 	SessionOutcome,
@@ -308,6 +310,10 @@ class WorkerRuntime implements RuntimePort {
 		return this.#host.state.policy.mode === "plan";
 	}
 
+	codeMode(): CodeMode | undefined {
+		return codeMode(this.#host.state);
+	}
+
 	permissions(): "manual" | "auto" | "full" {
 		return this.#host.state.policy.approvalMode;
 	}
@@ -448,6 +454,11 @@ class WorkerRuntime implements RuntimePort {
 		if (goal?.enabled) throw new Error("目标仍启用；先暂停或完成目标再切换计划模式");
 		this.#host.state.policy.mode = plan ? "plan" : "execute";
 		this.#host.state.policy.clearGrants();
+		this.#changed();
+	}
+
+	setCodeMode(mode: CodeMode): void {
+		setCodeMode(this.#host.state, mode);
 		this.#changed();
 	}
 
@@ -961,6 +972,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		...(runtime.model() ? { model: runtime.model() } : {}),
 		thinkingLevels: runtime.thinkingLevels(),
 		plan: runtime.plan(),
+		codeMode: runtime.codeMode(),
 		permissions: runtime.permissions(),
 		jobs: workspace.jobs(),
 		queuedMessages: runtime.queuedMessages(),
