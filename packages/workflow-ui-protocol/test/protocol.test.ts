@@ -274,3 +274,10 @@ test("ui.save validates draft keys, deletion and bounds", () => {
 	expect(() => parseUiStateUpdate({ drafts: [{ key, text: "x".repeat(100_001) }] })).toThrow(GuiProtocolError);
 	expect(() => parseUiStateUpdate({ view: { panel: "unknown" } })).toThrow(GuiProtocolError);
 });
+
+test("chat work status is restricted to the requested runtime channel", () => {
+	const request = command({ type: "sidechat.work", target: runtime, channelId: "personal" });
+	expect(parseGuiCommand(request)).toMatchObject({ type: "sidechat.work", target: runtime, channelId: "personal" });
+	expectProtocolError(() => parseGuiCommand({ ...request, target: workspace }));
+	expectProtocolError(() => parseGuiCommand({ ...request, channelId: "" }));
+});

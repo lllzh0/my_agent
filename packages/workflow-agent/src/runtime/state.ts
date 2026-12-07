@@ -21,6 +21,7 @@ import type { TemporaryAccess } from "./temporary-access";
 import type { TemporarySkills } from "../skills/temporary";
 import type { TemporaryMcp } from "../mcp/temporary";
 import type { ProductUI } from "../control/interactions";
+import type { Collaboration } from "../collaboration/controller";
 
 export interface RunState {
 	home: string;
@@ -39,6 +40,7 @@ export interface RunState {
 	jobs: Supervisor;
 	sandbox: Sandbox;
 	mcp: ManagedMcp;
+	team?: Collaboration;
 	turn: string;
 	sessions?: ProductSessions;
 	models?: ProductModels;

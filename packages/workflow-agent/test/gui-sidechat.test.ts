@@ -185,3 +185,53 @@ test("an empty prompt and concurrent submits are rejected before inference", asy
 		await cleanup();
 	}
 });
+
+test("chat can keep talking while dispatched work runs and its result stays in the originating channel", async () => {
+	const { dir, session, cleanup } = await fixture();
+	const started = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<{ status: "completed"; receipt: string }>();
+	const delivered = Promise.withResolvers<void>();
+	const service = new SideChatService({
+		session,
+		scope: () => scope,
+		dir,
+		persona: async ({ text }) => ({
+			replyText: text === "帮我查构建" ? "我让后台看看。" : "继续聊。",
+			assistantMessage: { role: "assistant" },
+			...(text === "帮我查构建" ? { task: "查构建" } : {}),
+		}),
+		runWork: async ({ task, original, onStarted }) => {
+			expect([task, original]).toEqual(["查构建", "帮我查构建"]);
+			onStarted();
+			started.resolve();
+			return finish.promise;
+		},
+		formatWork: async ({ receipt }) => {
+			expect(receipt).toBe("依赖下载失败");
+			delivered.resolve();
+			return "查到了，依赖下载失败。";
+		},
+	});
+	try {
+		const first = await service.submit(scope, "personal", "帮我查构建");
+		expect(first.work?.status).toBe("queued");
+		await started.promise;
+		await expect(service.submit(scope, "personal", "说点别的")).resolves.toMatchObject({ replyText: "继续聊。" });
+		expect(await service.work(scope, "another")).toEqual([]);
+		finish.resolve({ status: "completed", receipt: "依赖下载失败" });
+		await delivered.promise;
+		for (
+			let attempt = 0;
+			attempt < 40 && (await service.work(scope, "personal"))[0]?.status !== "completed";
+			attempt++
+		)
+			await Bun.sleep(5);
+		expect(await service.work(scope, "personal")).toEqual([
+			expect.objectContaining({ id: first.work!.id, status: "completed", replyText: "查到了，依赖下载失败。" }),
+		]);
+		const reopened = new SideChatService({ session, scope: () => scope, dir });
+		expect(await reopened.work(scope, "personal")).toMatchObject([{ id: first.work!.id, status: "completed" }]);
+	} finally {
+		await cleanup();
+	}
+});

@@ -52,7 +52,14 @@ export class Supervisor {
 	#starting = 0;
 	#closed = false;
 	onJobsChanged?: () => void;
-	constructor(home: string, cwd: string, policy: Policy, backend: ExecutionBackend, envNames: string[] = []) {
+	constructor(
+		home: string,
+		cwd: string,
+		policy: Policy,
+		backend: ExecutionBackend,
+		envNames: string[] = [],
+		private readonly assertExecutionAllowed?: () => void,
+	) {
 		this.home = home;
 		this.cwd = cwd;
 		this.policy = policy;
@@ -116,6 +123,7 @@ export class Supervisor {
 		options: { timeoutMs?: number; signal?: AbortSignal; startSignal?: AbortSignal; gitWrite?: boolean },
 	): Promise<Job> {
 		const startSignal = options.startSignal ?? options.signal;
+		this.assertExecutionAllowed?.();
 		if (options.gitWrite && !looksLikeGitWrite(command))
 			throw new Error("Git 写权限只接受单条 git 命令，不接受 shell 组合、重定向或替换");
 		const revision = this.policy.revision;
@@ -149,6 +157,7 @@ export class Supervisor {
 		startSignal?.throwIfAborted();
 		this.policy.checkMode({ tool: "bash", kind: "execute", target: command });
 		this.policy.assertCurrent(revision);
+		this.assertExecutionAllowed?.();
 		const child = spawn(prepared.argv[0]!, prepared.argv.slice(1), {
 			cwd: this.cwd,
 			env: { ...env, ...prepared.env },

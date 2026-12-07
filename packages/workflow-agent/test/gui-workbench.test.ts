@@ -51,6 +51,7 @@ beforeAll(async () => {
 function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]])) {
 	const { window, document } = parseHTML('<html><body><div id="app"></div></body></html>');
 	const commands: GuiCommand[] = [];
+	const answers: unknown[] = [];
 	const resumes: { cursor: number; epoch?: string }[] = [];
 	const timers = new Map<() => void, number>();
 	let socket: TestSocket;
@@ -68,6 +69,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		send(data: string) {
 			const frame = JSON.parse(data) as { command?: GuiCommand; type?: string; cursor: number; epoch?: string };
 			if (frame.command) commands.push(frame.command);
+			if (frame.type === "answer") answers.push(frame);
 			if (frame.type === "resume") resumes.push({ cursor: frame.cursor, epoch: frame.epoch });
 		}
 
@@ -119,6 +121,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 	emit("snapshot", snapshot);
 	return {
 		commands,
+		answers,
 		resumes,
 		document,
 		emit,
@@ -127,6 +130,12 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		reply: (result: CommandResult) => socket.receive({ type: "result", result }),
 		reject: (commandId: string) =>
 			socket.receive({ type: "error", commandId, code: "read_only", message: "只读窗口" }),
+		runTimer: (delay: number) => {
+			const timer = [...timers].find(([, scheduled]) => scheduled === delay)?.[0];
+			if (!timer) throw new Error(`找不到计时器 ${delay}`);
+			timers.delete(timer);
+			timer();
+		},
 		disconnect: () => {
 			socket.readyState = 3;
 			socket.onclose?.({ code: 1006 });
@@ -352,6 +361,97 @@ test("a failed side question can be retried and a successful reply preserves the
 	await Bun.sleep(0);
 	gui.select("#side-insert").click();
 	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("原有内容\n\n旁问回复");
+});
+
+test("chat window keeps accepting messages during work and reconciles one escaped result in its own channel", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("#open-panel-sidechat").click();
+	const work = { id: "work-1", channelId: "main", status: "queued", at: 1 } as const;
+	const sendSide = (text: string) => {
+		const input = gui.select<HTMLTextAreaElement>("#side-input");
+		input.value = text;
+		gui.dispatch(input, "input");
+		gui.dispatch(gui.select("#side-form"), "submit");
+		return gui.commands.findLast(command => command.type === "sidechat.submit")!.commandId;
+	};
+	const reply = (commandId: string, replyText: string, submitted?: typeof work) =>
+		gui.reply({
+			commandId,
+			ok: true,
+			data: { sidechat: { channelId: "main", replyText, at: 1, scope, work: submitted } },
+		});
+	reply(sendSide("请整理计划"), "这件事交给工作区。", work);
+	await Bun.sleep(0);
+	expect(gui.select(".side-messages").textContent).toContain("排队中");
+	reply(sendSide("另外想聊聊"), "可以继续聊。");
+	await Bun.sleep(0);
+	expect(gui.select(".side-messages").textContent).toContain("可以继续聊。");
+
+	gui.runTimer(0);
+	let poll = gui.commands.at(-1);
+	expect(poll).toMatchObject({ type: "sidechat.work", target: scope, channelId: "main" });
+	gui.reply({ commandId: poll!.commandId, ok: true, data: { sidechatWork: [{ ...work, status: "running" }] } });
+	await Bun.sleep(0);
+	expect(gui.select(".side-messages").textContent).toContain("进行中");
+
+	gui.runTimer(1_200);
+	poll = gui.commands.at(-1);
+	expect(poll).toMatchObject({ target: scope, channelId: "main" });
+	const final = { ...work, status: "completed", replyText: "<b>工作结果</b>" };
+	gui.reply({
+		commandId: poll!.commandId,
+		ok: true,
+		data: { sidechatWork: [final, final, { ...final, channelId: "other", id: "work-2", replyText: "别组结果" }] },
+	});
+	await Bun.sleep(0);
+	const log = gui.select(".side-messages");
+	expect(log.textContent?.match(/工作结果/g)).toHaveLength(1);
+	expect(log.textContent).toContain("<b>工作结果</b>");
+	expect(log.textContent).not.toContain("别组结果");
+	expect(log.querySelector("b")).toBeNull();
+
+	const channel = gui.select<HTMLInputElement>("#side-channel");
+	channel.value = "independent";
+	gui.dispatch(channel, "change");
+	expect(gui.select(".side-messages").textContent).not.toContain("工作结果");
+});
+
+test("a chat window reloads the visible channel after reconnect and can jump to work approvals", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("#open-panel-sidechat").click();
+	gui.runTimer(0);
+	const originalPoll = gui.commands.at(-1)!;
+	gui.disconnect();
+	gui.reconnect();
+	gui.control(true);
+	gui.runTimer(0);
+	const reconnectPoll = gui.commands.at(-1)!;
+	expect(reconnectPoll.commandId).not.toBe(originalPoll.commandId);
+	expect(reconnectPoll).toMatchObject({ type: "sidechat.work", target: scope, channelId: "main" });
+	gui.reply({
+		commandId: reconnectPoll.commandId,
+		ok: true,
+		data: {
+			sidechatWork: [{ id: "work-1", channelId: "main", status: "completed", replyText: "恢复的结果", at: 1 }],
+		},
+	});
+	await Bun.sleep(0);
+	expect(gui.select(".side-messages").textContent).toContain("恢复的结果");
+	const input = gui.select<HTMLTextAreaElement>("#side-input");
+	input.value = "稍后继续";
+	gui.dispatch(input, "input");
+	gui.emit("interaction.settled", { requestId: "question" });
+	gui.emit("interaction", { requestId: "approval", scope, kind: "approval", title: "允许修改？", createdAt: 3 });
+	gui.select("#side-check-interactions").click();
+	expect(gui.document.querySelector(".project-panel")).toBeNull();
+	gui.select("#interaction-approval [data-decision=once]").click();
+	expect(gui.answers).toEqual([
+		{ type: "answer", requestId: "approval", scope, answer: { kind: "approval", decision: "once" } },
+	]);
+	gui.select("#open-panel-sidechat").click();
+	expect(gui.select<HTMLTextAreaElement>("#side-input").value).toBe("稍后继续");
 });
 
 test("streamed markup stays plain until completion, then shows headings and copyable code", () => {

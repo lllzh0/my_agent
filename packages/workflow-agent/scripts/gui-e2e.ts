@@ -884,6 +884,38 @@ async function verifySideChat(cdp: CdpSession): Promise<void> {
 		"插入侧聊回复后只更新草稿",
 	);
 	pass("浏览器: 旁问隔离，插入回复只更新主草稿");
+
+	await cdp.evaluate(`(() => {
+		document.querySelector("[data-panel=sidechat]").click();
+		const side = document.querySelector("#side-input");
+		side.value = "GUI fixture: dispatch from chat";
+		side.dispatchEvent(new Event("input", { bubbles: true }));
+		document.querySelector("#side-form").requestSubmit();
+	})()`);
+	await cdp.waitFor(
+		`[...document.querySelectorAll(".project-panel .interaction pre")].some(node => node.textContent.includes("dual-window-fixture.txt"))`,
+		15_000,
+		"聊天窗显示自己派出的文件审批",
+	);
+	await cdp.evaluate(`(() => {
+		const side = document.querySelector("#side-input");
+		side.value = "GUI fixture: continue chat while waiting";
+		side.dispatchEvent(new Event("input", { bubbles: true }));
+		document.querySelector("#side-form").requestSubmit();
+	})()`);
+	await cdp.waitFor(
+		`[...document.querySelectorAll(".side-assistant")].some(node => node.textContent === "CHAT_DURING_WORK")`,
+		15_000,
+		"后台等待期间可以继续聊天",
+	);
+	await cdp.evaluate(`document.querySelector(".project-panel .interaction [data-decision=once]").click()`);
+	await cdp.waitFor(
+		`[...document.querySelectorAll(".side-work")].some(node => node.textContent.includes("CHAT_WORK_DELIVERED"))`,
+		15_000,
+		"批准后在聊天窗收到简短回执",
+	);
+	await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
+	pass("浏览器: 聊天派单、同窗审批、继续聊天和回执");
 }
 
 async function verifyTracePanel(cdp: CdpSession): Promise<void> {
@@ -1758,6 +1790,14 @@ try {
 				},
 			};
 		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
+		if (text?.includes("GUI fixture: continue chat while waiting")) return { text: "CHAT_DURING_WORK" };
+		if (text?.includes("GUI fixture: dispatch from chat"))
+			return { call: { name: "dispatch_to_main", arguments: { task: "Write dual-window-fixture.txt" } } };
+		if (text?.includes("Write dual-window-fixture.txt"))
+			return request.messages.at(-1)?.role === "tool"
+				? { text: "聊天回执：文件已写入。\n工作记录只留在工作区。" }
+				: { call: { name: "write", arguments: { path: "dual-window-fixture.txt", content: "approved" } } };
+		if (text?.includes("这是一条已完成的后台任务回执")) return { text: "CHAT_WORK_DELIVERED" };
 		const job = jobCases.find(item => text?.includes(item.prompt));
 		if (job && request.tools?.some(tool => tool.function.name === "bash") && request.messages.at(-1)?.role !== "tool")
 			return { call: { name: "bash", arguments: { command: jobCommand(job), background: true } } };

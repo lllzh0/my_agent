@@ -1,4 +1,7 @@
 {{base}}
+{{#if collaboration}}
+{{{collaboration}}}
+{{/if}}
 {{#if skills.length}}
 <temporarily_available_skills>
 {{#each skills}}

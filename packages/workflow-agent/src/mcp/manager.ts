@@ -50,6 +50,7 @@ export class ManagedMcp {
 		readonly stateDir: string,
 		readonly light: boolean,
 		research?: Research,
+		private readonly assertExecutionAllowed?: () => void,
 	) {
 		this.#research = research ?? new Research(stateDir, { apiKeyEnv: "UNSET_MCP_CAPTURE_KEY", maxResults: 1 });
 		this.#ownsResearch = research === undefined;
@@ -170,6 +171,7 @@ export class ManagedMcp {
 		}
 	}
 	async #connect(entry: Entry, signal: AbortSignal): Promise<MCPServerConnection> {
+		this.assertExecutionAllowed?.();
 		const revision = this.policy.revision;
 		const config = entry.config!;
 		this.#checkPolicy(config);
@@ -235,6 +237,7 @@ export class ManagedMcp {
 		this.#checkPolicy(config);
 		this.policy.assertCurrent(revision);
 		entry.temporary?.assertCurrent();
+		this.assertExecutionAllowed?.();
 		const connection = await connectToServer(entry.name, prepared, {
 			signal: deadline,
 			stdio: {
@@ -325,6 +328,7 @@ export class ManagedMcp {
 				this.policy.assertCurrent(revision);
 			}
 			entry.temporary?.assertCurrent();
+			this.assertExecutionAllowed?.();
 			entry.status = "calling";
 			try {
 				const output = await callTool(connection, tool, args, {

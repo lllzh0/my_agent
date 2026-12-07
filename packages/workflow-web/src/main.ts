@@ -13,6 +13,7 @@ import type {
 	SessionSearchPage,
 	TranscriptMatch,
 	SideChatReplyWire,
+	SideChatWorkWire,
 	TraceCompareWire,
 	TraceDetailWire,
 	TraceSummaryWire,
@@ -64,16 +65,21 @@ type TaskForm =
 	| { type: "accept"; taskId: string; summary: string }
 	| { type: "waiting"; taskId: string; kind: NonNullable<ProjectTaskWire["waiting"]>["kind"]; reason: string };
 
-interface SideChatMessage {
-	role: "user" | "assistant";
-	text: string;
-	at: number;
-}
+type SideChatItem = { role: "user" | "assistant"; text: string } | { role: "work"; work: SideChatWorkWire };
 
 interface SideChatView {
 	draft: string;
-	messages: SideChatMessage[];
+	items: SideChatItem[];
 	error?: string;
+}
+
+interface SideChatPoll {
+	key: string;
+	scope: RuntimeScope;
+	channelId: string;
+	view: SideChatView;
+	timer?: Timer;
+	reading?: boolean;
 }
 
 const root = document.getElementById("app");
@@ -98,6 +104,7 @@ let previewOpener: string | undefined;
 let sideChannelId = "main";
 const sideChats = new Map<string, SideChatView>();
 let sideRequest: { scope: RuntimeScope; channelId: string; view: SideChatView; stopping: boolean } | undefined;
+let sidePoll: SideChatPoll | undefined;
 let mainSelection: readonly [number, number] | undefined;
 const answerDrafts = new Map<string, string>();
 let jobLog: { id: string; text?: string; truncated?: boolean; loading: boolean; error?: string } | undefined;
@@ -345,6 +352,7 @@ function receive(raw: unknown): void {
 			control = false;
 			previewCommand = undefined;
 			appRoot.dataset.readonly = "1";
+			render();
 		}
 		if (typeof frame.commandId === "string") {
 			handleResult({
@@ -483,6 +491,7 @@ function handleResult(result: CommandResult): void {
 	}
 	// A superseded read must not reopen a preview or replace current errors.
 	if (result.commandId.startsWith("navigation-")) return;
+	if (result.commandId.startsWith("sidechat-")) return;
 	if (submitPending && result.commandId === submitPending.commandId) {
 		const { text, key } = submitPending;
 		submitPending = undefined;
@@ -658,7 +667,7 @@ function hydrateTranscript(): void {
 }
 
 function submit(): void {
-	if (submitPending || switchingSession || !canSend()) return;
+	if (submitPending || switchingSession || state.runtime?.chatWorkRunning || !canSend()) return;
 	const text = draft;
 	const command = submitCommand(state, text, context());
 	if (!command) {
@@ -864,6 +873,9 @@ function render(): void {
 			: previousPanel?.dataset.panelView === activePanel
 				? previousPanel?.scrollTop
 				: undefined;
+	const previousSideMessages = appRoot.querySelector<HTMLElement>(".side-messages");
+	const sideMessagesTop = previousSideMessages?.scrollTop ?? 0;
+	const followSideMessages = !previousSideMessages || atTranscriptEnd(previousSideMessages);
 	const searchTop = appRoot.querySelector(".session-search-panel")?.scrollTop;
 	const skillTop = appRoot.querySelector("#skill-list")?.scrollTop;
 	const jobsTop = appRoot.querySelector(".sidebar")?.scrollTop;
@@ -881,6 +893,11 @@ function render(): void {
 	}
 	const projectPanel = appRoot.querySelector(".project-panel");
 	if (projectPanel && panelTop !== undefined) projectPanel.scrollTop = panelTop;
+	const sideMessages = appRoot.querySelector<HTMLElement>(".side-messages");
+	if (sideMessages) {
+		const sameView = previousSideMessages?.dataset.scope === sideMessages.dataset.scope;
+		sideMessages.scrollTop = followSideMessages || !sameView ? sideMessages.scrollHeight : sideMessagesTop;
+	}
 	const preview = appRoot.querySelector(".preview-transcript");
 	if (preview && previewTop !== undefined) preview.scrollTop = previewTop;
 	const searchPanel = appRoot.querySelector(".session-search-panel");
@@ -909,6 +926,7 @@ function render(): void {
 			?.focus({ preventScroll: true });
 	}
 	syncDrawerFocus();
+	syncSideWorkPoll();
 }
 
 const narrowLayout = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 48rem)") : undefined;
@@ -992,7 +1010,10 @@ function shell(): string {
 		runtime && !state.sessions.some(item => sameSession(item.key, runtime.session))
 			? [{ key: runtime.session, title: "新会话", updatedAt: 0, active: true }, ...state.sessions]
 			: state.sessions;
-	const interactions = runtimePending(state).map(renderInteraction).join("");
+	const interactions = runtimePending(state)
+		.filter(item => activePanel !== "sidechat" || item.sideChannelId !== sideChannelId)
+		.map(renderInteraction)
+		.join("");
 	const notices = state.notices
 		.slice(-6)
 		.map(item => `<div class="notice notice-${item.level}">${esc(item.message)}</div>`)
@@ -1031,7 +1052,7 @@ function shell(): string {
 			<ul class="sessions">${sessions.map(renderSession).join("") || '<li class="empty">还没有会话</li>'}</ul>
 			<div class="jobs">${jobs}</div>
 		</aside>
-		<main class="chat">
+		<main class="chat" aria-label="工作区">
 			${previewSession ? "" : renderSessionTasks(state.session)}
 			${searchOpen && searchSession ? renderSearch() : ""}
 			<section class="transcript" data-scope="${esc(`${state.epoch}:${runtime?.scope.generation}`)}" aria-label="当前会话">
@@ -1057,10 +1078,13 @@ function shell(): string {
 			</div>
 			<form class="composer" id="composer">
 				${renderSkills()}
-		<textarea id="draft" rows="3" aria-label="消息" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
-					aria-controls="skill-list" placeholder="输入消息，$ 选择技能，Shift+Enter 换行"></textarea>
+				<div class="composer-field">
+					<label for="draft">工作区</label>
+					<textarea id="draft" rows="3" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
+						aria-controls="skill-list" placeholder="输入任务，$ 选择技能，Shift+Enter 换行"></textarea>
+				</div>
 				<div class="composer-actions">
-					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession ? "" : "disabled"}>${submitPending ? "发送中…" : running ? "排队发送" : "发送"}</button>
+					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
 					<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
@@ -1216,7 +1240,7 @@ function renderSkills(): string {
 function panelTabs(inPanel = false): string {
 	const tabs: [PanelId, string][] = [
 		["project", "项目"],
-		["sidechat", "侧聊"],
+		["sidechat", "聊天窗"],
 		["runtime", "运行时"],
 		["trace", "轨迹"],
 	];
@@ -1229,7 +1253,7 @@ function panelTabs(inPanel = false): string {
 }
 
 function renderPanel(): string {
-	return `<aside class="project-panel" aria-label="工作台面板" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
+	return `<aside class="project-panel" aria-label="${activePanel === "sidechat" ? "聊天窗" : "工作台面板"}" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
 		<header><div class="panel-tabs">${panelTabs(true)}</div><button id="close-panel">关闭</button></header>
 		${panelContent()}
 	</aside>`;
@@ -1359,24 +1383,43 @@ function renderTaskForm(): string {
 	</form>`;
 }
 
+const sideWorkLabels: Record<SideChatWorkWire["status"], string> = {
+	queued: "排队中",
+	running: "进行中",
+	completed: "已返回",
+	failed: "失败",
+	interrupted: "已中断",
+};
+
+function renderSideChatItem(item: SideChatItem): string {
+	if (item.role !== "work") return `<div class="side-msg side-${item.role}">${esc(item.text)}</div>`;
+	const { status, replyText } = item.work;
+	return `<div class="side-msg side-work"><strong>工作区 · ${sideWorkLabels[status]}</strong>${
+		replyText ? `<div>${esc(replyText)}</div>` : ""
+	}</div>`;
+}
+
 function renderSideChatPanel(): string {
 	const view = sideChatView();
 	const current = state.sessions.find(item => sameSession(item.key, state.session));
-	const messages =
-		view?.messages.map(message => `<div class="side-msg side-${message.role}">${esc(message.text)}</div>`).join("") ||
-		`<p class="empty">旁问不执行工具，也不写入主会话历史。</p>`;
+	const pending = runtimePending(state);
+	const chatApprovals = pending.filter(item => item.sideChannelId === sideChannelId);
+	const workApprovals = pending.length - chatApprovals.length;
+	const messages = view?.items.map(renderSideChatItem).join("") || '<p class="empty">发送一条消息开始聊天。</p>';
 	const busy = sideRequest?.view === view && !!sideRequest;
-	const hasReply = view?.messages.some(message => message.role === "assistant");
-	return `<p class="project-summary">来源：${state.session ? esc(current?.title ?? state.session.sessionId) : "无活动会话"}</p>
-		<label class="runtime-row">旁问分组 <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" ${sideRequest ? "disabled" : ""}/></label>
-		<div class="side-messages">${messages}</div>
+	const hasReply = view?.items.some(item => item.role === "assistant");
+	return `<p class="project-summary">来源会话 · ${state.session ? esc(current?.title ?? state.session.sessionId) : "无活动会话"}</p>
+		<label class="runtime-row">聊天分组 <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" ${sideRequest ? "disabled" : ""}/></label>
+		${workApprovals ? `<button type="button" id="side-check-interactions">工作区有 ${workApprovals} 项待处理 · 前往查看</button>` : ""}
+		${chatApprovals.map(renderInteraction).join("")}
+		<div class="side-messages" data-scope="${esc(sideChatKey() ?? "")}" role="region" aria-label="聊天窗消息">${messages}</div>
 		${view?.error ? `<p role="alert">${esc(view.error)}</p>` : ""}
 		<form class="side-form" id="side-form">
-			<textarea id="side-input" rows="2" placeholder="旁问内容（不执行工具）"></textarea>
+			<textarea id="side-input" rows="2" aria-label="聊天消息" placeholder="输入聊天消息"></textarea>
 			<div class="task-actions">
-				<button type="submit" class="primary" ${view && canSend() && !sideRequest && !switchingSession ? "" : "disabled"}>${busy ? "旁问进行中…" : "发送旁问"}</button>
-				<button type="button" id="side-stop" ${busy && !sideRequest?.stopping && canSend() ? "" : "disabled"}>停止</button>
-				<button type="button" id="side-insert" ${hasReply && !switchingSession ? "" : "disabled"}>插入主草稿</button>
+				<button type="submit" class="primary" ${view && canSend() && !sideRequest && !switchingSession ? "" : "disabled"}>${busy ? "等回复…" : "发送"}</button>
+				<button type="button" id="side-stop" ${busy && !sideRequest?.stopping && canSend() ? "" : "disabled"}>停止回复</button>
+				<button type="button" id="side-insert" ${hasReply && !switchingSession ? "" : "disabled"}>插入工作区草稿</button>
 			</div>
 		</form>`;
 }
@@ -1760,8 +1803,8 @@ function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 		.join("")}</div></div>`;
 }
 
-function manualCommand(partial: Record<string, unknown>): GuiCommand {
-	return { v: 1, commandId: nextCommandId(), controllerId, ...partial } as GuiCommand;
+function manualCommand(partial: Record<string, unknown>, prefix = ""): GuiCommand {
+	return { v: 1, commandId: prefix + nextCommandId(), controllerId, ...partial } as GuiCommand;
 }
 
 function awaitCommand(command: GuiCommand, timeoutMs = 20_000): Promise<CommandResult | undefined> {
@@ -1856,15 +1899,85 @@ async function compareTraces(): Promise<void> {
 	render();
 }
 
-function sideChatView(): SideChatView | undefined {
+function sideChatKey(): string | undefined {
 	if (!state.session) return;
-	const key = JSON.stringify([state.projectId, state.session.presetId, state.session.sessionId, sideChannelId]);
+	return JSON.stringify([state.projectId, state.session.presetId, state.session.sessionId, sideChannelId]);
+}
+
+function sideChatView(): SideChatView | undefined {
+	const key = sideChatKey();
+	if (!key) return;
 	let view = sideChats.get(key);
 	if (!view) {
-		view = { draft: "", messages: [] };
+		view = { draft: "", items: [] };
 		sideChats.set(key, view);
 	}
 	return view;
+}
+
+function updateSideWork(view: SideChatView, channelId: string, work: SideChatWorkWire): boolean {
+	if (work.channelId !== channelId || !Object.hasOwn(sideWorkLabels, work.status)) return false;
+	const entry = view.items.find(item => item.role === "work" && item.work.id === work.id);
+	if (!entry) {
+		view.items.push({ role: "work", work });
+		return true;
+	}
+	if (entry.role !== "work") return false;
+	const previous = entry.work;
+	if (previous.status !== "queued" && previous.status !== "running") return false;
+	if (previous.status === "running" && work.status === "queued") return false;
+	if (previous.status === work.status && previous.replyText === work.replyText) return false;
+	entry.work = work;
+	return true;
+}
+
+function resetSideWorkPoll(): void {
+	if (sidePoll?.timer !== undefined) clearTimeout(sidePoll.timer);
+	sidePoll = undefined;
+}
+
+function syncSideWorkPoll(): void {
+	const scope = state.runtime?.scope;
+	if (activePanel !== "sidechat" || !scope || !canSend() || switchingSession) {
+		resetSideWorkPoll();
+		return;
+	}
+	const view = sideChatView();
+	if (!view) return;
+	const key = JSON.stringify([state.epoch, scope.generation, sideChatKey()]);
+	const firstRead = sidePoll?.key !== key;
+	if (firstRead) {
+		resetSideWorkPoll();
+		sidePoll = { key, scope, channelId: sideChannelId, view };
+	}
+	const poll = sidePoll;
+	if (!poll || poll.reading || poll.timer !== undefined) return;
+	const pending = view.items.some(
+		item => item.role === "work" && (item.work.status === "queued" || item.work.status === "running"),
+	);
+	if (firstRead || pending) {
+		poll.timer = setTimeout(() => void readSideWork(poll), firstRead ? 0 : 1_200);
+	}
+}
+
+async function readSideWork(poll: SideChatPoll): Promise<void> {
+	poll.timer = undefined;
+	if (sidePoll !== poll || !canSend()) return;
+	poll.reading = true;
+	const result = await awaitCommand(
+		manualCommand({ type: "sidechat.work", target: poll.scope, channelId: poll.channelId }, "sidechat-"),
+	);
+	if (sidePoll !== poll) return;
+	poll.reading = false;
+	const works = result?.ok
+		? (result.data as { sidechatWork?: SideChatWorkWire[] } | undefined)?.sidechatWork
+		: undefined;
+	let changed = false;
+	for (const work of works ?? []) {
+		if (updateSideWork(poll.view, poll.channelId, work)) changed = true;
+	}
+	if (changed) render();
+	else syncSideWorkPoll();
 }
 
 async function sendSideChat(text: string): Promise<void> {
@@ -1877,26 +1990,23 @@ async function sendSideChat(text: string): Promise<void> {
 	view.error = undefined;
 	render();
 	const result = await awaitCommand(
-		manualCommand({
-			type: "sidechat.submit",
-			target: scope,
-			channelId: request.channelId,
-			prompt: text,
-		}),
+		manualCommand(
+			{ type: "sidechat.submit", target: scope, channelId: request.channelId, prompt: text },
+			"sidechat-",
+		),
 		120_000,
 	);
 	if (sideRequest !== request) return;
 	sideRequest = undefined;
-	if (result?.ok) {
-		const reply = (result.data as { sidechat?: SideChatReplyWire }).sidechat;
-		if (reply) {
-			view.messages.push(
-				{ role: "user", text, at: reply.at },
-				{ role: "assistant", text: reply.replyText, at: reply.at },
-			);
-			if (view.draft === original) view.draft = "";
-		}
-	} else view.error = result?.message ?? "旁问结果未确认，原文已保留。";
+	const reply = result?.ok ? (result.data as { sidechat?: SideChatReplyWire } | undefined)?.sidechat : undefined;
+	if (reply) {
+		view.items.push({ role: "user", text }, { role: "assistant", text: reply.replyText });
+		if (reply.work) updateSideWork(view, request.channelId, reply.work);
+		if (view.draft === original) view.draft = "";
+	} else {
+		view.error = result?.message ?? "聊天结果未确认，原文已保留。";
+		if (!result && sidePoll?.view === view) resetSideWorkPoll();
+	}
 	render();
 }
 
@@ -1906,7 +2016,7 @@ async function stopSideChat(): Promise<void> {
 	request.stopping = true;
 	render();
 	const result = await awaitCommand(
-		manualCommand({ type: "sidechat.stop", target: request.scope, channelId: request.channelId }),
+		manualCommand({ type: "sidechat.stop", target: request.scope, channelId: request.channelId }, "sidechat-"),
 	);
 	if (sideRequest === request && !result?.ok) {
 		request.stopping = false;
@@ -1917,8 +2027,8 @@ async function stopSideChat(): Promise<void> {
 
 function insertSideChatReply(): void {
 	if (switchingSession) return;
-	const last = sideChatView()?.messages.findLast(message => message.role === "assistant");
-	if (!last) return;
+	const last = sideChatView()?.items.findLast(item => item.role === "assistant");
+	if (!last || last.role === "work") return;
 	const start = Math.min(mainSelection?.[0] ?? draft.length, draft.length);
 	const before = draft.slice(0, start);
 	const insert = `${before && !/\s$/.test(before) ? "\n\n" : ""}${last.text}`;
@@ -2430,6 +2540,19 @@ function bind(): void {
 	});
 	appRoot.querySelector("#side-stop")?.addEventListener("click", () => void stopSideChat());
 	appRoot.querySelector("#side-insert")?.addEventListener("click", () => insertSideChatReply());
+	appRoot.querySelector("#side-check-interactions")?.addEventListener("click", () => {
+		const pending = runtimePending(state).find(item => item.sideChannelId !== sideChannelId);
+		if (!pending) return;
+		if (previewSession) closePreview();
+		if (sidebarOpen) {
+			sidebarOpen = false;
+			closeSearch();
+		}
+		closePanel();
+		const target = document.getElementById(`interaction-${pending.requestId}`);
+		target?.focus({ preventScroll: true });
+		target?.scrollIntoView?.({ block: "nearest" });
+	});
 	appRoot.querySelector("#side-channel")?.addEventListener("change", event => {
 		sideChannelId = (event.target as HTMLInputElement).value.trim() || "main";
 		render();

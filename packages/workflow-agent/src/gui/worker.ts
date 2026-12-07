@@ -6,9 +6,14 @@
  * only through the server, which re-validates every message.
  */
 import { realpath } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { codeMode, setCodeMode } from "../code-mode/control";
 import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AssistantMessage, Message } from "@oh-my-pi/pi-ai";
+import { prompt } from "@oh-my-pi/pi-utils";
+import chatWorkRequest from "../prompts/chat-work-request.md" with { type: "text" };
+import chatWorkDelivery from "../prompts/chat-work-delivery.md" with { type: "text" };
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type {
@@ -42,6 +47,9 @@ import { ProjectStore } from "../project/store";
 import { UiStateStore } from "../project/ui-state";
 import type { ProjectCommand, ProjectSnapshot, UiStateUpdate, WorkspaceUiState } from "../project/types";
 import { SideChatService, type SideChatSession } from "./sidechat";
+import { chatReceipt, sameChatScope, type ChatWorkInput, type ChatWorkOutcome } from "./chat-work";
+import { runChatPersona } from "./chat-persona";
+import { runTeamHumanCommand } from "../collaboration/human-command";
 import { TraceService } from "./trace";
 import { listPresets } from "../presets/store";
 import { presetId as validatePresetId } from "../presets/presets";
@@ -71,6 +79,8 @@ import {
 	type WorkerReplyPayload,
 	type WorkerScopeInfo,
 } from "./worker-protocol";
+
+const chatWorkOrigin = new AsyncLocalStorage<string>();
 
 export const GUI_WORKER_READY_TIMEOUT_MS = process.platform === "win32" ? 240_000 : 60_000;
 
@@ -251,6 +261,7 @@ class WorkerRuntime implements RuntimePort {
 	readonly #actions: ProductActions;
 	readonly #queued = new WeakMap<AgentMessage, { view: QueuedMessage; messages: readonly AgentMessage[] }>();
 	#skillPreparation?: AbortController;
+	#chatWorkRunning = false;
 	readonly #sidechat: SideChatService;
 	readonly #channel: WorkerChannel;
 	#changed: () => void = () => {};
@@ -279,7 +290,11 @@ class WorkerRuntime implements RuntimePort {
 	}
 
 	status(): RuntimeStatus {
-		return this.#host.session.isStreaming ? "running" : "idle";
+		return this.#chatWorkRunning || this.#host.session.isStreaming ? "running" : "idle";
+	}
+
+	chatWorkRunning(): boolean {
+		return this.#chatWorkRunning;
 	}
 
 	outcome(): SessionOutcome | undefined {
@@ -334,6 +349,18 @@ class WorkerRuntime implements RuntimePort {
 	}
 
 	async submit(text: string): Promise<{ admitted: boolean; error?: string }> {
+		const teamCommand = /^\/team(?:\s+([\s\S]*))?$/u.exec(text.trim());
+		if (teamCommand) {
+			try {
+				this.#host.state.sessions?.assertSubmissionAllowed();
+				const message = runTeamHumanCommand(this.#host.state, teamCommand[1] ?? "");
+				this.#host.state.ui?.notify({ level: "info", message: String(redact(message)) });
+				return { admitted: true };
+			} catch (error) {
+				return { admitted: false, error: String(redact(error instanceof Error ? error.message : error)) };
+			}
+		}
+		if (this.#chatWorkRunning) return { admitted: false, error: "正在处理聊天窗派来的任务；这个输入已保留。" };
 		if (this.#skillPreparation) return { admitted: false, error: "正在准备技能，请等本次操作完成。" };
 		const decision = classifyProductInput(
 			{ text, source: "interactive" },
@@ -414,6 +441,65 @@ class WorkerRuntime implements RuntimePort {
 							});
 					},
 				});
+		}
+	}
+
+	async runChatWork({ scope, channelId, task, original, onStarted }: ChatWorkInput): Promise<ChatWorkOutcome> {
+		const { state, session } = this.#host;
+		const current = () =>
+			sameChatScope(scope, this.scope()) && !state.sessions?.closed && !state.sessions?.busy && !state.handoff?.busy;
+		while (
+			current() &&
+			(this.#skillPreparation ||
+				session.isStreaming ||
+				session.isRetrying ||
+				session.isCompacting ||
+				session.isSessionTransitioning ||
+				session.hasPendingAsyncWork() ||
+				session.hasAdmittedSubmission ||
+				session.hasPostPromptWork ||
+				session.queuedMessageCount)
+		)
+			await Bun.sleep(150);
+		if (!current()) return { status: "interrupted" };
+		if (state.policy.approvalMode === "full" || session.getGoalModeState()?.enabled) return { status: "failed" };
+		assertSurfaceAccepting(state);
+		state.sessions?.assertSubmissionAllowed();
+		this.#chatWorkRunning = true;
+		this.#changed();
+		let started = false;
+		let answer: AssistantMessage | undefined;
+		const unsubscribe = session.subscribe(event => {
+			if (started && event.type === "agent_end" && event.isTerminal !== false)
+				answer = event.messages.findLast((message): message is AssistantMessage => message.role === "assistant");
+		});
+		try {
+			state.policy.setUserTask(original);
+			const accepted = await chatWorkOrigin.run(channelId, () =>
+				session.promptCustomMessage(
+					{
+						customType: "my-agent.chat-work",
+						content: prompt.render(chatWorkRequest, { task }),
+						display: true,
+						attribution: "user",
+					},
+					{
+						onPromptDispatched: () => {
+							started = true;
+							onStarted();
+						},
+					},
+				),
+			);
+			await session.waitForIdle();
+			if (!accepted || !started || !current() || answer?.stopReason === "aborted") return { status: "interrupted" };
+			if (answer?.stopReason !== "stop") return { status: "failed" };
+			const text = answer.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n");
+			return { status: "completed", receipt: chatReceipt(text) };
+		} finally {
+			unsubscribe();
+			this.#chatWorkRunning = false;
+			this.#changed();
 		}
 	}
 
@@ -499,6 +585,10 @@ class WorkerRuntime implements RuntimePort {
 
 	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire> {
 		return this.#sidechat.submit(this.#scope(), channelId, prompt);
+	}
+
+	sidechatWork(channelId: string) {
+		return this.#sidechat.work(this.#scope(), channelId);
 	}
 
 	sidechatStop(channelId: string): Promise<void> {
@@ -838,6 +928,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		const answer = await interactions.request(
 			{
 				kind: "approval",
+				sideChannelId: chatWorkOrigin.getStore(),
 				title: `允许 ${request.tool}？`,
 				detail: `${request.kind} · ${request.target}${request.parameters ? `\n${truncateJson(request.parameters)}` : ""}`,
 			},
@@ -852,6 +943,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		const answer = await interactions.request(
 			{
 				kind: "tool-access",
+				sideChannelId: chatWorkOrigin.getStore(),
 				title: `临时使用工具 ${request.tool}？`,
 				detail: request.reason || truncateJson(request.arguments),
 			},
@@ -861,7 +953,12 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	};
 	const approveResource = async (request: { label: string; kind: string; reason: string }, signal?: AbortSignal) => {
 		const answer = await interactions.request(
-			{ kind: "resource-access", title: `临时授权 ${request.label}？`, detail: request.reason || request.kind },
+			{
+				kind: "resource-access",
+				sideChannelId: chatWorkOrigin.getStore(),
+				title: `临时授权 ${request.label}？`,
+				detail: request.reason || request.kind,
+			},
 			signal,
 		);
 		return answer?.kind === "resource-access" ? answer.decision : "deny";
@@ -885,6 +982,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 	const host = await openHost({
 		home: settings.home,
 		cwd: settings.cwd,
+		collaboration: true,
 		...(settings.preset ? { preset: settings.preset } : {}),
 		...(resume ? { resume } : {}),
 		...(settings.light ? { light: true } : {}),
@@ -896,6 +994,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				const answer = await interactions.request(
 					{
 						kind: "question",
+						sideChannelId: chatWorkOrigin.getStore(),
 						title: input.question,
 						...(input.options ? { options: input.options.map(value => ({ value, label: value })) } : {}),
 					},
@@ -959,10 +1058,39 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		() => sidechat.cancelActive(),
 	);
 	watchJobs();
+	const chatModel = () => {
+		const models = host.state.models;
+		if (!models) throw new Error("聊天模型不可用");
+		models.assertSubmissionAllowed();
+		return models.rootBinding();
+	};
 	const sidechat = new SideChatService({
 		session: host.session as unknown as SideChatSession,
 		scope: () => workspace.scope(),
 		dir: projectStore.dir,
+		persona: async ({ text, history, signal }) => {
+			const { assistant, replyText, task } = await runChatPersona(chatModel(), {
+				text,
+				history: history as readonly Message[],
+				dispatch:
+					!host.state.light &&
+					host.state.policy.approvalMode !== "full" &&
+					!host.session.getGoalModeState()?.enabled,
+				signal,
+			});
+			return { replyText, assistantMessage: assistant, task };
+		},
+		runWork: input => runtime.runChatWork(input),
+		formatWork: async ({ scope, receipt }) => {
+			if (!sameChatScope(scope, workspace.scope())) return receipt;
+			return (
+				await runChatPersona(chatModel(), {
+					text: prompt.render(chatWorkDelivery, { receipt }),
+					history: [],
+					signal: AbortSignal.timeout(15_000),
+				})
+			).replyText;
+		},
 	});
 	const runtime = new WorkerRuntime(host, () => workspace.scope(), actions, sidechat, channel);
 	const activity = new RuntimeActivityTracker();
@@ -970,6 +1098,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		scope: workspace.scope(),
 		session: { presetId: presetId(), sessionId: host.state.sessionId },
 		status: runtime.status(),
+		chatWorkRunning: runtime.chatWorkRunning(),
 		activity: activity.get(workspace.generation),
 		outcome: runtime.outcome(),
 		...(runtime.model() ? { model: runtime.model() } : {}),

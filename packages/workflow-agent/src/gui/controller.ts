@@ -22,6 +22,7 @@ import type {
 	TranscriptMatch,
 	SessionSummary,
 	SideChatReplyWire,
+	SideChatWorkWire,
 	TraceCompareWire,
 	TraceDetailWire,
 	TraceSummaryWire,
@@ -63,6 +64,7 @@ export interface WorkspacePort {
 export interface RuntimePort {
 	scope(): RuntimeScope;
 	status(): RuntimeStatus;
+	chatWorkRunning?(): boolean;
 	outcome?(): SessionOutcome | undefined;
 	model(): ModelSelection | undefined;
 	thinkingLevels?(): string[];
@@ -83,6 +85,7 @@ export interface RuntimePort {
 	setTracesEnabled(enabled: boolean): void;
 	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire>;
 	sidechatStop(channelId: string): Promise<void>;
+	sidechatWork?(channelId: string): Promise<SideChatWorkWire[]>;
 }
 
 export interface GuiControllerDeps {
@@ -148,6 +151,7 @@ export class GuiController {
 							scope: runtime.scope(),
 							session: { presetId: runtime.scope().presetId, sessionId: runtime.scope().sessionId },
 							status: runtime.status(),
+							chatWorkRunning: runtime.chatWorkRunning?.(),
 							outcome: runtime.outcome?.(),
 							...(runtime.model() ? { model: runtime.model() } : {}),
 							...(runtime.thinkingLevels ? { thinkingLevels: runtime.thinkingLevels() } : {}),
@@ -310,6 +314,8 @@ export class GuiController {
 				return undefined;
 			case "sidechat.submit":
 				return { sidechat: await runtime.sidechatSubmit(command.channelId, command.prompt) };
+			case "sidechat.work":
+				return { sidechatWork: (await runtime.sidechatWork?.(command.channelId)) ?? [] };
 			case "sidechat.stop":
 				await runtime.sidechatStop(command.channelId);
 				return undefined;

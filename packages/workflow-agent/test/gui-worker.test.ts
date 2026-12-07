@@ -2,10 +2,15 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "bun:test";
-import { GUI_PROTOCOL_VERSION, type GuiCommand } from "@my-agent/workflow-ui-protocol";
+import {
+	GUI_PROTOCOL_VERSION,
+	type GuiCommand,
+	type SideChatReplyWire,
+	type SideChatWorkWire,
+} from "@my-agent/workflow-ui-protocol";
 import { guiWorkerEnvironment, GuiWorkerClient } from "../src/gui/worker-client";
 import { GuiWorkerSupervisor } from "../src/gui/worker-supervisor";
-import { HOST_TEST_TIMEOUT } from "./helpers";
+import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 test("a replacement worker cannot inherit the launcher session from a different preset", () => {
 	const previous = process.env.MY_AGENT_GUI_RESUME;
@@ -165,4 +170,104 @@ test(
 		}
 	},
 	HOST_TEST_TIMEOUT * 3,
+);
+
+test(
+	"worker routes a chat request through main approval and returns only the chat receipt",
+	async () => {
+		const f = await fixture();
+		const keyBefore = process.env.PRODUCT_TEST_KEY;
+		process.env.PRODUCT_TEST_KEY = "local-fixture-key";
+		await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
+		f.respond(request => {
+			const messages = JSON.stringify(request.messages);
+			const latest = JSON.stringify(request.messages.findLast(message => message.role === "user")?.content ?? "");
+			if (latest.includes("这是一条已完成的后台任务回执")) return { text: "写好了，文件已经保存。" };
+			if (latest.includes("继续闲聊")) return { text: "好，我们接着聊。" };
+			if (latest.includes("只留在聊天窗的私人开场"))
+				return { call: { name: "dispatch_to_main", arguments: { task: "新建 approved.txt，写入 approved" } } };
+			if (messages.includes("来自聊天窗的后台任务")) {
+				if (!request.messages.some(message => message.role === "tool"))
+					return { call: { name: "write", arguments: { path: "approved.txt", content: "approved" } } };
+				return { text: "聊天回执：文件已经保存。\n\n工作详情 WORK_REPORT_ONLY" };
+			}
+			return { text: "非任务回复" };
+		});
+		const client = GuiWorkerClient.spawn({
+			home: f.home,
+			cwd: f.cwd,
+			permissions: "manual",
+			readyTimeoutMs: HOST_TEST_TIMEOUT,
+		});
+		try {
+			const { runtime } = await client.waitReady();
+			const base = { v: GUI_PROTOCOL_VERSION, controllerId: "dual-window", target: runtime } as const;
+			const beforeTeam = f.requests.length;
+			const team = await client.execute({
+				...base,
+				commandId: "human-team",
+				type: "chat.submit",
+				text: "/team list",
+			});
+			expect(team.ok, team.message).toBe(true);
+			expect(f.requests).toHaveLength(beforeTeam);
+			const first = await client.execute({
+				...base,
+				commandId: "first",
+				type: "sidechat.submit",
+				channelId: "personal",
+				prompt: "只留在聊天窗的私人开场。请让后台创建文件。",
+			});
+			expect(first.ok, first.message).toBe(true);
+			const work = (first.data as { sidechat: SideChatReplyWire }).sidechat.work;
+			expect(work?.status).toBe("queued");
+			let approval = (await client.snapshot()).pending[0];
+			for (let attempt = 0; !approval && attempt < 150; attempt++) {
+				await Bun.sleep(25);
+				approval = (await client.snapshot()).pending[0];
+			}
+			expect(approval).toMatchObject({ kind: "approval", sideChannelId: "personal" });
+			const file = Bun.file(path.join(f.cwd, "approved.txt"));
+			expect(await file.exists()).toBe(false);
+			const side = await client.execute({
+				...base,
+				commandId: "continue",
+				type: "sidechat.submit",
+				channelId: "personal",
+				prompt: "继续闲聊",
+			});
+			expect(side.data).toMatchObject({ sidechat: { replyText: "好，我们接着聊。" } });
+			client.answerInteraction(approval!.requestId, approval!.scope, { kind: "approval", decision: "once" });
+			let result: SideChatWorkWire | undefined;
+			for (let attempt = 0; attempt < 150 && result?.status !== "completed"; attempt++) {
+				const state = await client.execute({
+					...base,
+					commandId: `poll-${attempt}`,
+					type: "sidechat.work",
+					channelId: "personal",
+				});
+				result = (state.data as { sidechatWork: SideChatWorkWire[] }).sidechatWork[0];
+				if (result?.status !== "completed") await Bun.sleep(25);
+			}
+			expect(result).toMatchObject({ id: work!.id, status: "completed", replyText: "写好了，文件已经保存。" });
+			const diskText = await fs.readFile(path.join(f.cwd, "approved.txt"), "utf8");
+			const lastTool = f.requests
+				.flatMap(request => request.messages.filter(message => message.role === "tool"))
+				.at(-1);
+			expect(diskText, JSON.stringify(lastTool)).toBe("approved");
+			const workRequests = f.requests.filter(request =>
+				JSON.stringify(request.messages).includes("来自聊天窗的后台任务"),
+			);
+			expect(workRequests.length).toBeGreaterThan(0);
+			expect(JSON.stringify(workRequests)).not.toContain("只留在聊天窗的私人开场");
+			const personal = f.requests.filter(request => !workRequests.includes(request));
+			expect(JSON.stringify(personal)).not.toContain("WORK_REPORT_ONLY");
+		} finally {
+			await client.close();
+			if (keyBefore === undefined) delete process.env.PRODUCT_TEST_KEY;
+			else process.env.PRODUCT_TEST_KEY = keyBefore;
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
 );

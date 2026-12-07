@@ -95,10 +95,12 @@ export function productTools(state: RunState, context: ToolSession, includeCodeM
 		before: string | null,
 		operation: () => Promise<T>,
 	): Promise<T> => {
+		state.team?.cases?.assertWriteAllowed(target);
 		const revision = policy.revision;
 		return state.journal.capture(state.turn, target, async () => {
 			policy.assertCurrent(revision);
 			signal?.throwIfAborted();
+			state.team?.cases?.assertWriteAllowed(target);
 			pendingFiles.set(target, { revision, signal, before });
 			try {
 				return await operation();
@@ -174,6 +176,7 @@ export function productTools(state: RunState, context: ToolSession, includeCodeM
 				throw new Error("文件在预览后发生变化，未写入；请重新读取并批准当前修改。");
 			policy.assertCurrent(pending.revision);
 			pending.signal?.throwIfAborted();
+			state.team?.cases?.assertWriteAllowed(target);
 			await Bun.write(target, content);
 		},
 	};

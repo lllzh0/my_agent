@@ -152,6 +152,7 @@ export interface PendingInteraction {
 	scope: RuntimeScope;
 	kind: InteractionKind;
 	title: string;
+	sideChannelId?: string;
 	detail?: string;
 	options?: InteractionOption[];
 	createdAt: number;
@@ -184,6 +185,7 @@ export interface RuntimeSnapshot {
 	scope: RuntimeScope;
 	session: SessionKey;
 	status: RuntimeStatus;
+	chatWorkRunning?: boolean;
 	activity?: RuntimeActivity;
 	model?: ModelSelection;
 	thinkingLevels?: string[];
@@ -332,12 +334,21 @@ export interface TraceCompareWire {
 	truncated: boolean;
 }
 
+export interface SideChatWorkWire {
+	id: string;
+	channelId: string;
+	status: "queued" | "running" | "completed" | "failed" | "interrupted";
+	replyText?: string;
+	at: number;
+}
+
 export interface SideChatReplyWire {
 	channelId: string;
 	conversationKey: string;
 	replyText: string;
 	at: number;
 	scope: RuntimeScope;
+	work?: SideChatWorkWire;
 }
 
 export interface GuiSnapshot {
@@ -403,6 +414,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "traces.setEnabled"; target: RuntimeScope; enabled: boolean }
 		| { type: "sidechat.submit"; target: RuntimeScope; channelId: string; prompt: string }
 		| { type: "sidechat.stop"; target: RuntimeScope; channelId: string }
+		| { type: "sidechat.work"; target: RuntimeScope; channelId: string }
 	);
 
 export type GuiCommandType = GuiCommand["type"];

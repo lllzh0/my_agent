@@ -200,7 +200,15 @@ export class ProductSessions {
 			if (!releaseSource) throw new Error("当前会话的独占写入已失效，未切换。");
 			releaseTarget = storage.claimSession(info.id, target) ?? undefined;
 			if (!releaseTarget) throw new Error("会话正被另一个进程占用；先退出该会话再恢复。");
-			staged = await openSessionRuntime(state.home, state.cwd, info.id, state.config, state.light, state.policy);
+			staged = await openSessionRuntime(
+				state.home,
+				state.cwd,
+				info.id,
+				state.config,
+				state.light,
+				state.policy,
+				state.team !== undefined,
+			);
 			signal?.throwIfAborted();
 			this.#assertIdle();
 			await Promise.all(state.mcp.status().map(server => state.mcp.disconnect(server.name)));

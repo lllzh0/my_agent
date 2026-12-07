@@ -2,6 +2,25 @@ import * as path from "node:path";
 import type { RuntimeScope, SideChatReplyWire } from "@my-agent/workflow-ui-protocol";
 import { atomicJson } from "../storage";
 import { ProjectCorruptFileError, readJsonDocument } from "../project/files";
+import {
+	ChatWorkQueue,
+	sameChatScope,
+	type ChatWorkDelivery,
+	type ChatWorkInput,
+	type ChatWorkOutcome,
+} from "./chat-work";
+
+export interface SideChatPersonaInput {
+	text: string;
+	history: readonly unknown[];
+	signal: AbortSignal;
+}
+
+export interface SideChatPersonaReply {
+	replyText: string;
+	assistantMessage: unknown;
+	task?: string;
+}
 
 export const SIDE_CHAT_FILE = "sidechats.json";
 const SIDE_CHAT_SCHEMA_VERSION = 1;
@@ -32,15 +51,6 @@ interface ChannelState {
 	controller?: AbortController;
 }
 
-function sameScope(left: RuntimeScope, right: RuntimeScope): boolean {
-	return (
-		left.projectId === right.projectId &&
-		left.presetId === right.presetId &&
-		left.sessionId === right.sessionId &&
-		left.generation === right.generation
-	);
-}
-
 function scopeError(message: string): Error {
 	return Object.assign(new Error(message), { code: "stale_scope" });
 }
@@ -55,15 +65,31 @@ export class SideChatService {
 	readonly #session: SideChatSession;
 	readonly #scope: () => RuntimeScope;
 	readonly #dir: string;
+	readonly #persona?: (input: SideChatPersonaInput) => Promise<SideChatPersonaReply>;
+	readonly #work: ChatWorkQueue;
 	#channels = new Map<string, ChannelState>();
 	#active?: { channelKey: string; controller: AbortController; settled: Promise<void> };
 	#records?: SideChatRecord[];
 	#loadError?: string;
 
-	constructor(options: { session: SideChatSession; scope: () => RuntimeScope; dir: string }) {
+	constructor(options: {
+		session: SideChatSession;
+		scope: () => RuntimeScope;
+		dir: string;
+		persona?: (input: SideChatPersonaInput) => Promise<SideChatPersonaReply>;
+		runWork?: (input: ChatWorkInput) => Promise<ChatWorkOutcome>;
+		formatWork?: (input: ChatWorkDelivery) => Promise<string>;
+	}) {
 		this.#session = options.session;
 		this.#scope = options.scope;
 		this.#dir = options.dir;
+		this.#persona = options.persona;
+		this.#work = new ChatWorkQueue({
+			dir: options.dir,
+			scope: options.scope,
+			run: options.runWork ?? (async () => ({ status: "interrupted" })),
+			format: options.formatWork,
+		});
 	}
 
 	get file(): string {
@@ -124,12 +150,17 @@ export class SideChatService {
 
 	async list(channelId?: string, scope?: RuntimeScope): Promise<SideChatRecord[]> {
 		const records = await this.#loadRecords();
-		const scoped = scope ? records.filter(record => sameScope(record.scope, scope)) : records;
+		const scoped = scope ? records.filter(record => sameChatScope(record.scope, scope)) : records;
 		return channelId ? scoped.filter(record => record.channelId === channelId) : [...scoped];
 	}
 
 	last(channelId: string): SideChatRecord | undefined {
 		return this.#records?.findLast(record => record.channelId === channelId);
+	}
+
+	work(scope: RuntimeScope, channelId: string) {
+		if (!sameChatScope(scope, this.#scope())) throw scopeError("聊天来源已变化，请重新打开聊天窗。");
+		return this.#work.list(scope, channelId);
 	}
 
 	async submit(
@@ -138,7 +169,7 @@ export class SideChatService {
 		prompt: string,
 		signal?: AbortSignal,
 	): Promise<SideChatReplyWire> {
-		if (!sameScope(scope, this.#scope())) throw scopeError("旁问来源已变化；请重新打开侧聊");
+		if (!sameChatScope(scope, this.#scope())) throw scopeError("旁问来源已变化；请重新打开侧聊");
 		const text = prompt.trim();
 		if (!text) throw Object.assign(new Error("旁问内容不能为空"), { code: "invalid" });
 		const channelKey = `${scope.presetId}:${scope.sessionId}:${scope.generation}:${channelId}`;
@@ -156,22 +187,23 @@ export class SideChatService {
 		const { promise: settled, resolve } = Promise.withResolvers<void>();
 		this.#active = { channelKey, controller, settled };
 		try {
-			const result = await this.#session.runEphemeralTurn({
-				promptText: text,
-				tools: false,
-				history: [...channel.history],
-				conversationKey: channel.conversationKey,
-				signal: controller.signal,
-			});
+			const history = [...channel.history];
+			const result: SideChatPersonaReply = this.#persona
+				? await this.#persona({ text, history, signal: controller.signal })
+				: await this.#session.runEphemeralTurn({
+						promptText: text,
+						tools: false,
+						history,
+						conversationKey: channel.conversationKey,
+						signal: controller.signal,
+					});
 			controller.signal.throwIfAborted();
-			channel.history.push({ role: "user", content: text, timestamp: Date.now() }, result.assistantMessage);
-			const record: SideChatRecord = {
-				channelId,
-				scope,
-				prompt: text,
-				replyText: result.replyText,
-				at: Date.now(),
-			};
+			if (!sameChatScope(scope, this.#scope())) throw scopeError("聊天来源已变化，请重新打开聊天窗。");
+			const work = result.task ? await this.#work.enqueue(scope, channelId, result.task, text) : undefined;
+			const replyText = result.replyText || (work ? "我已把这件事交给后台。" : "");
+			channel.history.push({ role: "user", content: text, timestamp: Date.now() });
+			if (result.replyText) channel.history.push(result.assistantMessage);
+			const record: SideChatRecord = { channelId, scope, prompt: text, replyText, at: Date.now() };
 			const records = await this.#loadRecords();
 			records.push(record);
 			if (!this.#loadError)
@@ -179,9 +211,10 @@ export class SideChatService {
 			return {
 				channelId,
 				conversationKey: channel.conversationKey,
-				replyText: result.replyText,
+				replyText,
 				at: record.at,
 				scope,
+				...(work ? { work } : {}),
 			};
 		} catch (error) {
 			// Never resume an aborted/failed provider lineage.

@@ -8,6 +8,7 @@ import { ChangeJournal } from "../changes/journal";
 import { Research } from "../research/research";
 import { Workflow } from "../workflow/workflow";
 import { Diagnostics } from "../diagnostics/errors";
+import { Collaboration } from "../collaboration/controller";
 
 export interface SessionRuntime {
 	sessionId: string;
@@ -19,6 +20,7 @@ export interface SessionRuntime {
 	research: Research;
 	workflow: Workflow;
 	diagnostics: Diagnostics;
+	team?: Collaboration;
 }
 
 export function sessionStateDirectory(home: string, sessionId: string): string {
@@ -27,6 +29,8 @@ export function sessionStateDirectory(home: string, sessionId: string): string {
 }
 
 export async function closeSessionRuntime(runtime: SessionRuntime): Promise<void> {
+	// Members can be using the team's research cache until their cancellation finishes.
+	const [teamClosed] = await Promise.allSettled([runtime.team?.close()]);
 	const mcpClosed = runtime.mcp.close();
 	// Windows ACLs belong to the sandbox session: release them after stdio exits.
 	if (process.platform === "win32") await mcpClosed.catch(() => undefined);
@@ -37,7 +41,7 @@ export async function closeSessionRuntime(runtime: SessionRuntime): Promise<void
 		runtime.journal.close(),
 		runtime.research.close(),
 	]);
-	const failed = results.find(result => result.status === "rejected");
+	const failed = [teamClosed, ...results].find(result => result.status === "rejected");
 	if (failed?.status === "rejected") throw failed.reason;
 }
 
@@ -48,8 +52,11 @@ export async function openSessionRuntime(
 	config: Config,
 	light: boolean,
 	policy: Policy,
+	collaboration = false,
 ): Promise<SessionRuntime> {
 	const stateDir = sessionStateDirectory(home, sessionId);
+	const team = collaboration && !light ? await Collaboration.open(stateDir) : undefined;
+	const assertTeamWrite = team ? () => team.cases?.assertWriteAllowed() : undefined;
 	const sandbox = new Sandbox(
 		cwd,
 		stateDir,
@@ -65,14 +72,16 @@ export async function openSessionRuntime(
 		sessionId,
 		stateDir,
 		sandbox,
-		jobs: new Supervisor(stateDir, cwd, policy, sandbox, config.execution?.envNames),
-		mcp: new ManagedMcp(config.mcpServers, policy, sandbox, cwd, stateDir, light, research),
+		jobs: new Supervisor(stateDir, cwd, policy, sandbox, config.execution?.envNames, assertTeamWrite),
+		mcp: new ManagedMcp(config.mcpServers, policy, sandbox, cwd, stateDir, light, research, assertTeamWrite),
 		journal: new ChangeJournal(stateDir, cwd, async target => {
 			await policy.resolvePath(target, "write");
+			team?.cases?.assertWriteAllowed(target);
 		}),
 		research,
 		workflow: new Workflow(path.join(stateDir, "workflow.json")),
 		diagnostics: new Diagnostics(stateDir),
+		team,
 	};
 	const loaded = await Promise.allSettled([
 		runtime.jobs.load(),

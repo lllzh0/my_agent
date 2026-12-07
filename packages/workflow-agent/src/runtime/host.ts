@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createAgentSession, type CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -33,12 +34,19 @@ import runtimeSystemTemplate from "../prompts/runtime-system.md" with { type: "t
 import { readSessionSnapshot } from "./session-snapshot";
 import { PreparedTranscript } from "../presets/prepared-transcript";
 import type { ProductUI } from "../control/interactions";
+import { CaseService } from "../collaboration/cases";
+import { collaborationModelResolver } from "../collaboration/models";
+import { nativeRunner, observedUsage } from "../collaboration/runner";
+import { COLLABORATION_TOOL_NAMES, collaborationTools } from "../collaboration/tools";
+import collaborationPrompt from "../prompts/collaboration/enabled.md" with { type: "text" };
 
 export interface HostOptions {
 	home: string;
 	cwd: string;
 	demo?: boolean;
 	light?: boolean;
+	/** Enable the read-only team in a host with an attached workbench. */
+	collaboration?: boolean;
 	interactive?: boolean;
 	resume?: string;
 	approve?: Approver;
@@ -119,7 +127,15 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				resources.skills.map(skill => skill.baseDir),
 			),
 		);
-		let activeRuntime = await openSessionRuntime(home, cwd, manager.getSessionId(), config, light, policy);
+		let activeRuntime = await openSessionRuntime(
+			home,
+			cwd,
+			manager.getSessionId(),
+			config,
+			light,
+			policy,
+			options.collaboration,
+		);
 		const state: RunState = {
 			home,
 			cwd,
@@ -134,6 +150,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			sandbox: activeRuntime.sandbox,
 			jobs: activeRuntime.jobs,
 			mcp: activeRuntime.mcp,
+			team: activeRuntime.team,
 			journal: activeRuntime.journal,
 			research: activeRuntime.research,
 			workflow: activeRuntime.workflow,
@@ -195,18 +212,33 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				getActiveModel: () => models!.activeModel(),
 				hasEditTool: true,
 			};
+			const bindTeam = () => {
+				const team = state.team;
+				if (!team) return;
+				team.setModelResolver(
+					collaborationModelResolver(
+						models!,
+						() => created?.session.configuredThinkingLevel(),
+						() => [state.config.model, ...(state.config.models ?? [])],
+					),
+				);
+				team.setRunner(nativeRunner(() => state, team, toolContext, settings));
+				team.cases = new CaseService(team, () => state);
+			};
+			bindTeam();
 			const tools = light ? [] : productTools(state, toolContext, true);
+			if (state.team) tools.push(...collaborationTools(state));
+			const expectedToolNames: readonly string[] = [
+				...PRODUCT_TOOL_NAMES.filter(name => name !== "goal"),
+				...CONTROL_TOOL_NAMES,
+				CODE_RUN_TOOL,
+				...(state.team ? COLLABORATION_TOOL_NAMES : []),
+			];
 			if (
 				!light &&
-				(tools.length !== PRODUCT_TOOL_NAMES.length + CONTROL_TOOL_NAMES.length ||
+				(tools.length !== expectedToolNames.length ||
 					new Set(tools.map(tool => tool.name)).size !== tools.length ||
-					tools.some(
-						tool =>
-							(tool.name !== CODE_RUN_TOOL &&
-								!(CONTROL_TOOL_NAMES as readonly string[]).includes(tool.name) &&
-								!(PRODUCT_TOOL_NAMES as readonly string[]).includes(tool.name)) ||
-							tool.name === "goal",
-					))
+					tools.some(tool => !expectedToolNames.includes(tool.name)))
 			)
 				throw new Error("产品工具注册与预设能力清单不一致，请检查工具目录。");
 			// Product tools make their own per-request authorization decisions. OMP
@@ -229,6 +261,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				systemPrompt: () =>
 					prompt.render(runtimeSystemTemplate, {
 						base: state.resources.systemPrompt,
+						collaboration: state.team ? collaborationPrompt : undefined,
 						skills: (state.skillAccess?.effectiveSkills() ?? []).filter(
 							skill => !skill.hide && !state.resources.skills.some(base => base.name === skill.name),
 						),
@@ -280,18 +313,93 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				...(!light ? ["goal"] : []),
 			]);
 			await state.liveResources.syncTools();
+			let lastTeamInput: string | undefined;
+			let budgetCall: { team: NonNullable<RunState["team"]>; group: string; id: string } | undefined;
+			let budgetGateStopped = false;
+			const rootRunId = state.team ? Bun.randomUUIDv7() : "";
+			const bindTeamBudget = () => {
+				const team = state.team;
+				team?.setBudgetCallbacks(group => {
+					if (state.team === team && budgetCall?.group === group && session.isStreaming)
+						void session
+							.abort()
+							.catch(error => logger.warn("Collaboration abort failed", { error: String(error) }));
+				});
+			};
+			bindTeamBudget();
 			session.addDisposer(
 				session.agent.addBeforeModelCallHook(async (_signal, context) => {
 					await state.liveResources!.syncTools(context.messages);
 					await state.liveResources!.syncSkills();
+					const team = state.team;
+					if (!team) return;
+					const human = context.messages
+						.filter(message => message.role === "user" || message.role === "custom")
+						.findLast(message =>
+							message.role === "user"
+								? !message.synthetic && message.attribution !== "agent"
+								: message.attribution === "user",
+						);
+					const fingerprint = human
+						? createHash("sha256").update(JSON.stringify(human.content)).digest("hex")
+						: undefined;
+					const input = human ? `${human.timestamp}:${fingerprint}` : undefined;
+					const goal = session.getGoalModeState();
+					if (goal?.enabled) team.noteObjective(goal.goal.objective);
+					else if (human && input !== lastTeamInput) {
+						const parts = typeof human.content === "string" ? [] : human.content;
+						const text =
+							typeof human.content === "string"
+								? human.content
+								: parts
+										.filter(part => part.type === "text")
+										.map(part => part.text)
+										.join("\n");
+						const images = parts.filter(part => part.type === "image").length;
+						const objective = images
+							? `${text.slice(0, 199800)}\n[图片输入 ${images} 张，内容指纹 ${fingerprint}]`.trim()
+							: text.trim().slice(0, 200000);
+						if (objective) team.noteObjective(objective);
+					}
+					if (input && input !== lastTeamInput) team.resumeRoot();
+					lastTeamInput = input;
 				}),
 			);
+			if (state.team)
+				session.addDisposer(
+					session.agent.addBeforeModelCall(() => {
+						budgetCall = undefined;
+						budgetGateStopped = false;
+						const team = state.team;
+						if (!team?.groupId || !team.rootBudgetApplies) return;
+						try {
+							const group = team.groupId;
+							const id = team.reserveCall(
+								group,
+								"root",
+								rootRunId,
+								models!.current().key,
+								session.configuredThinkingLevel(),
+							);
+							budgetCall = { team, group, id };
+						} catch (error) {
+							budgetGateStopped = true;
+							return { stop: true, reason: error instanceof Error ? error.message : String(error) };
+						}
+					}),
+				);
 			sessions = new ProductSessions(state, created.session, async next => {
 				state.toolAccess?.clearJobs();
 				const previousRuntime = activeRuntime;
+				await previousRuntime.team
+					?.close()
+					.catch(error => logger.warn("Previous collaboration cleanup failed", { error: String(error) }));
 				activeRuntime = next;
 				const { diagnostics: _diagnostics, ...fields } = next;
 				Object.assign(state, fields, { turn: "initial" });
+				lastTeamInput = undefined;
+				bindTeam();
+				bindTeamBudget();
 				state.skillAccess?.finishTurn();
 				state.skillAccess?.syncReadRoots();
 				state.mcpAccess?.rebind();
@@ -320,6 +428,30 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			const streamBuffer = created.session.rawSseDebugBuffer;
 			created.session.subscribe(event => {
 				if (event.type === "agent_end") state.skillAccess?.finishTurn();
+				if (event.type === "message_end" && event.message.role === "assistant") {
+					const call = budgetCall;
+					const stoppedAtGate = budgetGateStopped;
+					budgetCall = undefined;
+					budgetGateStopped = false;
+					if (call) {
+						const usage = observedUsage(event.message);
+						try {
+							call.team.observeUsage(
+								call.group,
+								call.id,
+								usage.tokens || undefined,
+								usage.cost,
+								usage.uncachedTokens,
+							);
+						} catch {
+							call.team.budgetFailure(call.group);
+						}
+					}
+					if (event.message.stopReason === "aborted" && !stoppedAtGate)
+						void state.team
+							?.cancel("主会话已中止")
+							.catch(error => logger.warn("Collaboration cancellation failed", { error: String(error) }));
+				}
 				if (
 					event.type === "message_start" &&
 					event.message.role === "custom" &&

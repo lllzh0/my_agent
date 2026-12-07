@@ -302,6 +302,7 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireString(input, "prompt", "", MAX_PROMPT_CHARS);
 			break;
 		case "sidechat.stop":
+		case "sidechat.work":
 			requireTarget(input, "runtime");
 			requireString(input, "channelId", "", MAX_ID_CHARS);
 			break;

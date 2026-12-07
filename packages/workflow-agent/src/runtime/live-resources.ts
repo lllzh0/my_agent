@@ -82,7 +82,8 @@ export class LiveResources {
 			session.isSessionTransitioning ||
 			session.hasActiveEphemeralTurns ||
 			session.hasPendingAsyncWork() ||
-			state.jobs.hasActiveJobs
+			state.jobs.hasActiveJobs ||
+			state.team?.busy
 		)
 			throw new Error("会话、旁问或后台任务仍在运行；请先停止或等待完成，再切换资源。");
 		const goal = session.getGoalModeState();

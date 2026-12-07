@@ -1,0 +1,1 @@
+Propose one self-contained task for the main agent when the latest user message clearly asks to have work carried out. The `task` string should describe the requested result and relevant user constraints. The workbench handles task admission and reports whether it succeeds.

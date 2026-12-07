@@ -9,6 +9,7 @@ import type {
 export interface InteractionRequest {
 	kind: InteractionKind;
 	title: string;
+	sideChannelId?: string;
 	detail?: string;
 	options?: InteractionOption[];
 }
@@ -81,6 +82,7 @@ export class InteractionBroker {
 			scope: this.#scope,
 			kind: input.kind,
 			title: input.title,
+			...(input.sideChannelId ? { sideChannelId: input.sideChannelId } : {}),
 			...(input.detail === undefined ? {} : { detail: input.detail }),
 			...(input.options === undefined ? {} : { options: input.options.map(option => ({ ...option })) }),
 			createdAt: Date.now(),
