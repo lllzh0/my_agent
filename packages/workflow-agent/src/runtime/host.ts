@@ -24,8 +24,10 @@ import { closeSessionRuntime, openSessionRuntime, sessionStateDirectory } from "
 import { ProductSessions, type ResumeUI } from "./sessions";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { ModelTraces } from "../diagnostics/model-trace";
+import { ProjectMemoryStore } from "../project/memory";
+import { loadProjectRules } from "../project/rules";
 import { resolvePreset, samePreset } from "../presets/presets";
-import { PRODUCT_TOOL_NAMES, CONTROL_TOOL_NAMES } from "./tool-catalog";
+import { PRODUCT_TOOL_NAMES, CONTROL_TOOL_NAMES, PROJECT_MEMORY_TOOL } from "./tool-catalog";
 import type { ToolAccessApprover } from "./temporary-tools";
 import { TemporaryAccess, type AccessApprover } from "./temporary-access";
 import { TemporarySkills } from "../skills/temporary";
@@ -72,6 +74,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	await fs.mkdir(options.home, { recursive: true, mode: 0o700 });
 	const home = await fs.realpath(options.home);
 	const cwd = await fs.realpath(options.cwd);
+	const projectMemory = await ProjectMemoryStore.open(home, cwd);
 	if (options.preset && options.light) throw new Error("--preset 与 --light 不能同时使用");
 	const base = await loadConfig(home);
 	const preset =
@@ -147,6 +150,10 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			config,
 			resources,
 			policy,
+			projectMemory,
+			// The workbench provides an interaction surface. Keep these rules out
+			// of the explicit resource signature used to reopen existing sessions.
+			projectRules: options.ui && !light ? await loadProjectRules(cwd) : undefined,
 			sandbox: activeRuntime.sandbox,
 			jobs: activeRuntime.jobs,
 			mcp: activeRuntime.mcp,
@@ -231,6 +238,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			const expectedToolNames: readonly string[] = [
 				...PRODUCT_TOOL_NAMES.filter(name => name !== "goal"),
 				...CONTROL_TOOL_NAMES,
+				...(state.ui ? [PROJECT_MEMORY_TOOL] : []),
 				CODE_RUN_TOOL,
 				...(state.team ? COLLABORATION_TOOL_NAMES : []),
 			];
@@ -262,6 +270,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 					prompt.render(runtimeSystemTemplate, {
 						base: state.resources.systemPrompt,
 						collaboration: state.team ? collaborationPrompt : undefined,
+						projectRules: state.projectRules,
 						skills: (state.skillAccess?.effectiveSkills() ?? []).filter(
 							skill => !skill.hide && !state.resources.skills.some(base => base.name === skill.name),
 						),

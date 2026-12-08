@@ -2,6 +2,8 @@
 
 > 分支状态（2026-11-15 归档）：实现位于 `codex/team-scheduler-wait`（含存档提交 `fb10cf214a`），**未进 main**；本文自该分支归档，代码描述反映分支当时状态。恢复投入前的移植路径与修改建议见[方案比较文档的 2026-11-15 增补](workflow-agent-collaboration-comparison-2026-10-19.md)。
 
+2026-12-08 的双窗口实现位于 `codex/team-workbench`。该分支的工作 Agent 与常规协作成员读取项目约束，主工作 Agent 按需使用项目记忆。聊天窗单独管理用户偏好和人设。 [当前工作台记忆说明](workflow-agent-memory.md)
+
 2026-10-17，基于当前 fork 的 OMP 18.10.3。实现位于 `packages/workflow-agent/src/collaboration`。这是可进行真实模型试用的首版；本轮只使用本机模拟模型，尚未证明实际任务质量、费用或速度优于单代理。
 
 ## 可以怎样使用
@@ -177,9 +179,9 @@ OMO 当前许可证为 SUL-1.0，不能按 MIT 代码理解其可再分发范围
 
 2026-10-19 的调度与等待增量：产品完整回归 364 pass、6 skip、0 fail，1989 断言、43 个文件；包内 check 和独立规格/质量审查通过。新增回归覆盖空槽补位、同成员串行、案件占用、取消清理、任一/全部等待、超时、游标、冷恢复、切组以及实际宿主参数往返。审查发现的切组原因误报已先复现再修复并复查。见 [本轮验证记录](verification/team-scheduler-wait-2026-10-19.json)。这是离线及 localhost 验证，不代表真实模型效率验收；下面保留历史记录。
 
-`bun test packages/workflow-agent/test/collaboration.test.ts packages/workflow-agent/test/collaboration-state.test.ts` 使用真实 OMP 执行链、本机 HTTP 假模型和临时文件。检查同角色多实例、多个协调者后代、消息后续轮次、子实例越权、独立裁决请求、双方身份、重复判决、补证、弃权、证据变化、文件/撤销约束、取消/关闭及中断恢复。其他产品回归与原生兼容测试结果见 [验证记录](verification/collaboration-2026-10-17.json)。
+`bun test packages/workflow-agent/test/collaboration.test.ts packages/workflow-agent/test/collaboration-state.test.ts` 使用真实 OMP 执行链、本机 HTTP 假模型和临时文件。检查同角色多实例、多个协调者后代、消息后续轮次、子实例越权、独立裁决请求、双方身份、重复判决、补证、弃权、证据变化、文件/撤销约束、取消/关闭及中断恢复。完整记录 `docs/verification/collaboration-2026-10-17.json` 留在历史协作提交 `b9104e5789`。
 
-后续独立审查确认了 6 项问题，现已修复执行前争议检查、取消清理、开案并发和请求预算边界，并完成针对修复的独立复查。产品测试 212 项通过、6 项原有可选沙箱测试跳过；受影响的 OMP 执行器测试在临时隔离配置下 66 项通过，详见 [修复验证记录](verification/collaboration-review-fixes-2026-10-17.json)。
+后续独立审查确认了 6 项问题，已修复执行前争议检查、取消清理、开案并发和请求预算边界，并完成独立复查。产品测试 212 项通过、6 项可选沙箱测试跳过，受影响的 OMP 执行器测试在临时隔离配置下 66 项通过。修复验证文件 `docs/verification/collaboration-review-fixes-2026-10-17.json` 也留在 `b9104e5789`。
 
 后续效率修复增加关闭/开启、旧工具选择恢复、预算内文字收尾、阶段性发现保留和嵌套协调者通知的回归；原生执行器另验证收尾成功或失败后，原本禁止的文件写入仍被禁止。本轮汇总见[效率修复验证记录](verification/team-efficiency-2026-10-17.json)，历史测试数量不代表最新总数。
 

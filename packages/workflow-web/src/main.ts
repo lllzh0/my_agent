@@ -1,11 +1,23 @@
+import {
+	MAX_PERSONAL_MEMORY_CHARS,
+	MAX_PROJECT_MEMORY_CHARS,
+	PERSONAL_MEMORY_KINDS,
+	PROJECT_MEMORY_MODES,
+} from "@my-agent/workflow-ui-protocol";
 import type {
 	CommandResult,
 	DraftKeyWire,
 	GuiCommand,
 	GuiInteractionAnswer,
 	JobSummary,
+	PersonalMemoryKind,
+	PersonalMemoryView,
 	ProjectApplyCommandWire,
 	ProjectFragmentWire,
+	ProjectMemoryCommand,
+	ProjectMemoryEntry,
+	ProjectMemoryMode,
+	ProjectMemorySnapshot,
 	ProjectTaskWire,
 	RuntimeScope,
 	SessionKey,
@@ -52,7 +64,7 @@ import {
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 import { escapeHtml as esc, renderMarkdown } from "./markdown";
 
-type PanelId = "project" | "sidechat" | "trace" | "runtime" | "jobs";
+type PanelId = "project" | "memory" | "sidechat" | "trace" | "runtime" | "jobs";
 
 interface TaskReadingPosition {
 	filter: string | undefined;
@@ -137,6 +149,17 @@ const expandedTaskGroups = new Set<string>();
 let taskForm: TaskForm | undefined;
 let projectSaving = false;
 let projectFeedback: { text: string; error?: boolean } | undefined;
+let memory: ProjectMemorySnapshot | undefined;
+let memoryPending = false;
+let memoryFeedback: { text: string; error?: boolean } | undefined;
+let memoryDraft = "";
+let memoryEditingId: string | undefined;
+let memoryView: "project" | "personal" = "project";
+let personalMemory: PersonalMemoryView | undefined;
+let personalRequestId: string | undefined;
+let personalFeedback: { text: string; error?: boolean } | undefined;
+let personalConsentId: string | undefined;
+const personalDrafts: Partial<Record<PersonalMemoryKind, { text: string; revision: string }>> = {};
 let searchQuery = "";
 let searchOpen = false;
 let searchSession: SessionKey | undefined;
@@ -297,6 +320,15 @@ function receive(raw: unknown): void {
 		const eventType = event.type;
 		const next = applyEvent(state, event);
 		const changed = next !== state;
+		const becameIdle = state.runtime?.status !== "idle" && next.runtime?.status === "idle";
+		const modelChanged =
+			next.runtime?.model?.provider !== state.runtime?.model?.provider ||
+			next.runtime?.model?.id !== state.runtime?.model?.id;
+		const memoryContextChanged =
+			next.runtime?.scope.generation !== state.runtime?.scope.generation ||
+			next.projectId !== state.projectId ||
+			next.runtime?.scope.presetId !== state.runtime?.scope.presetId ||
+			next.epoch !== state.epoch;
 		const recovered = !!replay && changed && (event.type === "snapshot" || next.cursor >= replay.through);
 		if (recovered) finishReplay();
 		const transcriptChanged = next.transcript !== state.transcript;
@@ -306,6 +338,21 @@ function receive(raw: unknown): void {
 			stoppingJobs.clear();
 			hasNewMessages = false;
 			if (activePanel === "jobs") activePanel = undefined;
+		}
+		if (next.projectId !== state.projectId) {
+			memory = undefined;
+			memoryPending = false;
+			memoryFeedback = undefined;
+			memoryDraft = "";
+			memoryEditingId = undefined;
+		}
+		if (memoryContextChanged) {
+			personalMemory = undefined;
+			personalRequestId = undefined;
+			personalFeedback = undefined;
+			personalConsentId = undefined;
+			if (next.runtime?.scope.presetId !== state.runtime?.scope.presetId && personalDrafts.soul)
+				delete personalDrafts.soul;
 		}
 		state = next;
 		if (!changed) return;
@@ -318,9 +365,16 @@ function receive(raw: unknown): void {
 		if (eventType === "snapshot") {
 			workspaceRefreshNeeded = true;
 			if (canSend()) hydrateSnapshot();
+			if (activePanel === "memory" && canSend()) refreshMemoryPanel();
 			syncDraftFromServer();
 		}
-		if (eventType === "runtime") syncDraftFromServer();
+		if (eventType === "runtime") {
+			syncDraftFromServer();
+			if (activePanel === "memory" && canSend()) {
+				if (memoryView === "personal" && (memoryContextChanged || modelChanged)) void requestPersonalMemory();
+				else if (becameIdle) void requestMemory();
+			}
+		}
 		if (eventType === "ui" && !draftDirty) syncDraftFromServer();
 		if (!recovered && (event.type === "transcript.delta" || event.type === "transcript.append")) {
 			if (!transcriptChanged) return;
@@ -338,6 +392,7 @@ function receive(raw: unknown): void {
 		} else {
 			delete appRoot.dataset.readonly;
 			if (workspaceRefreshNeeded) hydrateSnapshot();
+			if (activePanel === "memory" && state.projectId) refreshMemoryPanel();
 			if (draftDirty) scheduleDraftSave();
 		}
 		render();
@@ -400,6 +455,7 @@ function send(command: unknown): boolean {
 function handleResult(result: CommandResult): void {
 	pendingResults.get(result.commandId)?.(result);
 	pendingResults.delete(result.commandId);
+	if (result.commandId.startsWith("memory-") || result.commandId.startsWith("personal-")) return;
 	if (projectReader && result.commandId === projectReader) {
 		projectReader = undefined;
 		if (result.ok) {
@@ -1240,6 +1296,7 @@ function renderSkills(): string {
 function panelTabs(inPanel = false): string {
 	const tabs: [PanelId, string][] = [
 		["project", "项目"],
+		["memory", "记忆"],
 		["sidechat", "聊天窗"],
 		["runtime", "运行时"],
 		["trace", "轨迹"],
@@ -1261,6 +1318,8 @@ function renderPanel(): string {
 
 function panelContent(): string {
 	switch (activePanel) {
+		case "memory":
+			return renderMemoryPanel();
 		case "jobs":
 			return renderJobLog();
 		case "sidechat":
@@ -1272,6 +1331,104 @@ function panelContent(): string {
 		default:
 			return renderProjectPanel();
 	}
+}
+
+const memoryModes: Record<ProjectMemoryMode, [label: string, description: string]> = {
+	manual: ["仅手动", "只有你手动保存的内容才会进入项目记忆。"],
+	review: ["先审后存", "Agent 的建议进入待审列表，由你决定是否保存。"],
+	auto: ["自动保存", "Agent 的新建议直接保存，你可以查看、修改或移除。"],
+};
+
+function renderMemoryEntries(entries: ProjectMemoryEntry[], pending: boolean, disabled: string): string {
+	if (!entries.length) return `<p class="empty">${pending ? "没有待审的建议。" : "还没有已保存的项目记忆。"}</p>`;
+	return `<ul class="project-tasks">${entries
+		.map(entry => {
+			const id = esc(entry.id);
+			const actions = pending
+				? `<button data-memory-action="approve" data-memory-id="${id}" ${disabled}>保存建议</button>
+				<button data-memory-action="reject" data-memory-id="${id}" ${disabled}>忽略建议</button>`
+				: `<button data-memory-action="edit" data-memory-id="${id}" ${disabled}>编辑</button>
+				<button data-memory-action="forget" data-memory-id="${id}" ${disabled}>移除</button>`;
+			const source = entry.source ? `Agent 建议 · 会话 ${esc(entry.source.sessionId.slice(0, 12))}` : "手动保存";
+			return `<li class="project-task"><p class="task-description">${esc(entry.text)}</p><p class="task-meta">${source}</p>
+				<div class="project-actions">${actions}</div></li>`;
+		})
+		.join("")}</ul>`;
+}
+
+function renderMemoryPanel(): string {
+	const tabs = `<div class="project-actions" aria-label="记忆范围">
+		<button data-memory-view="project" aria-pressed="${memoryView === "project"}">项目记忆</button>
+		<button data-memory-view="personal" aria-pressed="${memoryView === "personal"}">个人与人设</button>
+	</div>`;
+	return tabs + (memoryView === "project" ? renderProjectMemory() : renderPersonalMemory());
+}
+
+function renderProjectMemory(): string {
+	const disabled = !canSend() || memoryPending ? "disabled" : "";
+	const feedback = memoryFeedback
+		? `<p role="${memoryFeedback.error ? "alert" : "status"}" class="task-meta">${esc(memoryFeedback.text)}</p>`
+		: "";
+	const controls = `<div class="project-actions">
+		<button id="reload-memory" ${disabled}>重新读取</button>
+		${memory?.entries.length ? `<button id="export-project-memory" ${disabled}>下载 MEMORY.md</button>` : ""}
+		${memoryPending ? '<span role="status" class="task-meta">正在读取或保存…</span>' : ""}
+	</div>${feedback}`;
+	if (!memory) return controls;
+	const options = PROJECT_MEMORY_MODES.map(
+		mode => `<option value="${mode}" ${memory?.mode === mode ? "selected" : ""}>${memoryModes[mode][0]}</option>`,
+	).join("");
+	return `${controls}
+		<label for="memory-mode">写入模式</label>
+		<select id="memory-mode" ${disabled}>${options}</select>
+		<p class="task-meta">${memoryModes[memory.mode][1]} 项目记忆保存在本机。</p>
+		<form id="memory-form" class="task-form">
+			<fieldset ${disabled}>
+				<label for="memory-draft">${memoryEditingId ? "编辑记忆" : "手动添加记忆"}</label>
+				<textarea id="memory-draft" rows="3" maxlength="${MAX_PROJECT_MEMORY_CHARS}" required>${esc(memoryDraft)}</textarea>
+			</fieldset>
+			<div class="project-actions"><button type="submit" ${disabled}>保存记忆</button>
+				${memoryEditingId ? `<button type="button" id="cancel-memory-edit" ${disabled}>取消编辑</button>` : ""}</div>
+		</form>
+		<h3>待审建议</h3>
+		${renderMemoryEntries(memory.pending, true, disabled)}
+		<h3>已保存</h3>
+		${renderMemoryEntries(memory.entries, false, disabled)}`;
+}
+
+function renderPersonalMemory(): string {
+	const disabled = !canSend() || personalRequestId ? "disabled" : "";
+	const feedback = personalFeedback
+		? `<p role="${personalFeedback.error ? "alert" : "status"}" class="task-meta">${esc(personalFeedback.text)}</p>`
+		: "";
+	const controls = `<div class="project-actions"><button id="reload-personal" ${disabled}>重新读取</button></div>${feedback}`;
+	if (!personalMemory) return controls;
+	const destination = personalMemory.destination;
+	const access = destination
+		? `<p class="task-meta">当前模型服务 · ${esc(destination.label)} · ${esc(destination.modelId)} · ${esc(destination.endpoint)}</p>
+			${
+				personalConsentId === destination.id
+					? `<p>允许向这个模型服务发送 USER.md 和当前预设的 SOUL.md，用于接下来的聊天？这会替换之前对其他服务的授权。</p>
+					<div class="project-actions"><button id="personal-enable" ${disabled}>确认允许</button><button id="personal-cancel">取消</button></div>`
+					: `<div class="project-actions">${
+							destination.allowed
+								? `<button id="personal-revoke" ${disabled}>撤回当前模型授权</button>`
+								: `<button id="personal-confirm" ${disabled}>允许当前模型使用</button>`
+						}</div>`
+			}`
+		: '<p class="task-meta">这个模型连接暂不支持个人记忆授权。</p>';
+	return `${controls}<p class="task-meta">文件保存在本机。你确认模型服务后，聊天窗才会发送这两份设置。</p>
+		${access}
+		${PERSONAL_MEMORY_KINDS.map(kind => {
+			const label = kind === "user" ? "USER.md · 跨项目的用户偏好" : "SOUL.md · 当前预设的人设";
+			const value = personalDrafts[kind]?.text ?? personalMemory?.[kind].text ?? "";
+			return `<form class="task-form" data-personal-form="${kind}">
+				<fieldset ${disabled}><label for="personal-${kind}">${label}</label>
+				<textarea id="personal-${kind}" data-personal-draft="${kind}" rows="4" maxlength="${MAX_PERSONAL_MEMORY_CHARS}">${esc(value)}</textarea></fieldset>
+				<div class="project-actions"><button type="submit" ${disabled}>保存 ${kind === "user" ? "用户偏好" : "人设"}</button>
+					${personalDrafts[kind] ? `<button type="button" data-personal-reset="${kind}" ${disabled}>放弃草稿</button>` : ""}</div>
+			</form>`;
+		}).join("")}`;
 }
 
 function renderProjectPanel(): string {
@@ -1826,6 +1983,169 @@ function awaitCommand(command: GuiCommand, timeoutMs = 20_000): Promise<CommandR
 	return result;
 }
 
+async function requestMemory(command?: ProjectMemoryCommand): Promise<void> {
+	const projectId = state.projectId;
+	const revision = memory?.revision;
+	if (!projectId || !canSend() || memoryPending || (command && revision === undefined)) return;
+	const target = { kind: "workspace", projectId };
+	memoryPending = true;
+	memoryFeedback = undefined;
+	render();
+	const reply = await awaitCommand(
+		manualCommand(
+			command
+				? { type: "memory.apply", target, command, expectedRevision: revision }
+				: { type: "memory.read", target },
+			"memory-",
+		),
+	);
+	if (projectId !== state.projectId) return;
+	memoryPending = false;
+	if (!reply?.ok || !reply.data?.memory) {
+		memoryFeedback = { error: true, text: reply?.message ?? "未收到项目记忆结果，请重新读取。" };
+		render();
+		return;
+	}
+	memory = reply.data.memory as ProjectMemorySnapshot;
+	if (command?.type === "save" || command?.type === "edit") {
+		memoryDraft = "";
+		memoryEditingId = undefined;
+	}
+	if (memoryEditingId && !memory.entries.some(entry => entry.id === memoryEditingId)) {
+		memoryEditingId = undefined;
+		memoryDraft = "";
+	}
+	if (command?.type === "setMode") memoryFeedback = { text: `已切换为${memoryModes[memory.mode][0]}。` };
+	render();
+}
+
+function refreshMemoryPanel(): void {
+	if (memoryView === "personal") void requestPersonalMemory();
+	else void requestMemory();
+}
+
+type PersonalChange =
+	| { type: "personal.save"; document: PersonalMemoryKind; text: string; revision: string }
+	| { type: "personal.access"; destinationId: string; allow: boolean };
+
+async function requestPersonalMemory(change?: PersonalChange): Promise<void> {
+	const target = state.runtime?.scope;
+	if (!target || !canSend() || personalRequestId) return;
+	const request = manualCommand({ type: "personal.read", ...change, target }, "personal-");
+	personalRequestId = request.commandId;
+	if (change) personalFeedback = undefined;
+	render();
+	const reply = await awaitCommand(request);
+	if (personalRequestId !== request.commandId) return;
+	personalRequestId = undefined;
+	if (!reply?.ok || !reply.data?.personal) {
+		personalFeedback = { error: true, text: reply?.message ?? "未收到个人记忆结果，请重新读取。" };
+	} else {
+		personalMemory = reply.data.personal as PersonalMemoryView;
+		if (change?.type === "personal.save") {
+			delete personalDrafts[change.document];
+			personalFeedback = { text: "已保存到本机。" };
+		} else if (change?.type === "personal.access") {
+			personalConsentId = undefined;
+			personalFeedback = { text: change.allow ? "已允许当前模型服务使用。" : "已撤回当前模型服务的使用授权。" };
+		}
+	}
+	render();
+}
+
+function bindPersonalMemoryPanel(): void {
+	appRoot.querySelector("#reload-personal")?.addEventListener("click", () => void requestPersonalMemory());
+	appRoot.querySelector("#personal-confirm")?.addEventListener("click", () => {
+		personalConsentId = personalMemory?.destination?.id;
+		render();
+	});
+	appRoot.querySelector("#personal-cancel")?.addEventListener("click", () => {
+		personalConsentId = undefined;
+		render();
+	});
+	appRoot.querySelector("#personal-enable")?.addEventListener("click", () => {
+		if (personalConsentId)
+			void requestPersonalMemory({ type: "personal.access", destinationId: personalConsentId, allow: true });
+	});
+	appRoot.querySelector("#personal-revoke")?.addEventListener("click", () => {
+		const destinationId = personalMemory?.destination?.id;
+		if (destinationId) void requestPersonalMemory({ type: "personal.access", destinationId, allow: false });
+	});
+	for (const kind of PERSONAL_MEMORY_KINDS) {
+		appRoot.querySelector(`[data-personal-form="${kind}"]`)?.addEventListener("submit", event => {
+			event.preventDefault();
+			const draft = personalDrafts[kind];
+			if (!composing && draft) void requestPersonalMemory({ type: "personal.save", document: kind, ...draft });
+		});
+		appRoot.querySelector(`[data-personal-reset="${kind}"]`)?.addEventListener("click", () => {
+			delete personalDrafts[kind];
+			render();
+		});
+	}
+}
+
+function bindMemoryPanel(): void {
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-memory-view]")) {
+		button.addEventListener("click", () => {
+			memoryView = button.dataset.memoryView === "personal" ? "personal" : "project";
+			personalConsentId = undefined;
+			refreshMemoryPanel();
+			render();
+		});
+	}
+	if (memoryView === "personal") {
+		bindPersonalMemoryPanel();
+		return;
+	}
+	appRoot.querySelector("#reload-memory")?.addEventListener("click", () => void requestMemory());
+	appRoot.querySelector("#export-project-memory")?.addEventListener("click", () => {
+		if (!memory?.entries.length) return;
+		const markdown =
+			["# 项目记忆", ...memory.entries.map(entry => `- ${entry.text.replace(/\r?\n/g, "\n  ")}`)].join("\n\n") +
+			"\n";
+		const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = "MEMORY.md";
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	});
+	const modeSelect = appRoot.querySelector<HTMLSelectElement>("#memory-mode");
+	modeSelect?.addEventListener("change", () => {
+		const mode = PROJECT_MEMORY_MODES.find(value => value === modeSelect.value);
+		if (mode) void requestMemory({ type: "setMode", mode });
+	});
+	appRoot.querySelector("#memory-form")?.addEventListener("submit", event => {
+		event.preventDefault();
+		if (composing) return;
+		const text = memoryDraft.trim();
+		if (text)
+			void requestMemory(memoryEditingId ? { type: "edit", id: memoryEditingId, text } : { type: "save", text });
+	});
+	appRoot.querySelector("#cancel-memory-edit")?.addEventListener("click", () => {
+		memoryDraft = "";
+		memoryEditingId = undefined;
+		render();
+	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-memory-action]")) {
+		button.addEventListener("click", () => {
+			const { memoryId: id, memoryAction: action } = button.dataset;
+			if (!id) return;
+			if (action === "edit") {
+				const entry = memory?.entries.find(item => item.id === id);
+				if (!entry) return;
+				memoryDraft = entry.text;
+				memoryEditingId = id;
+				render();
+				appRoot.querySelector<HTMLElement>("#memory-draft")?.focus();
+			} else if (action === "approve" || action === "reject" || action === "forget") {
+				if (action === "forget" && !window.confirm("移除这条项目记忆？")) return;
+				void requestMemory({ type: action, id });
+			}
+		});
+	}
+}
+
 async function readJobLog(id: string, opener = `job-log-${id}`): Promise<void> {
 	const projectId = state.projectId;
 	if (!projectId || !canSend()) return;
@@ -2312,10 +2632,17 @@ function bind(): void {
 	const sideView = sideInput ? sideChatView() : undefined;
 	if (sideInput) sideInput.value = sideView?.draft ?? "";
 	for (const field of appRoot.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-		"#side-input, .interaction input.free-answer",
+		"#side-input, #memory-draft, [data-personal-draft], .interaction input.free-answer",
 	)) {
 		const save = () => {
-			if (field.dataset.request) answerDrafts.set(field.dataset.request, field.value);
+			const kind = PERSONAL_MEMORY_KINDS.find(value => value === field.dataset.personalDraft);
+			if (field.id === "memory-draft") memoryDraft = field.value;
+			else if (kind && personalMemory)
+				personalDrafts[kind] = {
+					text: field.value,
+					revision: personalDrafts[kind]?.revision ?? personalMemory[kind].revision,
+				};
+			else if (field.dataset.request) answerDrafts.set(field.dataset.request, field.value);
 			else if (sideView) sideView.draft = field.value;
 		};
 		field.addEventListener("input", save);
@@ -2458,10 +2785,12 @@ function bind(): void {
 			if (!button.closest(".project-panel")) panelOpener = button.id;
 			activePanel = panel;
 			if (activePanel === "trace" && !traceList.length) void loadTraces();
+			if (activePanel === "memory") refreshMemoryPanel();
 			render();
 			appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
 		});
 	}
+	if (activePanel === "memory") bindMemoryPanel();
 	appRoot.querySelector("#close-panel")?.addEventListener("click", closePanel);
 	appRoot.querySelector("#project-capsule")?.addEventListener("click", () => {
 		cancelTaskFragmentRead();

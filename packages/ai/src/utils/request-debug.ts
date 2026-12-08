@@ -1,9 +1,11 @@
 import { Buffer } from "node:buffer";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs/promises";
 
 const REQUEST_DEBUG_ENV = "PI_REQ_DEBUG";
 const textEncoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const debugSuppressed = new AsyncLocalStorage<boolean>();
 
 let nextSessionId = 1;
 
@@ -50,7 +52,12 @@ function isRequestDebugEnvEnabled(): boolean {
 }
 
 export function isRequestDebugEnabled(): boolean {
-	return isRequestDebugEnvEnabled();
+	return !debugSuppressed.getStore() && isRequestDebugEnvEnabled();
+}
+
+/** Keep request and response dumps disabled for this private request only. */
+export function withoutRequestDebug<T>(run: () => T): T {
+	return debugSuppressed.run(true, run);
 }
 
 export async function createRequestDebugSession(payload: RequestDebugPayload): Promise<RequestDebugSession> {

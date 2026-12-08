@@ -6,6 +6,9 @@
  * bundle. Runtime state stays in opaque ids; payloads never carry credentials.
  */
 
+import type { ProjectMemoryCommand } from "./project-memory";
+import type { PersonalMemoryKind } from "./personal-memory";
+
 export const GUI_PROTOCOL_VERSION = 1;
 export const GUI_LOOPBACK_HOST = "127.0.0.1";
 /** The browser never receives an API key or a model credential object. */
@@ -394,6 +397,8 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "traces.compare"; target: WorkspaceScope; left: string; right: string }
 		| { type: "project.read"; target: WorkspaceScope }
 		| { type: "project.apply"; target: WorkspaceScope; expectedRevision: number; command: ProjectApplyCommandWire }
+		| { type: "memory.read"; target: WorkspaceScope }
+		| { type: "memory.apply"; target: WorkspaceScope; expectedRevision: number; command: ProjectMemoryCommand }
 		| { type: "ui.read"; target: WorkspaceScope }
 		| { type: "ui.save"; target: WorkspaceScope; expectedRevision: number; update: UiStateUpdateWire }
 		| { type: "jobs.list"; target: WorkspaceScope }
@@ -415,6 +420,9 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "sidechat.submit"; target: RuntimeScope; channelId: string; prompt: string }
 		| { type: "sidechat.stop"; target: RuntimeScope; channelId: string }
 		| { type: "sidechat.work"; target: RuntimeScope; channelId: string }
+		| { type: "personal.read"; target: RuntimeScope }
+		| { type: "personal.save"; target: RuntimeScope; document: PersonalMemoryKind; text: string; revision: string }
+		| { type: "personal.access"; target: RuntimeScope; destinationId: string; allow: boolean }
 	);
 
 export type GuiCommandType = GuiCommand["type"];

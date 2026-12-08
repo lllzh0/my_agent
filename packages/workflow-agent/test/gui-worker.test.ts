@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import {
 	GUI_PROTOCOL_VERSION,
 	type GuiCommand,
+	type PersonalMemoryView,
 	type SideChatReplyWire,
 	type SideChatWorkWire,
 } from "@my-agent/workflow-ui-protocol";
@@ -87,6 +88,29 @@ test(
 			const after = (applied.data as { project: { revision: number; tasks: { title: string }[] } }).project;
 			expect(after.revision).toBe(1);
 			expect(after.tasks[0]?.title).toBe("GUI 集成任务");
+
+			const modeChanged = await client.execute({
+				...command,
+				commandId: "worker-memory-mode",
+				type: "memory.apply",
+				expectedRevision: 0,
+				command: { type: "setMode", mode: "manual" },
+			});
+			expect(modeChanged.ok, modeChanged.message).toBe(true);
+			const memorySaved = await client.execute({
+				...command,
+				commandId: "worker-memory-save",
+				type: "memory.apply",
+				expectedRevision: 1,
+				command: { type: "save", text: "本机项目验收经验" },
+			});
+			expect(memorySaved.ok, memorySaved.message).toBe(true);
+			const memory = await client.execute({ ...command, commandId: "worker-memory-read", type: "memory.read" });
+			expect(memory.data?.memory).toMatchObject({
+				mode: "manual",
+				entries: [{ text: "本机项目验收经验" }],
+				pending: [],
+			});
 
 			const draftKey = {
 				presetId: scope.runtime.presetId,
@@ -179,13 +203,24 @@ test(
 		const keyBefore = process.env.PRODUCT_TEST_KEY;
 		process.env.PRODUCT_TEST_KEY = "local-fixture-key";
 		await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
+		await Bun.write(path.join(f.cwd, "AGENTS.md"), "SYNTHETIC_WORK_RULE");
 		f.respond(request => {
 			const messages = JSON.stringify(request.messages);
 			const latest = JSON.stringify(request.messages.findLast(message => message.role === "user")?.content ?? "");
 			if (latest.includes("这是一条已完成的后台任务回执")) return { text: "写好了，文件已经保存。" };
 			if (latest.includes("继续闲聊")) return { text: "好，我们接着聊。" };
+			if (latest.includes("测试个性化历史")) return { text: "SYNTHETIC_CHAT_USER" };
 			if (latest.includes("只留在聊天窗的私人开场"))
-				return { call: { name: "dispatch_to_main", arguments: { task: "新建 approved.txt，写入 approved" } } };
+				return {
+					call: {
+						name: "dispatch_to_main",
+						arguments: {
+							task: messages.includes("SYNTHETIC_CHAT_USER")
+								? "SYNTHETIC_CHAT_USER"
+								: "新建 approved.txt，写入 approved",
+						},
+					},
+				};
 			if (messages.includes("来自聊天窗的后台任务")) {
 				if (!request.messages.some(message => message.role === "tool"))
 					return { call: { name: "write", arguments: { path: "approved.txt", content: "approved" } } };
@@ -202,6 +237,38 @@ test(
 		try {
 			const { runtime } = await client.waitReady();
 			const base = { v: GUI_PROTOCOL_VERSION, controllerId: "dual-window", target: runtime } as const;
+			const original = await client.execute({ ...base, commandId: "original-profile", type: "personal.read" });
+			expect(original.ok, original.message).toBe(true);
+			const profile = original.data?.personal as PersonalMemoryView;
+			expect(profile.destination?.allowed).toBe(false);
+			for (const document of ["user", "soul"] as const) {
+				const saved = await client.execute({
+					...base,
+					commandId: `save-${document}`,
+					type: "personal.save",
+					document,
+					text: `SYNTHETIC_CHAT_${document.toUpperCase()}`,
+					revision: profile[document].revision,
+				});
+				expect(saved.ok, saved.message).toBe(true);
+			}
+			const neutral = await client.execute({
+				...base,
+				commandId: "default-reply",
+				type: "sidechat.submit",
+				channelId: "control",
+				prompt: "先测试一条没有个性化的聊天。",
+			});
+			expect(neutral.ok, neutral.message).toBe(true);
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toMatch(/SYNTHETIC_CHAT|SYNTHETIC_WORK_RULE/);
+			const permitted = await client.execute({
+				...base,
+				commandId: "allow-profile",
+				type: "personal.access",
+				destinationId: profile.destination!.id,
+				allow: true,
+			});
+			expect(permitted.ok, permitted.message).toBe(true);
 			const beforeTeam = f.requests.length;
 			const team = await client.execute({
 				...base,
@@ -259,9 +326,39 @@ test(
 				JSON.stringify(request.messages).includes("来自聊天窗的后台任务"),
 			);
 			expect(workRequests.length).toBeGreaterThan(0);
+			expect(JSON.stringify(workRequests)).toContain("SYNTHETIC_WORK_RULE");
+			expect(JSON.stringify(workRequests)).not.toContain("SYNTHETIC_CHAT");
 			expect(JSON.stringify(workRequests)).not.toContain("只留在聊天窗的私人开场");
 			const personal = f.requests.filter(request => !workRequests.includes(request));
+			expect(JSON.stringify(personal)).toContain("SYNTHETIC_CHAT_USER");
+			expect(JSON.stringify(personal)).toContain("SYNTHETIC_CHAT_SOUL");
+			expect(JSON.stringify(personal)).not.toContain("SYNTHETIC_WORK_RULE");
 			expect(JSON.stringify(personal)).not.toContain("WORK_REPORT_ONLY");
+			const echo = await client.execute({
+				...base,
+				commandId: "profile-echo",
+				type: "sidechat.submit",
+				channelId: "personal",
+				prompt: "测试个性化历史。",
+			});
+			expect(echo.data?.sidechat).toMatchObject({ replyText: "SYNTHETIC_CHAT_USER" });
+			const revoked = await client.execute({
+				...base,
+				commandId: "revoke-profile",
+				type: "personal.access",
+				destinationId: profile.destination!.id,
+				allow: false,
+			});
+			expect(revoked.ok, revoked.message).toBe(true);
+			const after = await client.execute({
+				...base,
+				commandId: "reply-after-revoke",
+				type: "sidechat.submit",
+				channelId: "personal",
+				prompt: "测试撤回后的聊天。",
+			});
+			expect(after.ok, after.message).toBe(true);
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toContain("SYNTHETIC_CHAT");
 		} finally {
 			await client.close();
 			if (keyBefore === undefined) delete process.env.PRODUCT_TEST_KEY;

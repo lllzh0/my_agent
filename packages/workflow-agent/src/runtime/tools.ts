@@ -6,9 +6,10 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { ClientBridge } from "@oh-my-pi/pi-coding-agent/session/client-bridge";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent/sdk";
 import { Type } from "@oh-my-pi/omptype/typebox";
+import { MAX_PROJECT_MEMORY_CHARS } from "@my-agent/workflow-ui-protocol";
 import { toolWireSchema } from "@oh-my-pi/pi-ai";
 import { TemporaryTools } from "./temporary-tools";
-import { TOOL_ACCESS_NAME } from "./tool-catalog";
+import { PROJECT_MEMORY_TOOL, TOOL_ACCESS_NAME } from "./tool-catalog";
 import requestToolDescription from "../prompts/tool-request-tool.md" with { type: "text" };
 import requestSkillDescription from "../prompts/tool-request-skill.md" with { type: "text" };
 import requestMcpDescription from "../prompts/tool-request-mcp.md" with { type: "text" };
@@ -33,6 +34,7 @@ import { Search } from "../search/search";
 import { Text } from "@oh-my-pi/pi-tui";
 import { formatCommandOutput, formatCommandResult, type CommandResultDetails } from "../tui/command-result";
 import { formatPreviewText } from "../tui/operation-preview";
+import memoryDescription from "../prompts/tool-project-memory.md" with { type: "text" };
 
 export const result = (value: unknown) => ({
 	content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
@@ -109,6 +111,34 @@ export function productTools(state: RunState, context: ToolSession, includeCodeM
 			}
 		});
 	};
+	if (state.ui)
+		pi.registerTool({
+			name: PROJECT_MEMORY_TOOL,
+			label: "本机项目记忆",
+			description: memoryDescription,
+			parameters: Type.Object({
+				operation: Type.Union([Type.Literal("search"), Type.Literal("suggest")]),
+				query: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
+				text: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROJECT_MEMORY_CHARS })),
+			}),
+			async execute(_id, input, signal) {
+				const memory = state.projectMemory;
+				if (input.operation === "search") {
+					if (!input.query?.trim()) throw new Error("搜索项目记忆需要关键词");
+					return result(await memory.recall(input.query));
+				}
+				if (!input.text?.trim()) throw new Error("请提供要建议保存的项目经验");
+				const source = { sessionId: state.sessionId, presetId: state.preset?.id ?? "legacy" };
+				const revision = policy.revision;
+				const checkWrite = () => {
+					signal?.throwIfAborted();
+					policy.assertCurrent(revision);
+					policy.checkMode({ tool: PROJECT_MEMORY_TOOL, kind: "write", target: memory.file });
+				};
+				checkWrite();
+				return result({ status: await memory.suggest(input.text, source, checkWrite, signal) });
+			},
+		});
 	pi.registerTool({
 		name: "mcp_list",
 		label: "MCP 服务与工具",

@@ -10,6 +10,9 @@ import {
 	type UiStateUpdateWire,
 } from "./protocol";
 
+import { MAX_PROJECT_MEMORY_CHARS, PROJECT_MEMORY_MODES } from "./project-memory";
+import { MAX_PERSONAL_MEMORY_CHARS, PERSONAL_MEMORY_KINDS } from "./personal-memory";
+
 const MAX_ID_CHARS = 200;
 const MAX_MESSAGE_CHARS = 100_000;
 const MAX_PROMPT_CHARS = 20_000;
@@ -186,6 +189,7 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 		case "resources.read":
 		case "traces.list":
 		case "project.read":
+		case "memory.read":
 		case "ui.read":
 		case "jobs.list":
 		case "sessions.new":
@@ -195,6 +199,11 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "workspace");
 			requireNonNegativeInteger(input, "expectedRevision", "");
 			parseProjectApplyCommand(input.command);
+			break;
+		case "memory.apply":
+			requireTarget(input, "workspace");
+			requireNonNegativeInteger(input, "expectedRevision", "");
+			validateProjectMemoryCommand(input.command);
 			break;
 		case "ui.save":
 			requireTarget(input, "workspace");
@@ -266,6 +275,7 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireString(input, "queueId", "", MAX_ID_CHARS);
 			break;
 		case "chat.stop":
+		case "personal.read":
 		case "goal.read":
 		case "goal.pause":
 		case "goal.drop":
@@ -275,6 +285,24 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "runtime");
 			requireString(input, "requestId", "", MAX_ID_CHARS);
 			requireAnswer(input, "");
+			break;
+		case "personal.save":
+			requireTarget(input, "runtime");
+			requireEnum(input, "document", "", PERSONAL_MEMORY_KINDS);
+			if (
+				typeof input.text !== "string" ||
+				input.text.length > MAX_PERSONAL_MEMORY_CHARS ||
+				input.text.includes("\0")
+			)
+				fail("bad_field", "text", "个人记忆内容超过字数上限或包含无效字符");
+			if (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision))
+				fail("bad_field", "revision", "个人记忆文件版本无效");
+			break;
+		case "personal.access":
+			requireTarget(input, "runtime");
+			requireBoolean(input, "allow", "");
+			if (typeof input.destinationId !== "string" || !/^[a-f0-9]{64}$/.test(input.destinationId))
+				fail("bad_field", "destinationId", "模型服务确认信息无效");
 			break;
 		case "model.select":
 			requireTarget(input, "runtime");
@@ -357,6 +385,35 @@ function requireStringList(value: unknown, path: string): string[] {
 }
 
 /** Project commands cross the wire as user intent only; ids and revisions are validated here. */
+function validateProjectMemoryCommand(value: unknown): void {
+	const field = "command";
+	if (!isObject(value)) fail("bad_field", field, "缺少项目记忆操作");
+	switch (value.type) {
+		case "setMode":
+			requireOnlyKeys(value, ["type", "mode"], field);
+			if (!PROJECT_MEMORY_MODES.some(mode => mode === value.mode))
+				fail("bad_field", "command.mode", "未知的项目记忆模式");
+			break;
+		case "save":
+			requireOnlyKeys(value, ["type", "text"], field);
+			requireString(value, "text", field, MAX_PROJECT_MEMORY_CHARS);
+			break;
+		case "edit":
+			requireOnlyKeys(value, ["type", "id", "text"], field);
+			requireString(value, "id", field, MAX_ID_CHARS);
+			requireString(value, "text", field, MAX_PROJECT_MEMORY_CHARS);
+			break;
+		case "approve":
+		case "reject":
+		case "forget":
+			requireOnlyKeys(value, ["type", "id"], field);
+			requireString(value, "id", field, MAX_ID_CHARS);
+			break;
+		default:
+			fail("bad_field", "command.type", "未知的项目记忆操作");
+	}
+}
+
 export function parseProjectApplyCommand(input: unknown): ProjectApplyCommandWire {
 	if (!isObject(input)) fail("not_object", "command", "项目命令必须是对象");
 	requireNoForbiddenKeys(input, "command");

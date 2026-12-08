@@ -23,6 +23,7 @@ const options = JSON.parse(process.argv[2]) as {
 	preset?: string;
 	prepared?: boolean;
 	light?: boolean;
+	workbench?: boolean;
 	approve?: boolean | "connect";
 	approveTool?: "once" | "run";
 	approveResource?: "once" | "run";
@@ -71,6 +72,16 @@ try {
 	const resourceApprovals: AccessRequest[] = [];
 	const host = await openHost({
 		...options,
+		...(options.workbench
+			? {
+					ui: {
+						async askQuestion() {
+							return { status: "cancelled" as const, reason: "unavailable" as const };
+						},
+						notify() {},
+					},
+				}
+			: {}),
 		approveTool: options.approveTool ? async () => options.approveTool! : undefined,
 		approveResource: options.approveResource
 			? async request => {

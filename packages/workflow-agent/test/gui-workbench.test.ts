@@ -157,6 +157,87 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 	};
 }
 
+test("the memory panel changes the project mode and reviews pending entries by id", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("#open-panel-memory").click();
+	const load = gui.commands.findLast(command => command.type === "memory.read")!;
+	expect(load.target).toEqual({ kind: "workspace", projectId: scope.projectId });
+	const note = { id: "candidate", text: "Use the sample before validating an upgrade.", createdAt: 1 };
+	gui.reply({
+		commandId: load.commandId,
+		ok: true,
+		data: { memory: { mode: "review", revision: 2, entries: [], pending: [note] } },
+	});
+	await Bun.sleep(0);
+	const draft = gui.select<HTMLTextAreaElement>("#memory-draft");
+	gui.dispatch(draft, "compositionstart");
+	draft.value = "本机项目记忆草稿";
+	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
+	expect(gui.select("#memory-draft") === draft).toBe(true);
+	gui.dispatch(draft, "compositionend");
+	expect(gui.select<HTMLTextAreaElement>("#memory-draft").value).toBe("本机项目记忆草稿");
+	const refresh = gui.commands.findLast(command => command.type === "memory.read")!;
+	gui.reply({
+		commandId: refresh.commandId,
+		ok: true,
+		data: {
+			memory: { mode: "review", revision: 2, entries: [], pending: [note] },
+		},
+	});
+	await Bun.sleep(0);
+	const mode = gui.select<HTMLSelectElement>("#memory-mode");
+	mode.querySelector('[value="review"]')!.removeAttribute("selected");
+	mode.querySelector('[value="auto"]')!.setAttribute("selected", "");
+	gui.dispatch(mode, "change");
+	const change = gui.commands.at(-1)!;
+	expect(change).toMatchObject({
+		type: "memory.apply",
+		expectedRevision: 2,
+		command: { type: "setMode", mode: "auto" },
+	});
+	gui.reply({
+		commandId: change.commandId,
+		ok: true,
+		data: { memory: { mode: "auto", revision: 3, entries: [], pending: [note] } },
+	});
+	await Bun.sleep(0);
+	gui.select('[data-memory-action="approve"]').click();
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "memory.apply",
+		expectedRevision: 3,
+		command: { type: "approve", id: "candidate" },
+	});
+});
+
+test("personal memory requires a separate confirmation for the exact displayed model service", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("#open-panel-memory").click();
+	gui.select('[data-memory-view="personal"]').click();
+	const read = gui.commands.findLast(command => command.type === "personal.read")!;
+	const revision = "a".repeat(64);
+	const id = "b".repeat(64);
+	const personal = {
+		user: { text: "中文回答", revision },
+		soul: { text: "", revision },
+		destination: { id, label: "Fixture", modelId: "fixture", endpoint: "https://model.example/v1", allowed: false },
+	};
+	gui.reply({ commandId: read.commandId, ok: true, data: { personal } });
+	await Bun.sleep(0);
+	expect(gui.select<HTMLTextAreaElement>("#personal-user").value).toBe("中文回答");
+	expect(gui.select(".project-panel").textContent).toContain("https://model.example");
+	gui.select("#personal-confirm").click();
+	expect(gui.commands.some(command => command.type === "personal.access")).toBe(false);
+	gui.select("#personal-enable").click();
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "personal.access",
+		target: scope,
+		destinationId: id,
+		allow: true,
+	});
+});
+
 test("Escape closes overlays and leaves composition and approvals alone before stopping the active chat", () => {
 	const gui = workbench();
 	gui.control(true);

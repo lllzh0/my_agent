@@ -6,6 +6,7 @@ import { CaseService } from "../src/collaboration/cases";
 import { runTeamHumanCommand } from "../src/collaboration/human-command";
 import { defaultConfig } from "../src/config/config";
 import { Policy } from "../src/policy/policy";
+import { ProjectMemoryStore } from "../src/project/memory";
 import { closeSessionRuntime, openSessionRuntime } from "../src/runtime/session-state";
 import type { RunState } from "../src/runtime/state";
 
@@ -26,6 +27,7 @@ test("a trusted human can resolve a persistent dispute without granting operatio
 			cwd,
 			config,
 			policy,
+			projectMemory: await ProjectMemoryStore.open(home, cwd),
 			light: false,
 			turn: "turn",
 			resources: { entries: [], systemPrompt: "", instructions: [], skills: [], signature: "" },

@@ -7,10 +7,18 @@ import { randomUUID, createHash } from "node:crypto";
 export const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 
 export async function atomicJson(path: string, value: unknown): Promise<void> {
+	await atomicText(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+export async function atomicText(path: string, text: string): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-	await rename(temporary, path);
+	try {
+		await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
+		await rename(temporary, path);
+	} finally {
+		await fs.rm(temporary, { force: true }).catch(() => {});
+	}
 }
 
 export async function readJson(path: string): Promise<unknown | undefined> {

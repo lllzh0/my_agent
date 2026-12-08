@@ -106,6 +106,10 @@ function fixture(overrides: { allows?: boolean; goal?: boolean; withRuntime?: bo
 			calls.projectApplies.push({ command, expectedRevision });
 			return { ...project, revision: expectedRevision + 1 };
 		},
+		memory: async () => ({ mode: "review", revision: 0, entries: [], pending: [] }),
+		applyMemory: async () => {
+			throw new Error("测试未配置项目记忆写入");
+		},
 		ui: async () => uiState,
 		saveUi: async (update, expectedRevision) => {
 			calls.uiSaves.push({ update, expectedRevision });

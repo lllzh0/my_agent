@@ -5,6 +5,7 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent/sdk";
 import { defaultConfig } from "../src/config/config";
 import { Policy, type Request } from "../src/policy/policy";
+import { ProjectMemoryStore } from "../src/project/memory";
 import { openSessionRuntime, closeSessionRuntime } from "../src/runtime/session-state";
 import { productTools } from "../src/runtime/tools";
 import type { RunState } from "../src/runtime/state";
@@ -35,6 +36,7 @@ export async function toolFixture() {
 		cwd,
 		config,
 		policy,
+		projectMemory: await ProjectMemoryStore.open(home, cwd),
 		light: false,
 		turn: "preview",
 		resources: { entries: [], instructions: [], skills: [], systemPrompt: "", signature: "test" },

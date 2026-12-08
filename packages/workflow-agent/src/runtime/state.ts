@@ -22,6 +22,7 @@ import type { TemporarySkills } from "../skills/temporary";
 import type { TemporaryMcp } from "../mcp/temporary";
 import type { ProductUI } from "../control/interactions";
 import type { Collaboration } from "../collaboration/controller";
+import type { ProjectMemoryStore } from "../project/memory";
 
 export interface RunState {
 	home: string;
@@ -34,6 +35,8 @@ export interface RunState {
 	config: Config;
 	resources: Resources;
 	policy: Policy;
+	projectMemory: ProjectMemoryStore;
+	projectRules?: string;
 	journal: ChangeJournal;
 	workflow: Workflow;
 	research: Research;

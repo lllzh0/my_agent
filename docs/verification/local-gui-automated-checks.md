@@ -18,6 +18,9 @@
 | GUI-10 | 确认轨迹默认关闭；打开后提交两条不同消息，查看列表、详情并对比 | 默认没有记录，列表不显示请求正文，详情显示对应请求，比较结果能指出两次请求的差异；认证信息脱敏、超长内容截断 | 端到端、[轨迹面板服务](../../packages/workflow-agent/test/gui-trace.test.ts)、[模型轨迹](../../packages/workflow-agent/test/model-trace.test.ts) |
 | GUI-11 | 切换模型、权限和计划模式，尝试切换预设或提交不属于当前会话的操作 | 操作经运行时接口验证；过期作用域被拒绝，需在终端切换的预设会明确提示 | [控制器](../../packages/workflow-agent/test/gui-controller.test.ts)、[消息协议](../../packages/workflow-ui-protocol/test/protocol.test.ts) |
 | GUI-12 | 以 1440、1024、768 像素宽度打开工作台并模拟明暗主题 | 页面无横向溢出，切换主题后背景色发生变化；输出截图供查看 | 端到端（浏览器） |
+| GUI-13 | 切换项目记忆写入模式，批准旧建议，刷新后下载 `MEMORY.md` | 新建议按当前模式处理，旧建议等人工决定，下载只包含已保存条目，项目之间隔离 | [项目记忆测试](../../packages/workflow-agent/test/project-memory.test.ts) · [macOS Edge 走查](../workflow-agent-memory.md#验证记录) |
+| GUI-14 | 保存个人偏好和人设，确认模拟模型服务后发起聊天，再在同一聊天分组撤回授权 | 文件留在本机，授权前和撤回后模型请求不含个人记忆。使用个人记忆时，给工作 Agent 的任务说明仍不带个人记忆 | [工作进程测试](../../packages/workflow-agent/test/gui-worker.test.ts) · [本机模型地址校验](../../packages/workflow-agent/test/personal-memory.test.ts) |
+| GUI-15 | 在所选工作区放入 `AGENTS.md` 后启动或恢复工作台 | 工作 Agent 和常规协作成员取得规则，聊天角色和自动权限审核没有这份规则，链接和超限文件会跳过 | [工作区规则测试](../../packages/workflow-agent/test/project-rules.test.ts) |
 
 ## 运行
 
@@ -27,6 +30,7 @@
 bun --no-env-file test packages/workflow-web/test packages/workflow-ui-protocol/test \
   packages/workflow-agent/test/gui-*.test.ts \
   packages/workflow-agent/test/project-store.test.ts \
+  packages/workflow-agent/test/{project-memory,project-rules,personal-memory}.test.ts \
   packages/workflow-agent/test/temporary-skills.test.ts \
   packages/workflow-agent/test/model-trace*.test.ts
 ```

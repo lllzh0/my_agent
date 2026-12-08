@@ -75,6 +75,21 @@ test("rejects the wrong protocol version", () => {
 	);
 });
 
+test("only known project memory modes can be submitted against a workspace revision", () => {
+	const change = {
+		...command({ type: "project.read", target: workspace }),
+		type: "memory.apply",
+		expectedRevision: 3,
+		command: { type: "setMode", mode: "review" },
+	};
+	expect(parseGuiCommand(change).type).toBe("memory.apply");
+	expectProtocolError(() => parseGuiCommand({ ...change, command: { type: "setMode", mode: "random" } }), "bad_field");
+	expectProtocolError(() => parseGuiCommand({ ...change, target: runtime }), "bad_target");
+	expectProtocolError(() =>
+		parseGuiCommand({ ...change, command: { type: "approve", id: "candidate", text: "other" } }),
+	);
+});
+
 test("rejects missing or blank command identity", () => {
 	expectProtocolError(() =>
 		parseGuiCommand({ ...command({ type: "sessions.list", target: workspace }), commandId: "" }),
@@ -82,6 +97,16 @@ test("rejects missing or blank command identity", () => {
 	expectProtocolError(() =>
 		parseGuiCommand({ ...command({ type: "sessions.list", target: workspace }), controllerId: "  " }),
 	);
+});
+
+test("personal memory accepts clearing a file and requires a server-issued destination identity to authorize", () => {
+	const digest = "c".repeat(64);
+	const clear = command({ type: "personal.save", target: runtime, document: "soul", text: "", revision: digest });
+	expect(parseGuiCommand(clear)).toMatchObject({ type: "personal.save", text: "" });
+	const consent = command({ type: "personal.access", target: runtime, destinationId: digest, allow: true });
+	expect(parseGuiCommand(consent)).toMatchObject({ destinationId: digest, allow: true });
+	expectProtocolError(() => parseGuiCommand({ ...consent, destinationId: "https://model.example" }), "bad_field");
+	expectProtocolError(() => parseGuiCommand({ ...consent, target: workspace }), "bad_target");
 });
 
 test("rejects unknown commands instead of guessing", () => {

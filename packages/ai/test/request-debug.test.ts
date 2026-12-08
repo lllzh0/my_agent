@@ -7,6 +7,7 @@ import { stream, streamSimple } from "@oh-my-pi/pi-ai/stream";
 import type { AssistantMessage, FetchImpl, Model, ModelSpec } from "@oh-my-pi/pi-ai/types";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
+import { withoutRequestDebug } from "@oh-my-pi/pi-ai/utils/request-debug";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { removeWithRetries } from "../../utils/src/temp";
 
@@ -91,6 +92,18 @@ async function findDebugFiles(): Promise<{ requestPath: string; responsePath: st
 }
 
 describe("PI_REQ_DEBUG request/response recording", () => {
+	it("suppresses dumps for a private async request without changing subsequent requests", async () => {
+		Bun.env.PI_REQ_DEBUG = "1";
+		const fetch = transportFetch(debugModel(), async () => new Response("fixture only"));
+		await withoutRequestDebug(async () => {
+			await Promise.resolve();
+			await (await fetch("https://example.test/private", { method: "POST", body: "synthetic preference" })).text();
+		});
+		expect(await fs.readdir(tempDir!)).toEqual([]);
+		await (await fetch("https://example.test/public")).text();
+		expect(await fs.readdir(tempDir!)).toContain(path.basename((await findDebugFiles()).requestPath));
+	});
+
 	it("writes nothing when the flag is disabled", async () => {
 		delete Bun.env.PI_REQ_DEBUG;
 		const fetchImpl: FetchImpl = async () => new Response("ok");

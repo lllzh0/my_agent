@@ -607,8 +607,19 @@ macPresetTest(
 			ui.send("\r");
 			await ui.wait(() => ui.screen().includes("预设显示名称"), "name input");
 			ui.send("Mac saved preset\r");
-			await ui.wait(() => ui.screen().includes("编辑预设 edited"), "name changed");
-			ui.send(`${down(10)}\r`);
+			const selected = () =>
+				ui
+					.screen()
+					.match(/❯ ([^│\n]+)/)?.[1]
+					?.trim();
+			await ui.wait(() => selected() === "显示名称", "preset editor returned to its options");
+			for (let moves = 0; selected() !== "预览并保存" && moves < 20; moves++) {
+				const before = selected();
+				ui.send(down(1));
+				await ui.wait(() => !!selected() && selected() !== before, "next preset option selected");
+			}
+			expect(selected()).toBe("预览并保存");
+			ui.send("\r");
 			await ui.wait(() => ui.screen().includes("预设差异"), "save preview");
 			expect(await Bun.file(path.join(f.home, "presets/edited/preset.json")).exists()).toBe(false);
 			ui.send("\x1b");

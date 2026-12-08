@@ -2,6 +2,9 @@
 {{#if collaboration}}
 {{{collaboration}}}
 {{/if}}
+{{#if projectRules}}
+{{{projectRules}}}
+{{/if}}
 {{#if skills.length}}
 <temporarily_available_skills>
 {{#each skills}}

@@ -1,9 +1,13 @@
 import { type } from "@oh-my-pi/omptype";
-import { type AssistantMessage, completeSimple, type Message, type Tool } from "@oh-my-pi/pi-ai";
+import { type AssistantMessage, completeSimple, type FetchImpl, type Message, type Tool } from "@oh-my-pi/pi-ai";
 import { parseEffort } from "@oh-my-pi/pi-tui/thinking";
+import { prompt } from "@oh-my-pi/pi-utils";
+import { withoutRequestDebug } from "@oh-my-pi/pi-ai/utils/request-debug";
+import type { PersonalMemoryProfile } from "@my-agent/workflow-ui-protocol";
 import type { ModelBinding } from "../models/controller";
 import systemPrompt from "../prompts/chat-persona.md" with { type: "text" };
 import dispatchDescription from "../prompts/tool-dispatch-to-main.md" with { type: "text" };
+import personalTemplate from "../prompts/chat-personal-memory.md" with { type: "text" };
 
 const dispatchTool: Tool = {
 	name: "dispatch_to_main",
@@ -11,6 +15,8 @@ const dispatchTool: Tool = {
 	parameters: type({ task: "string" }),
 	strict: true,
 };
+
+type ChatHistoryMessage = Message & { personalDestinationId?: string };
 
 function visibleText(content: AssistantMessage["content"] | string): string {
 	if (typeof content === "string") return content.trim();
@@ -33,9 +39,10 @@ function assistantForHistory(message: AssistantMessage, text: string): Assistant
 	};
 }
 
-function chatHistory(history: readonly Message[]): Message[] {
+function chatHistory(history: readonly ChatHistoryMessage[], destinationId?: string): Message[] {
 	const messages: Message[] = [];
 	for (const message of history) {
+		if (message.personalDestinationId && message.personalDestinationId !== destinationId) continue;
 		if (message.role === "user" && !message.synthetic) {
 			const text = visibleText(message.content);
 			if (text) messages.push({ role: "user", content: text, timestamp: message.timestamp });
@@ -61,29 +68,52 @@ function readDispatch(response: AssistantMessage): string | undefined {
 
 export async function runChatPersona(
 	binding: ModelBinding,
-	input: { history: readonly Message[]; text: string; dispatch?: boolean; signal?: AbortSignal },
-): Promise<{ assistant: AssistantMessage; replyText: string; task?: string }> {
+	input: {
+		history: readonly ChatHistoryMessage[];
+		text: string;
+		dispatch?: boolean;
+		signal?: AbortSignal;
+		authorizedPersonal?: { profile: PersonalMemoryProfile; fetch: FetchImpl; destinationId: string };
+	},
+): Promise<{ assistant: AssistantMessage & { personalDestinationId?: string }; replyText: string; task?: string }> {
 	input.signal?.throwIfAborted();
 	const text = input.text.trim();
 	if (!text) throw new Error("聊天内容不能为空");
-	const messages = chatHistory(input.history);
+	const destinationId = input.authorizedPersonal?.destinationId;
+	const messages = chatHistory(input.history, destinationId);
 	messages.push({ role: "user", content: text, timestamp: Date.now() });
-	const response = await completeSimple(
-		binding.model,
-		{ systemPrompt: [systemPrompt.trim()], messages, tools: input.dispatch ? [dispatchTool] : undefined },
-		{
-			apiKey: binding.apiKey,
-			reasoning: parseEffort(binding.effort),
-			disableReasoning: binding.effort === "off",
-			hideThinkingSummary: true,
-			signal: input.signal,
-		},
-	);
+	const prompts = [systemPrompt.trim()];
+	if (input.authorizedPersonal) {
+		const { user, soul } = input.authorizedPersonal.profile;
+		prompts.push(prompt.render(personalTemplate, { user: user.text, soul: soul.text }));
+	}
+	const complete = () =>
+		completeSimple(
+			binding.model,
+			{ systemPrompt: prompts, messages, tools: input.dispatch ? [dispatchTool] : undefined },
+			{
+				fetch: input.authorizedPersonal?.fetch,
+				apiKey: binding.apiKey,
+				reasoning: parseEffort(binding.effort),
+				disableReasoning: binding.effort === "off",
+				hideThinkingSummary: true,
+				signal: input.signal,
+			},
+		);
+	const response = await (input.authorizedPersonal ? withoutRequestDebug(complete) : complete());
 	input.signal?.throwIfAborted();
 	if (response.stopReason === "aborted") throw new Error("聊天已停止");
 	if (response.stopReason === "error") throw new Error("聊天模型调用失败，请检查模型连接后重试");
 	const task = input.dispatch ? readDispatch(response) : undefined;
+	// A draft task produced with personal context cannot cross into the work Agent.
+	// Only redo the turn when the chat model actually tried to hand off work.
+	if (task && input.authorizedPersonal) return runChatPersona(binding, { ...input, authorizedPersonal: undefined });
 	const replyText = visibleText(response.content);
 	if (!replyText && !task) throw new Error("聊天模型没有给出可显示的回复，也没有给出有效的任务");
-	return { assistant: assistantForHistory(response, replyText), replyText, task };
+	const assistant = assistantForHistory(response, replyText);
+	return {
+		assistant: destinationId ? { ...assistant, personalDestinationId: destinationId } : assistant,
+		replyText,
+		task,
+	};
 }

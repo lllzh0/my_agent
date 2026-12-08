@@ -1,6 +1,8 @@
 /** Product capabilities only. Keep native/extension discovery outside this allowlist. */
 export const TOOL_ACCESS_NAME = "request_tool";
 export const CONTROL_TOOL_NAMES = [TOOL_ACCESS_NAME, "request_skill", "request_mcp"] as const;
+/** Project memory has a user-facing control only in the workbench. */
+export const PROJECT_MEMORY_TOOL = "project_memory";
 
 /** Selectable preset tools; the permission request entry point is registered separately. */
 export const PRODUCT_TOOL_NAMES = [

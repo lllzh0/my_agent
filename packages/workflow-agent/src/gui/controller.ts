@@ -11,6 +11,10 @@ import type {
 	ModelSummaryWire,
 	PendingInteraction,
 	ProjectApplyCommandWire,
+	ProjectMemoryCommand,
+	ProjectMemorySnapshot,
+	PersonalMemoryKind,
+	PersonalMemoryView,
 	ProjectSnapshotWire,
 	ResourceSummary,
 	RuntimeScope,
@@ -52,6 +56,8 @@ export interface WorkspacePort {
 	revokeResource(kind: "tool" | "skill" | "mcp", key: string): Promise<void>;
 	project(): Promise<ProjectSnapshotWire>;
 	applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire>;
+	memory(): Promise<ProjectMemorySnapshot>;
+	applyMemory(command: ProjectMemoryCommand, expectedRevision: number): Promise<ProjectMemorySnapshot>;
 	ui(): Promise<WorkspaceUiStateWire>;
 	saveUi(update: UiStateUpdateWire, expectedRevision: number): Promise<WorkspaceUiStateWire>;
 	models(): ModelSummaryWire[];
@@ -86,6 +92,9 @@ export interface RuntimePort {
 	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire>;
 	sidechatStop(channelId: string): Promise<void>;
 	sidechatWork?(channelId: string): Promise<SideChatWorkWire[]>;
+	personalMemory?(): Promise<PersonalMemoryView>;
+	savePersonalMemory?(document: PersonalMemoryKind, text: string, revision: string): Promise<PersonalMemoryView>;
+	setPersonalMemoryAccess?(destination: string, allow: boolean): Promise<PersonalMemoryView>;
 }
 
 export interface GuiControllerDeps {
@@ -257,6 +266,10 @@ export class GuiController {
 				return {
 					project: await workspace.applyProject(command.command, command.expectedRevision),
 				};
+			case "memory.read":
+				return { memory: await workspace.memory() };
+			case "memory.apply":
+				return { memory: await workspace.applyMemory(command.command, command.expectedRevision) };
 			case "ui.read":
 				return { ui: await workspace.ui() };
 			case "ui.save":
@@ -319,6 +332,15 @@ export class GuiController {
 			case "sidechat.stop":
 				await runtime.sidechatStop(command.channelId);
 				return undefined;
+			case "personal.read":
+				if (!runtime.personalMemory) fail("unsupported", "当前运行不支持个人记忆");
+				return { personal: await runtime.personalMemory() };
+			case "personal.save":
+				if (!runtime.savePersonalMemory) fail("unsupported", "当前运行不支持个人记忆");
+				return { personal: await runtime.savePersonalMemory(command.document, command.text, command.revision) };
+			case "personal.access":
+				if (!runtime.setPersonalMemoryAccess) fail("unsupported", "当前运行不支持个人记忆授权");
+				return { personal: await runtime.setPersonalMemoryAccess(command.destinationId, command.allow) };
 		}
 	}
 }

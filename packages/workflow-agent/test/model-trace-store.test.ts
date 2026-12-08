@@ -9,7 +9,7 @@ import { ModelTraces } from "../src/diagnostics/model-trace";
 // Exercise the public stream decorator with a provider that rebuilds its request.
 // Host tests separately verify real HTTP payloads and streamed model responses.
 test("deep request records stay within the on-disk limit and remain inspectable", async () => {
-	using directory = TempDir.createSync("my-agent-trace-size-");
+	using directory = TempDir.createSync("@my-agent-trace-size-");
 	const traces = new ModelTraces(() => ({ sessionId: "size", stateDir: directory.path() }));
 	const model = getBundledModel("openai", "gpt-4o-mini")!;
 	let payload: unknown = Array(3500).fill(null);
@@ -33,7 +33,7 @@ test("deep request records stay within the on-disk limit and remain inspectable"
 });
 
 test("trace retention prunes only owned records and restarts with recording disabled", async () => {
-	using directory = TempDir.createSync("my-agent-trace-retention-");
+	using directory = TempDir.createSync("@my-agent-trace-retention-");
 	const current = () => ({ sessionId: "retention", stateDir: directory.path() });
 	const traces = new ModelTraces(current);
 	const model = getBundledModel("openai", "gpt-4o-mini")!;

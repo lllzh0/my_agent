@@ -108,6 +108,7 @@ export function nativeRunner(
 							name: run.name,
 							coordinator: run.role === "coordinator",
 							resources: state.resources.systemPrompt,
+							projectRules: state.projectRules,
 						});
 			let startedRequests = 0;
 			let budgetExceeded = false;

@@ -24,6 +24,8 @@ import type {
 	ModelSelection,
 	ModelSummaryWire,
 	ProjectApplyCommandWire,
+	ProjectMemoryCommand,
+	PersonalMemoryKind,
 	ProjectSnapshotWire,
 	QueuedMessage,
 	ResourceSummary,
@@ -49,6 +51,8 @@ import type { ProjectCommand, ProjectSnapshot, UiStateUpdate, WorkspaceUiState }
 import { SideChatService, type SideChatSession } from "./sidechat";
 import { chatReceipt, sameChatScope, type ChatWorkInput, type ChatWorkOutcome } from "./chat-work";
 import { runChatPersona } from "./chat-persona";
+import { savePersonalMemory } from "./personal-memory";
+import { authorizedPersonalMemory, personalMemoryView, setPersonalMemoryAccess } from "./personal-memory-access";
 import { runTeamHumanCommand } from "../collaboration/human-command";
 import { TraceService } from "./trace";
 import { listPresets } from "../presets/store";
@@ -57,6 +61,7 @@ import { ProductActions } from "../control/actions";
 import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
 import { applyApprovalMode } from "../control/permissions";
 import { openHost, type Host } from "../runtime/host";
+import type { ModelBinding } from "../models/controller";
 import { redact } from "../storage";
 import type { PreparedSkill } from "../skills/temporary";
 import { GuiController, type RuntimePort, type WorkspacePort } from "./controller";
@@ -594,6 +599,22 @@ class WorkerRuntime implements RuntimePort {
 	sidechatStop(channelId: string): Promise<void> {
 		return this.#sidechat.stop(this.scope(), channelId);
 	}
+
+	personalMemory() {
+		const { home, models } = this.#host.state;
+		return personalMemoryView(home, this.scope().presetId, models?.rootBinding());
+	}
+
+	async savePersonalMemory(document: PersonalMemoryKind, text: string, revision: string) {
+		await savePersonalMemory(this.#host.state.home, this.scope().presetId, document, text, revision);
+		return this.personalMemory();
+	}
+
+	async setPersonalMemoryAccess(destination: string, allow: boolean) {
+		const { home, models } = this.#host.state;
+		await setPersonalMemoryAccess(home, models?.rootBinding(), destination, allow);
+		return this.personalMemory();
+	}
 }
 
 class WorkerWorkspace implements WorkspacePort {
@@ -896,6 +917,14 @@ class WorkerWorkspace implements WorkspacePort {
 		return snapshot;
 	}
 
+	async memory() {
+		return this.#host.state.projectMemory.read();
+	}
+
+	async applyMemory(command: ProjectMemoryCommand, expectedRevision: number) {
+		return this.#host.state.projectMemory.apply(command, expectedRevision);
+	}
+
 	async ui(): Promise<WorkspaceUiStateWire> {
 		return uiWire(await (await this.#stores()).ui.read());
 	}
@@ -1064,14 +1093,24 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		models.assertSubmissionAllowed();
 		return models.rootBinding();
 	};
+	const chatPersonalMemory = (preset: string, binding: ModelBinding) =>
+		authorizedPersonalMemory(host.state.home, preset, binding).catch(() => {
+			channel.event(workspace.workspaceScope(), "notice", {
+				level: "warning",
+				message: "个人记忆读取失败。聊天继续使用默认设置，可在「记忆 → 个人与人设」查看。",
+			});
+			return undefined;
+		});
 	const sidechat = new SideChatService({
 		session: host.session as unknown as SideChatSession,
 		scope: () => workspace.scope(),
 		dir: projectStore.dir,
 		persona: async ({ text, history, signal }) => {
-			const { assistant, replyText, task } = await runChatPersona(chatModel(), {
+			const binding = chatModel();
+			const { assistant, replyText, task } = await runChatPersona(binding, {
 				text,
 				history: history as readonly Message[],
+				authorizedPersonal: await chatPersonalMemory(workspace.scope().presetId, binding),
 				dispatch:
 					!host.state.light &&
 					host.state.policy.approvalMode !== "full" &&
@@ -1083,10 +1122,12 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		runWork: input => runtime.runChatWork(input),
 		formatWork: async ({ scope, receipt }) => {
 			if (!sameChatScope(scope, workspace.scope())) return receipt;
+			const binding = chatModel();
 			return (
-				await runChatPersona(chatModel(), {
+				await runChatPersona(binding, {
 					text: prompt.render(chatWorkDelivery, { receipt }),
 					history: [],
+					authorizedPersonal: await chatPersonalMemory(scope.presetId, binding),
 					signal: AbortSignal.timeout(15_000),
 				})
 			).replyText;

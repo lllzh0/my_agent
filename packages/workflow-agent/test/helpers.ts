@@ -270,6 +270,7 @@ export async function fixture(homeInsideWorkspace = false) {
 				preset?: string;
 				prepared?: boolean;
 				light?: boolean;
+				workbench?: boolean;
 				collaboration?: boolean;
 				approve?: boolean | "connect";
 				approveTool?: "once" | "run";
