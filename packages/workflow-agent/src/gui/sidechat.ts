@@ -1,9 +1,10 @@
 import * as path from "node:path";
-import type { RuntimeScope, SideChatReplyWire } from "@my-agent/workflow-ui-protocol";
-import { atomicJson } from "../storage";
+import { isChatSoul, type ChatSoul, type RuntimeScope, type SideChatReplyWire } from "@my-agent/workflow-ui-protocol";
+import { atomicJson, readJson } from "../storage";
 import { ProjectCorruptFileError, readJsonDocument } from "../project/files";
 import {
 	ChatWorkQueue,
+	chatGroupKey,
 	sameChatScope,
 	type ChatWorkDelivery,
 	type ChatWorkInput,
@@ -11,9 +12,11 @@ import {
 } from "./chat-work";
 
 export interface SideChatPersonaInput {
+	scope: RuntimeScope;
 	text: string;
 	history: readonly unknown[];
 	signal: AbortSignal;
+	soul: ChatSoul;
 }
 
 export interface SideChatPersonaReply {
@@ -163,6 +166,22 @@ export class SideChatService {
 		return this.#work.list(scope, channelId);
 	}
 
+	#soulFile(scope: RuntimeScope, channelId: string): string {
+		return path.join(this.#dir, "chat-souls", `${chatGroupKey(scope, channelId)}.json`);
+	}
+
+	async soul(scope: RuntimeScope, channelId: string): Promise<ChatSoul> {
+		if (!sameChatScope(scope, this.#scope())) throw scopeError("聊天来源已变化，请重新打开聊天窗。");
+		const saved = await readJson(this.#soulFile(scope, channelId)).catch(() => undefined);
+		return isChatSoul(saved) ? saved : "default";
+	}
+
+	async setSoul(scope: RuntimeScope, channelId: string, soul: ChatSoul): Promise<ChatSoul> {
+		if (!sameChatScope(scope, this.#scope())) throw scopeError("聊天来源已变化，请重新打开聊天窗。");
+		await atomicJson(this.#soulFile(scope, channelId), soul);
+		return soul;
+	}
+
 	async submit(
 		scope: RuntimeScope,
 		channelId: string,
@@ -189,7 +208,13 @@ export class SideChatService {
 		try {
 			const history = [...channel.history];
 			const result: SideChatPersonaReply = this.#persona
-				? await this.#persona({ text, history, signal: controller.signal })
+				? await this.#persona({
+						scope,
+						text,
+						history,
+						soul: await this.soul(scope, channelId),
+						signal: controller.signal,
+					})
 				: await this.#session.runEphemeralTurn({
 						promptText: text,
 						tools: false,

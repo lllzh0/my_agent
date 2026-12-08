@@ -1,3 +1,3 @@
-Search local project memory for past decisions or verified lessons when the current task needs that history. Use short, space-separated keywords. Results are historical notes, so check them against current instructions and project state.
+Search saved project history with short space-separated keywords. Verify hits against current rules and project state.
 
-Suggest a short, reusable project lesson when you have a confirmed decision, a verified fix, or a repeated correction with a clear project scope. Include enough context to explain when it applies. Leave temporary status, personal preferences, raw transcripts, and credentials out. Record at most one suggestion for a lesson and never claim it was saved unless the tool reports saved. Only the user's project memory mode decides whether a suggestion is skipped, queued, or saved.
+Suggest once per reusable lesson from a confirmed decision, verified fix or repeated project correction. Include when it applies. Exclude temporary status, personal preferences, transcripts and secrets. The user's mode decides whether a suggestion is skipped, queued or saved. Claim a save only when the tool confirms it.

@@ -650,6 +650,19 @@ button.primary {
 .top-tabs {
 	margin-left: 0.25rem;
 }
+.side-chat-settings {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+.side-chat-settings > label:first-child {
+	flex: 1 1 10rem;
+}
+#side-channel {
+	flex: 1;
+	min-width: 0;
+}
 .side-messages {
 	display: flex;
 	flex: 1;

@@ -1,10 +1,13 @@
 import {
+	CHAT_SOULS,
+	isChatSoul,
 	MAX_PERSONAL_MEMORY_CHARS,
 	MAX_PROJECT_MEMORY_CHARS,
 	PERSONAL_MEMORY_KINDS,
 	PROJECT_MEMORY_MODES,
 } from "@my-agent/workflow-ui-protocol";
 import type {
+	ChatSoul,
 	CommandResult,
 	DraftKeyWire,
 	GuiCommand,
@@ -83,6 +86,9 @@ interface SideChatView {
 	draft: string;
 	items: SideChatItem[];
 	error?: string;
+	soul?: ChatSoul;
+	soulWrite?: { pending: boolean };
+	soulError?: string;
 }
 
 interface SideChatPoll {
@@ -1548,6 +1554,14 @@ const sideWorkLabels: Record<SideChatWorkWire["status"], string> = {
 	interrupted: "已中断",
 };
 
+const sideSoulLabels: Record<ChatSoul, string> = {
+	default: "默认",
+	radio: "电台口语",
+	"dry-humor": "冷面幽默",
+	direct: "短句直说",
+	"light-metaphor": "轻比喻",
+};
+
 function renderSideChatItem(item: SideChatItem): string {
 	if (item.role !== "work") return `<div class="side-msg side-${item.role}">${esc(item.text)}</div>`;
 	const { status, replyText } = item.work;
@@ -1565,8 +1579,17 @@ function renderSideChatPanel(): string {
 	const messages = view?.items.map(renderSideChatItem).join("") || '<p class="empty">发送一条消息开始聊天。</p>';
 	const busy = sideRequest?.view === view && !!sideRequest;
 	const hasReply = view?.items.some(item => item.role === "assistant");
+	const soulOptions = CHAT_SOULS.map(
+		soul =>
+			`<option value="${soul}" ${soul === (view?.soul ?? "default") ? "selected" : ""}>${sideSoulLabels[soul]}</option>`,
+	).join("");
+	const soulDisabled = !view?.soul || view.soulWrite?.pending || !canSend() || !!sideRequest || switchingSession;
 	return `<p class="project-summary">来源会话 · ${state.session ? esc(current?.title ?? state.session.sessionId) : "无活动会话"}</p>
-		<label class="runtime-row">聊天分组 <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" ${sideRequest ? "disabled" : ""}/></label>
+		<div class="side-chat-settings">
+			<label class="runtime-row">聊天分组 <input class="free-answer" id="side-channel" value="${esc(sideChannelId)}" ${sideRequest ? "disabled" : ""}/></label>
+			<label class="runtime-row">说话风格 <select id="side-soul" ${soulDisabled ? "disabled" : ""}>${soulOptions}</select></label>
+		</div>
+		${view?.soulError ? `<p role="alert">${esc(view.soulError)}</p>` : ""}
 		${workApprovals ? `<button type="button" id="side-check-interactions">工作区有 ${workApprovals} 项待处理 · 前往查看</button>` : ""}
 		${chatApprovals.map(renderInteraction).join("")}
 		<div class="side-messages" data-scope="${esc(sideChatKey() ?? "")}" role="region" aria-label="聊天窗消息">${messages}</div>
@@ -1574,7 +1597,7 @@ function renderSideChatPanel(): string {
 		<form class="side-form" id="side-form">
 			<textarea id="side-input" rows="2" aria-label="聊天消息" placeholder="输入聊天消息"></textarea>
 			<div class="task-actions">
-				<button type="submit" class="primary" ${view && canSend() && !sideRequest && !switchingSession ? "" : "disabled"}>${busy ? "等回复…" : "发送"}</button>
+				<button type="submit" class="primary" ${view && canSend() && !sideRequest && !switchingSession && !view.soulWrite?.pending ? "" : "disabled"}>${busy ? "等回复…" : "发送"}</button>
 				<button type="button" id="side-stop" ${busy && !sideRequest?.stopping && canSend() ? "" : "disabled"}>停止回复</button>
 				<button type="button" id="side-insert" ${hasReply && !switchingSession ? "" : "disabled"}>插入工作区草稿</button>
 			</div>
@@ -2284,6 +2307,8 @@ async function readSideWork(poll: SideChatPoll): Promise<void> {
 	poll.timer = undefined;
 	if (sidePoll !== poll || !canSend()) return;
 	poll.reading = true;
+	const soulWrite = poll.view.soulWrite;
+	const savingSoul = soulWrite?.pending;
 	const result = await awaitCommand(
 		manualCommand({ type: "sidechat.work", target: poll.scope, channelId: poll.channelId }, "sidechat-"),
 	);
@@ -2293,6 +2318,11 @@ async function readSideWork(poll: SideChatPoll): Promise<void> {
 		? (result.data as { sidechatWork?: SideChatWorkWire[] } | undefined)?.sidechatWork
 		: undefined;
 	let changed = false;
+	const soul = result?.ok ? result.data?.sidechatSoul : undefined;
+	if (!savingSoul && poll.view.soulWrite === soulWrite && isChatSoul(soul) && poll.view.soul !== soul) {
+		poll.view.soul = soul;
+		changed = true;
+	}
 	for (const work of works ?? []) {
 		if (updateSideWork(poll.view, poll.channelId, work)) changed = true;
 	}
@@ -2300,10 +2330,33 @@ async function readSideWork(poll: SideChatPoll): Promise<void> {
 	else syncSideWorkPoll();
 }
 
+async function setSideSoul(soul: string): Promise<void> {
+	const view = sideChatView();
+	const scope = state.runtime?.scope;
+	if (!isChatSoul(soul) || !view?.soul || !scope || !canSend() || switchingSession || sideRequest) return;
+	if (view.soul === soul || view.soulWrite?.pending) return;
+	const write = { pending: true };
+	view.soulWrite = write;
+	view.soulError = undefined;
+	render();
+	const result = await awaitCommand(
+		manualCommand({ type: "sidechat.soul.set", target: scope, channelId: sideChannelId, soul }, "sidechat-"),
+	);
+	write.pending = false;
+	const saved = result?.ok ? result.data?.sidechatSoul : undefined;
+	if (isChatSoul(saved)) view.soul = saved;
+	else {
+		view.soulError = result?.message ?? "说话风格未确认，请重试。";
+		if (sidePoll?.view === view) resetSideWorkPoll();
+	}
+	render();
+}
+
 async function sendSideChat(text: string): Promise<void> {
 	const view = sideChatView();
 	const scope = state.runtime?.scope;
-	if (!view || !scope || !canSend() || switchingSession || !text.trim() || sideRequest) return;
+	if (!view || !scope || !canSend() || switchingSession || !text.trim() || sideRequest || view.soulWrite?.pending)
+		return;
 	const original = view.draft;
 	const request = { scope, channelId: sideChannelId, view, stopping: false };
 	sideRequest = request;
@@ -2885,6 +2938,9 @@ function bind(): void {
 	appRoot.querySelector("#side-channel")?.addEventListener("change", event => {
 		sideChannelId = (event.target as HTMLInputElement).value.trim() || "main";
 		render();
+	});
+	appRoot.querySelector("#side-soul")?.addEventListener("change", event => {
+		void setSideSoul((event.target as HTMLSelectElement).value);
 	});
 	appRoot.querySelector("#create-task")?.addEventListener("click", () => {
 		if (!projectWriteDisabled()) showTaskForm({ type: "create", title: "", description: "", acceptance: "" });

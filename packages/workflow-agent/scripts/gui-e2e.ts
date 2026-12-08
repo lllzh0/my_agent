@@ -914,8 +914,34 @@ async function verifySideChat(cdp: CdpSession): Promise<void> {
 		15_000,
 		"批准后在聊天窗收到简短回执",
 	);
-	await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
 	pass("浏览器: 聊天派单、同窗审批、继续聊天和回执");
+
+	const switchGroup = async (group: string) =>
+		cdp.evaluate(`(() => {
+			const channel = document.querySelector("#side-channel");
+			channel.value = ${JSON.stringify(group)};
+			channel.dispatchEvent(new Event("change", { bubbles: true }));
+		})()`);
+	const expectStyle = (style: string, label: string) =>
+		cdp.waitFor(
+			`document.querySelector("#side-soul:not(:disabled)")?.value === ${JSON.stringify(style)}`,
+			15_000,
+			label,
+		);
+	await switchGroup("soul-e2e");
+	await expectStyle("default", "新聊天分组使用默认风格");
+	await cdp.evaluate(`(() => {
+		const style = document.querySelector("#side-soul");
+		style.value = "radio";
+		style.dispatchEvent(new Event("change", { bubbles: true }));
+	})()`);
+	await expectStyle("radio", "切换为电台口语");
+	await switchGroup("main");
+	await expectStyle("default", "原聊天分组继续使用默认风格");
+	await switchGroup("soul-e2e");
+	await expectStyle("radio", "重开分组后恢复电台口语");
+	await cdp.evaluate(`document.querySelector("#close-panel")?.click()`);
+	pass("浏览器: Soul 可手动切换，聊天分组分别保留选择");
 }
 
 async function verifyTracePanel(cdp: CdpSession): Promise<void> {

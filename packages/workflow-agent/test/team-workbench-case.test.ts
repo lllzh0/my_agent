@@ -30,7 +30,7 @@ test("a trusted human can resolve a persistent dispute without granting operatio
 			projectMemory: await ProjectMemoryStore.open(home, cwd),
 			light: false,
 			turn: "turn",
-			resources: { entries: [], systemPrompt: "", instructions: [], skills: [], signature: "" },
+			resources: { entries: [], instructions: [], skills: [], selectedContext: "", systemPrompt: "", signature: "" },
 		};
 		const team = runtime.team!;
 		const cases = new CaseService(team, () => state);

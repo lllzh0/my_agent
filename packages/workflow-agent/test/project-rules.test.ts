@@ -11,16 +11,30 @@ function instructions(request: WireRequest) {
 }
 
 test(
-	"the selected workspace rules reach the work Agent and its read-only member",
+	"the work Agent and its read-only member share project instructions with role-appropriate tool guidance",
 	async () => {
 		const f = await fixture();
 		try {
 			const selected = "PROJECT_RULE: Keep `component & fixture` together.";
 			const ignored = "OUT_OF_SCOPE_PROJECT_RULE";
+			const shared = "SELECTED_INSTRUCTION: Use the fixture conventions.";
+			const appended = "SELECTED_APPENDIX: Report incomplete checks.";
+			const instructionFile = path.join(f.cwd, "fixture-instructions.md");
+			const appendFile = path.join(f.cwd, "fixture-appendix.md");
+			const skillFile = path.join(f.cwd, "fixture-skill/SKILL.md");
 			await Bun.write(path.join(f.cwd, "AGENTS.md"), selected);
 			await Bun.write(path.join(f.root, "AGENTS.md"), ignored);
 			await Bun.write(path.join(f.cwd, "nested/AGENTS.md"), ignored);
 			await Bun.write(path.join(f.cwd, "CLAUDE.md"), ignored);
+			await Bun.write(instructionFile, shared);
+			await Bun.write(appendFile, appended);
+			await Bun.write(
+				skillFile,
+				"---\nname: fixture-skill\ndescription: Fixture scope rules\n---\nSKILL_BODY_NOT_PRELOADED\n",
+			);
+			f.config.resources.instructions = [instructionFile];
+			f.config.resources.appendSystem = [appendFile];
+			f.config.resources.skills = [skillFile];
 			let rootSession: string | null | undefined;
 			let member: WireRequest | undefined;
 			f.respond((body, sessionId) => {
@@ -44,11 +58,19 @@ test(
 			const run = await f.run({ workbench: true, collaboration: true });
 			expect(run.code, run.stderr).toBe(0);
 			expect(member).toBeDefined();
-			expect(instructions(member!)).toContain(selected);
+			const rootPrompt = instructions(f.requests[0]!);
+			const memberPrompt = instructions(member!);
+			for (const systemPrompt of [rootPrompt, memberPrompt]) {
+				for (const text of [selected, shared, appended, "Fixture scope rules"])
+					expect(systemPrompt).toContain(text);
+				expect(systemPrompt).not.toContain("SKILL_BODY_NOT_PRELOADED");
+			}
+			expect(rootPrompt).toContain("request_tool");
+			// The member should never be told to call controls only registered on the root Agent.
+			expect(memberPrompt).not.toMatch(/\b(?:request_tool|request_skill|request_mcp|project_memory)\b/);
 			expect(member!.tools?.some(tool => tool.function.name === "write" || tool.function.name === "bash")).toBe(
 				false,
 			);
-			expect(instructions(f.requests[0]!)).toContain(selected);
 			expect(f.requests.some(request => instructions(request).includes(ignored))).toBe(false);
 		} finally {
 			await f.close();

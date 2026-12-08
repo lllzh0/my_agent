@@ -62,9 +62,14 @@ async function readDocument(file?: string) {
 	}
 }
 
-export async function readPersonalMemory(home: string, preset: string): Promise<PersonalMemoryProfile> {
+export async function readPersonalMemory(
+	home: string,
+	preset: string,
+	includeSoul = true,
+): Promise<PersonalMemoryProfile> {
 	const [user, soul] = await Promise.all(
 		(["user", "soul"] as const).map(async kind => {
+			if (kind === "soul" && !includeSoul) return readDocument();
 			const dir = await documentDirectory(home, preset, kind, false);
 			return readDocument(dir && path.join(dir, files[kind]));
 		}),

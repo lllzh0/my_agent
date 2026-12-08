@@ -12,6 +12,7 @@ import {
 
 import { MAX_PROJECT_MEMORY_CHARS, PROJECT_MEMORY_MODES } from "./project-memory";
 import { MAX_PERSONAL_MEMORY_CHARS, PERSONAL_MEMORY_KINDS } from "./personal-memory";
+import { CHAT_SOULS } from "./chat-soul";
 
 const MAX_ID_CHARS = 200;
 const MAX_MESSAGE_CHARS = 100_000;
@@ -333,6 +334,11 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 		case "sidechat.work":
 			requireTarget(input, "runtime");
 			requireString(input, "channelId", "", MAX_ID_CHARS);
+			break;
+		case "sidechat.soul.set":
+			requireTarget(input, "runtime");
+			requireString(input, "channelId", "", MAX_ID_CHARS);
+			requireEnum(input, "soul", "", CHAT_SOULS);
 			break;
 		default:
 			fail("unknown_command", "type", `未知命令类型：${type}`);

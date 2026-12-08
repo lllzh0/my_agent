@@ -17,6 +17,7 @@ import chatWorkDelivery from "../prompts/chat-work-delivery.md" with { type: "te
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type {
+	ChatSoul,
 	CommandResult,
 	GoalSnapshot,
 	GuiEvent,
@@ -596,6 +597,14 @@ class WorkerRuntime implements RuntimePort {
 		return this.#sidechat.work(this.#scope(), channelId);
 	}
 
+	sidechatSoul(channelId: string) {
+		return this.#sidechat.soul(this.#scope(), channelId);
+	}
+
+	setSidechatSoul(channelId: string, soul: ChatSoul) {
+		return this.#sidechat.setSoul(this.#scope(), channelId, soul);
+	}
+
 	sidechatStop(channelId: string): Promise<void> {
 		return this.#sidechat.stop(this.scope(), channelId);
 	}
@@ -1093,11 +1102,11 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		models.assertSubmissionAllowed();
 		return models.rootBinding();
 	};
-	const chatPersonalMemory = (preset: string, binding: ModelBinding) =>
-		authorizedPersonalMemory(host.state.home, preset, binding).catch(() => {
+	const chatPersonalMemory = (preset: string, binding: ModelBinding, soul: ChatSoul) =>
+		authorizedPersonalMemory(host.state.home, preset, binding, soul === "default").catch(() => {
 			channel.event(workspace.workspaceScope(), "notice", {
 				level: "warning",
-				message: "个人记忆读取失败。聊天继续使用默认设置，可在「记忆 → 个人与人设」查看。",
+				message: "个人记忆读取失败。聊天仍可继续，可在「记忆 → 个人与人设」查看。",
 			});
 			return undefined;
 		});
@@ -1105,12 +1114,13 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 		session: host.session as unknown as SideChatSession,
 		scope: () => workspace.scope(),
 		dir: projectStore.dir,
-		persona: async ({ text, history, signal }) => {
+		persona: async ({ scope, text, history, signal, soul }) => {
 			const binding = chatModel();
 			const { assistant, replyText, task } = await runChatPersona(binding, {
 				text,
 				history: history as readonly Message[],
-				authorizedPersonal: await chatPersonalMemory(workspace.scope().presetId, binding),
+				soul,
+				authorizedPersonal: await chatPersonalMemory(scope.presetId, binding, soul),
 				dispatch:
 					!host.state.light &&
 					host.state.policy.approvalMode !== "full" &&
@@ -1120,14 +1130,16 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			return { replyText, assistantMessage: assistant, task };
 		},
 		runWork: input => runtime.runChatWork(input),
-		formatWork: async ({ scope, receipt }) => {
+		formatWork: async ({ scope, channelId, receipt }) => {
 			if (!sameChatScope(scope, workspace.scope())) return receipt;
 			const binding = chatModel();
+			const soul = await sidechat.soul(scope, channelId);
 			return (
 				await runChatPersona(binding, {
 					text: prompt.render(chatWorkDelivery, { receipt }),
 					history: [],
-					authorizedPersonal: await chatPersonalMemory(scope.presetId, binding),
+					soul,
+					authorizedPersonal: await chatPersonalMemory(scope.presetId, binding, soul),
 					signal: AbortSignal.timeout(15_000),
 				})
 			).replyText;

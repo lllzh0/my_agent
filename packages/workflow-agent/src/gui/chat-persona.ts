@@ -3,11 +3,12 @@ import { type AssistantMessage, completeSimple, type FetchImpl, type Message, ty
 import { parseEffort } from "@oh-my-pi/pi-tui/thinking";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { withoutRequestDebug } from "@oh-my-pi/pi-ai/utils/request-debug";
-import type { PersonalMemoryProfile } from "@my-agent/workflow-ui-protocol";
+import type { ChatSoul, PersonalMemoryProfile } from "@my-agent/workflow-ui-protocol";
 import type { ModelBinding } from "../models/controller";
 import systemPrompt from "../prompts/chat-persona.md" with { type: "text" };
 import dispatchDescription from "../prompts/tool-dispatch-to-main.md" with { type: "text" };
 import personalTemplate from "../prompts/chat-personal-memory.md" with { type: "text" };
+import soulTemplate from "../prompts/chat-soul.md" with { type: "text" };
 
 const dispatchTool: Tool = {
 	name: "dispatch_to_main",
@@ -16,7 +17,12 @@ const dispatchTool: Tool = {
 	strict: true,
 };
 
-type ChatHistoryMessage = Message & { personalDestinationId?: string };
+interface ChatReplyContext {
+	personalDestinationId?: string;
+	styled?: true;
+}
+
+type ChatHistoryMessage = Message & ChatReplyContext;
 
 function visibleText(content: AssistantMessage["content"] | string): string {
 	if (typeof content === "string") return content.trim();
@@ -73,9 +79,10 @@ export async function runChatPersona(
 		text: string;
 		dispatch?: boolean;
 		signal?: AbortSignal;
+		soul?: ChatSoul;
 		authorizedPersonal?: { profile: PersonalMemoryProfile; fetch: FetchImpl; destinationId: string };
 	},
-): Promise<{ assistant: AssistantMessage & { personalDestinationId?: string }; replyText: string; task?: string }> {
+): Promise<{ assistant: AssistantMessage & ChatReplyContext; replyText: string; task?: string }> {
 	input.signal?.throwIfAborted();
 	const text = input.text.trim();
 	if (!text) throw new Error("聊天内容不能为空");
@@ -83,10 +90,12 @@ export async function runChatPersona(
 	const messages = chatHistory(input.history, destinationId);
 	messages.push({ role: "user", content: text, timestamp: Date.now() });
 	const prompts = [systemPrompt.trim()];
+	const styled = input.soul !== undefined && input.soul !== "default";
 	if (input.authorizedPersonal) {
 		const { user, soul } = input.authorizedPersonal.profile;
-		prompts.push(prompt.render(personalTemplate, { user: user.text, soul: soul.text }));
+		prompts.push(prompt.render(personalTemplate, { user: user.text, soul: styled ? undefined : soul.text }));
 	}
+	if (styled) prompts.push(prompt.render(soulTemplate, { soul: input.soul }));
 	const complete = () =>
 		completeSimple(
 			binding.model,
@@ -105,14 +114,26 @@ export async function runChatPersona(
 	if (response.stopReason === "aborted") throw new Error("聊天已停止");
 	if (response.stopReason === "error") throw new Error("聊天模型调用失败，请检查模型连接后重试");
 	const task = input.dispatch ? readDispatch(response) : undefined;
-	// A draft task produced with personal context cannot cross into the work Agent.
-	// Only redo the turn when the chat model actually tried to hand off work.
-	if (task && input.authorizedPersonal) return runChatPersona(binding, { ...input, authorizedPersonal: undefined });
+	// A styled/private draft and earlier styled replies must not shape the work Agent's assignment.
+	if (
+		task &&
+		(styled || input.authorizedPersonal || input.history.some(message => (message as ChatHistoryMessage).styled))
+	)
+		return runChatPersona(binding, {
+			...input,
+			soul: "default",
+			authorizedPersonal: undefined,
+			history: input.history.filter(message => !(message as ChatHistoryMessage).styled),
+		});
 	const replyText = visibleText(response.content);
 	if (!replyText && !task) throw new Error("聊天模型没有给出可显示的回复，也没有给出有效的任务");
 	const assistant = assistantForHistory(response, replyText);
 	return {
-		assistant: destinationId ? { ...assistant, personalDestinationId: destinationId } : assistant,
+		assistant: {
+			...assistant,
+			...(destinationId ? { personalDestinationId: destinationId } : {}),
+			...(styled ? { styled: true } : {}),
+		},
 		replyText,
 		task,
 	};

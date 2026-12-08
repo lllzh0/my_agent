@@ -73,10 +73,15 @@ export async function setPersonalMemoryAccess(
 	});
 }
 
-export async function authorizedPersonalMemory(home: string, preset: string, binding: DestinationModel) {
+export async function authorizedPersonalMemory(
+	home: string,
+	preset: string,
+	binding: DestinationModel,
+	includeSoul = true,
+) {
 	const destination = destinationOf(binding);
 	if (!destination || (await authorizedId(await accessFile(home, false))) !== destination.id) return;
-	const profile = await readPersonalMemory(home, preset);
+	const profile = await readPersonalMemory(home, preset, includeSoul);
 	if (!profile.user.text && !profile.soul.text) return;
 	const endpoint = new URL(destination.endpoint);
 	const basePath = endpoint.pathname.replace(/\/+$/, "");

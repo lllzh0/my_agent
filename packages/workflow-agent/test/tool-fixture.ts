@@ -39,7 +39,14 @@ export async function toolFixture() {
 		projectMemory: await ProjectMemoryStore.open(home, cwd),
 		light: false,
 		turn: "preview",
-		resources: { entries: [], instructions: [], skills: [], systemPrompt: "", signature: "test" },
+		resources: {
+			entries: [],
+			instructions: [],
+			skills: [],
+			selectedContext: "",
+			systemPrompt: "",
+			signature: "test",
+		},
 	};
 	const tools = productTools(state, {
 		cwd,

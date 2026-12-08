@@ -1,10 +1,10 @@
 # My Agent 当前开发交接
 
-更新于 2026-12-08。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主线保持单 agent，TUI 和本地浏览器 GUI 共用产品控制层。
+更新于 2026-12-08。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主 Agent 负责任务执行，TUI 和本地浏览器 GUI 共用产品控制层。
 
 ## 当前源码与 Git 状态
 
-`codex/team-workbench` 提供双窗口协作与本机长期记忆。该分支从下方的产品基线继续，叠加工作台运行动态与双窗口协作，再接入项目规则、项目记忆和个人记忆。Windows 的独立 `win` 分支继续保留。 [协作分支记忆说明](docs/workflow-agent-memory.md)
+远端 `main` 已合入双窗口协作与本机长期记忆，提交为 `73c7b8fe48`。后续的提示词精简和聊天分组风格切换在 `codex/team-workbench`。产品测试 718 项通过、17 项跳过、0 项失败，macOS Edge 端到端 55 项通过。 [工作台记忆和风格说明](docs/workflow-agent-memory.md)
 
 截至 2026-12-05 核对，已提交的本地产品基线为 `29f305bee4`。远端 `origin/main` 为 `7c30c61c7d`，`origin/win` 为 `2b8a00c2c7`。后续同步状态以 `git status -sb` 为准。
 
@@ -72,7 +72,7 @@ Code Mode 的下一步是用相同的 Vite 批量题复测空查找修复，检�
 3. Windows stdio MCP 隔离（上游 srt-win alpha 能力缺口，已有 HTTP MCP / 显式 full 出路）、依赖重装后的 Low 标签（单机环境问题，反应式处理）、win32-arm64 实机验收（已构建、缺硬件）继续单列。真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
 4. 后续独立范围：侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 桌面封装。
 5. ZCode GUI 参考与 Gen UI 分期方案见 [ZCode 参考调研](docs/verification/local-gui-zcode-reference-2026-11-14.md)。
-6. 在 `codex/team-workbench` 上复测 Windows 工作台的记忆隔离、下载和模型授权。用真实模型对照协作与记忆带来的重复解释、返工和调用成本。macOS Edge 的本机模拟验收和自动化入口已记录。 [长期记忆验证](docs/workflow-agent-memory.md#验证记录) · [早期协作设计](docs/workflow-agent-collaboration.md)
+6. 在 `codex/team-workbench` 上复测 Windows 工作台的记忆隔离、下载、模型授权及聊天分组风格切换。用真实模型验证说话风格，并对照协作与记忆带来的重复解释、返工和调用成本。 [长期记忆验证](docs/workflow-agent-memory.md#验证记录) · [早期协作设计](docs/workflow-agent-collaboration.md)
 
 ## 开发约束
 

@@ -25,7 +25,8 @@ Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](wor
 | --- | --- |
 | GUI 源码交付（11-10） | 已同步锁文件、准备入口和工作台构建；无 node_modules/dist 的独立源码目录完成冻结安装、prepare、官方 native 18.10.3 加载和离线浏览器 E2E。首轮归档提取失败及重试如实保留，见 [交付基线](verification/gui-delivery-baseline-2026-11-10.md) |
 | GUI 当前能力 | 流式聊天、历史只读预览、草稿、审批问答、项目任务、任务片段、侧聊与轨迹已实现。任务片段支持跨会话定位和返回。运行时面板支持切换预设，工作进程退出后可自动恢复。 [任务片段验收](verification/gui-task-fragments-2026-11-11.md) · [预设切换与恢复](verification/gui-worker-recovery-preset-2026-11-14.md) |
-| 协作工作台长期记忆（12-08） | `codex/team-workbench` 支持项目规则、项目记忆三档与 Markdown 下载，以及经确认模型服务后使用用户偏好和聊天人设。macOS 上完成本机模拟模型与 Edge 验证，Windows 实机待验。 [使用和验证](workflow-agent-memory.md) |
+| 协作工作台长期记忆（12-08） | 支持项目规则、项目记忆三档与 Markdown 下载，以及经确认模型服务后使用用户偏好和聊天人设。macOS 上完成本机模拟模型与 Edge 验证，Windows 实机待验。 [使用和验证](workflow-agent-memory.md) |
+| 聊天风格与提示词精简（12-08） | 协作分支支持各聊天分组手动切换和恢复风格。主 Agent 与协作成员使用精简后的提示词，派工说明单独生成。产品测试 718 项通过、17 项跳过，macOS Edge 端到端 55 项通过。真实模型风格表现和 Windows 实机待验。 [切换与验证](workflow-agent-memory.md#按聊天分组切换说话风格) |
 | Code Mode（12-05） | TUI 和 GUI 均可切换关闭、手动、自动三档。独立脚本进程通过已允许的只读工具访问工作区。最终离线回归 136 项通过，修复前的 Auto 版本有 53 项 macOS Edge 端到端证据。最终修复的真实模型和 Windows 实机待复测。 [使用与验证](verification/code-mode-2026-12-05.md) |
 | OMP 回移（12-04） | 模型传输、上下文错误、重试工具历史和 MCP `platforms` 已回移。macOS 产品、GUI 与协议共 704 项通过、17 项跳过，另有模型与会话专项 515 项和 GUI 服务端 25 个检查点。 [回移范围与验证](workflow-agent-upstream-backports.md#2026-12-04-批次) |
 | Windows PDF 与搜索（11-10） | PDF 本地字体路径和 grep 有界并发已修复；相关 31 项、真实 Host 的 620 文件 grep 用例及产品 check 通过。保留原 15 秒上限和权限检查，Mac 共用源码但实机待补，见 [最新验收](verification/windows-pdf-search-2026-11-10.md) |

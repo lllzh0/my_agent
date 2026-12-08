@@ -1,5 +1,6 @@
 import type {
 	ApprovalMode,
+	ChatSoul,
 	CodeMode,
 	CommandResult,
 	GoalSnapshot,
@@ -92,6 +93,8 @@ export interface RuntimePort {
 	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire>;
 	sidechatStop(channelId: string): Promise<void>;
 	sidechatWork?(channelId: string): Promise<SideChatWorkWire[]>;
+	sidechatSoul?(channelId: string): Promise<ChatSoul>;
+	setSidechatSoul?(channelId: string, soul: ChatSoul): Promise<ChatSoul>;
 	personalMemory?(): Promise<PersonalMemoryView>;
 	savePersonalMemory?(document: PersonalMemoryKind, text: string, revision: string): Promise<PersonalMemoryView>;
 	setPersonalMemoryAccess?(destination: string, allow: boolean): Promise<PersonalMemoryView>;
@@ -327,8 +330,16 @@ export class GuiController {
 				return undefined;
 			case "sidechat.submit":
 				return { sidechat: await runtime.sidechatSubmit(command.channelId, command.prompt) };
-			case "sidechat.work":
-				return { sidechatWork: (await runtime.sidechatWork?.(command.channelId)) ?? [] };
+			case "sidechat.work": {
+				const [sidechatWork, sidechatSoul] = await Promise.all([
+					runtime.sidechatWork?.(command.channelId),
+					runtime.sidechatSoul?.(command.channelId),
+				]);
+				return { sidechatWork: sidechatWork ?? [], ...(sidechatSoul ? { sidechatSoul } : {}) };
+			}
+			case "sidechat.soul.set":
+				if (!runtime.setSidechatSoul) fail("unsupported", "当前运行不支持聊天风格切换");
+				return { sidechatSoul: await runtime.setSidechatSoul(command.channelId, command.soul) };
 			case "sidechat.stop":
 				await runtime.sidechatStop(command.channelId);
 				return undefined;

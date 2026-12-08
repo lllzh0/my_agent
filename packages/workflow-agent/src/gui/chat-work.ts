@@ -18,6 +18,7 @@ export interface ChatWorkOutcome {
 
 export interface ChatWorkDelivery {
 	scope: RuntimeScope;
+	channelId: string;
 	receipt: string;
 }
 
@@ -28,6 +29,10 @@ export function sameChatScope(a: RuntimeScope, b: RuntimeScope): boolean {
 		a.sessionId === b.sessionId &&
 		a.generation === b.generation
 	);
+}
+
+export function chatGroupKey(scope: RuntimeScope, channelId: string): string {
+	return digest(JSON.stringify([scope.projectId, scope.presetId, scope.sessionId, channelId]));
 }
 
 /** Only the first designated receipt line is eligible for the chat surface. */
@@ -68,11 +73,7 @@ export class ChatWorkQueue {
 	}
 
 	#channelDir(scope: RuntimeScope, channelId: string): string {
-		return path.join(
-			this.#dir,
-			"chat-work",
-			digest(JSON.stringify([scope.projectId, scope.presetId, scope.sessionId, channelId])),
-		);
+		return path.join(this.#dir, "chat-work", chatGroupKey(scope, channelId));
 	}
 
 	async list(scope: RuntimeScope, channelId: string): Promise<SideChatWorkWire[]> {
@@ -149,7 +150,9 @@ export class ChatWorkQueue {
 			replyText = outcome.receipt;
 			if (sameChatScope(scope, this.#scope()) && this.#format) {
 				try {
-					replyText = (await this.#format({ scope, receipt: outcome.receipt })).trim() || replyText;
+					replyText =
+						(await this.#format({ scope, channelId: initial.channelId, receipt: outcome.receipt })).trim() ||
+						replyText;
 				} catch {
 					// Delivery remains available as the vetted receipt when the chat model is unavailable.
 				}

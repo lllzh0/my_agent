@@ -1,6 +1,6 @@
 # 双窗口工作台的长期记忆
 
-适用于 `codex/team-workbench` 的本地浏览器工作台。新克隆或更新源码后，在仓库根目录运行 `bun run agent:prepare`。准备完成后用 `bun run agent --gui --cwd /你的项目目录` 启动。加 `--demo` 可用本机模拟模型查看界面。
+适用于 My Agent 的本地浏览器工作台。新克隆或更新源码后，在仓库根目录运行 `bun run agent:prepare`。准备完成后用 `bun run agent --gui --cwd /你的项目目录` 启动。加 `--demo` 可用本机模拟模型查看界面。
 
 ## 项目规则和项目记忆
 
@@ -36,20 +36,30 @@
 | `memory/USER.md` | 同一数据目录下跨项目共用的用户偏好，例如回复语言和说明顺序 |
 | `memory/personas/<预设>/SOUL.md` | 当前预设的聊天角色、语气和风格 |
 
-两份文件各最多 4,000 字符。聊天时以你当前的要求为准。两份文件有重叠时，用户偏好优先于人设。工作 Agent 和协作成员使用项目规则与项目记忆。
+两份文件各最多 4,000 字符。聊天时以你当前的要求为准。两份文件有重叠时，用户偏好优先于人设。工作 Agent 和常规协作成员读取项目规则，项目记忆由工作 Agent 按需搜索。
 
 保存文件后，若希望聊天模型读取它们，在同一面板点「允许当前模型使用」。先核对显示的连接、模型和服务地址，再点「确认允许」。默认没有授权。一次只授权一个连接，确认另一连接会替换旧授权。修改模型或服务地址后，需要重新确认。支持使用 HTTPS 的服务和本机回环 HTTP 服务。实际请求校验确认的服务地址，拒绝跳到其他地址。
 
 可用「撤回当前模型授权」停止后续的自动加载。由个人记忆生成的旧回复仍可在本机查看，未获授权的聊天请求不会补发这些回复。聊天派给工作 Agent 的任务说明通过一份不带个人记忆的请求生成。这里的授权只控制聊天窗的自动加载。
 
+## 按聊天分组切换说话风格
+
+在聊天分组旁的「说话风格」选择默认、电台口语、冷面幽默、短句直说或轻比喻。同一会话的不同分组可以各用一种。选好后从下一条聊天回复生效，重开同一个分组会恢复选择。
+
+内置风格可以直接使用，选择保存在本机的 `projects/<项目标识>/chat-souls/`。选「默认」时，聊天窗可使用已授权的自定义 `SOUL.md`。选内置风格时，用所选风格替代自定义人设。当前这条消息里的明确要求优先于 `USER.md`，已授权的用户偏好优先于所选风格。
+
+风格只用于聊天回复和回执。聊天 Agent 使用风格或个人记忆起草派工时，会发起一次额外的模型请求生成任务说明。这份请求不带选中的风格、个人记忆或带有风格标记的历史回复。工作 Agent 收到任务说明后自行选择执行方式和协作成员。
+
 ## 验证记录
 
-macOS 上使用本机模拟模型验证了项目规则作用域、三档记忆写入、项目隔离、个人文件保存、按服务授权、撤回后同频道隔离，以及后台委派隔离。macOS Edge 走查覆盖切档、旧建议审批、刷新后恢复、下载 `MEMORY.md`、保存 `USER.md`、授权和撤回。Windows 实机和使用真实模型能否减少重复解释，尚未验证。
+macOS 上使用本机模拟模型验证了项目规则作用域、三档记忆写入、项目隔离、个人文件保存、按服务授权、撤回后同频道隔离，以及后台委派隔离。此前的 macOS Edge 记忆走查覆盖切档、旧建议审批、刷新后恢复、下载 `MEMORY.md`、保存 `USER.md`、授权和撤回。
+
+本轮 macOS Edge 端到端检查 55 项通过，覆盖分组分别选择、切回分组恢复选择。工作进程测试验证内置风格只进入聊天和回执请求，单独生成的后台任务说明不带风格或个人记忆。产品整包回归 718 项通过、17 项跳过、0 项失败。Windows 实机、真实模型的风格表现和长期记忆效果待验证。 [自动化验收入口](verification/local-gui-automated-checks.md)
 
 从仓库根目录复跑相关测试：
 
 ```sh
-bun --no-env-file test packages/workflow-agent/test/{project-memory,project-rules,personal-memory,gui-worker,gui-workbench}.test.ts \
+bun --no-env-file test packages/workflow-agent/test/{project-memory,project-rules,personal-memory,gui-worker,gui-workbench,gui-sidechat}.test.ts \
   packages/workflow-ui-protocol/test/protocol.test.ts \
   packages/ai/test/request-debug.test.ts
 ```

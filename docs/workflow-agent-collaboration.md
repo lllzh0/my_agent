@@ -2,7 +2,7 @@
 
 > 分支状态（2026-11-15 归档）：实现位于 `codex/team-scheduler-wait`（含存档提交 `fb10cf214a`），**未进 main**；本文自该分支归档，代码描述反映分支当时状态。恢复投入前的移植路径与修改建议见[方案比较文档的 2026-11-15 增补](workflow-agent-collaboration-comparison-2026-10-19.md)。
 
-2026-12-08 的双窗口实现位于 `codex/team-workbench`。该分支的工作 Agent 与常规协作成员读取项目约束，主工作 Agent 按需使用项目记忆。聊天窗单独管理用户偏好和人设。 [当前工作台记忆说明](workflow-agent-memory.md)
+2026-12-08 的双窗口协作与长期记忆已合入 `main`。工作 Agent 与常规协作成员读取项目约束，主工作 Agent 按需搜索项目记忆。后续的聊天分组风格切换和提示词精简在 `codex/team-workbench`。 [当前工作台记忆说明](workflow-agent-memory.md)
 
 2026-10-17，基于当前 fork 的 OMP 18.10.3。实现位于 `packages/workflow-agent/src/collaboration`。这是可进行真实模型试用的首版；本轮只使用本机模拟模型，尚未证明实际任务质量、费用或速度优于单代理。
 

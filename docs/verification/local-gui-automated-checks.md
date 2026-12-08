@@ -21,6 +21,7 @@
 | GUI-13 | 切换项目记忆写入模式，批准旧建议，刷新后下载 `MEMORY.md` | 新建议按当前模式处理，旧建议等人工决定，下载只包含已保存条目，项目之间隔离 | [项目记忆测试](../../packages/workflow-agent/test/project-memory.test.ts) · [macOS Edge 走查](../workflow-agent-memory.md#验证记录) |
 | GUI-14 | 保存个人偏好和人设，确认模拟模型服务后发起聊天，再在同一聊天分组撤回授权 | 文件留在本机，授权前和撤回后模型请求不含个人记忆。使用个人记忆时，给工作 Agent 的任务说明仍不带个人记忆 | [工作进程测试](../../packages/workflow-agent/test/gui-worker.test.ts) · [本机模型地址校验](../../packages/workflow-agent/test/personal-memory.test.ts) |
 | GUI-15 | 在所选工作区放入 `AGENTS.md` 后启动或恢复工作台 | 工作 Agent 和常规协作成员取得规则，聊天角色和自动权限审核没有这份规则，链接和超限文件会跳过 | [工作区规则测试](../../packages/workflow-agent/test/project-rules.test.ts) |
+| GUI-16 | 在两个聊天分组选择不同的说话风格，切回原分组，再发起聊天和后台任务 | 选择按分组恢复。聊天和回执使用当前风格，发给工作 Agent 的任务说明排除聊天风格、带风格的历史回复和个人记忆 | 端到端（浏览器） · [分组恢复](../../packages/workflow-agent/test/gui-sidechat.test.ts) · [工作进程测试](../../packages/workflow-agent/test/gui-worker.test.ts) |
 
 ## 运行
 
@@ -47,4 +48,4 @@ MY_AGENT_TEST_BROWSER='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft
 
 ## 仍需人工验收
 
-自动化检查了输入法合成事件和不同窗口宽度。真实中文输入法的候选窗与焦点、主题对比度的阅读体验、Windows 实机的隔离工具与退出清理，以及真实模型供应商的联网表现，见[人工验收清单](./local-gui-manual-checklist.md)。
+自动化检查了输入法合成事件、不同窗口宽度和聊天分组的风格选择。真实中文输入法的候选窗与焦点、主题对比度的阅读体验、Windows 实机的隔离工具与退出清理，以及真实模型供应商的联网表现待人工验收。聊天说话风格在真实模型下的表现待验证。 [人工验收清单](./local-gui-manual-checklist.md)

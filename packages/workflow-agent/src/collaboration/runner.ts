@@ -107,7 +107,7 @@ export function nativeRunner(
 							reviewer: run.role === "reviewer",
 							name: run.name,
 							coordinator: run.role === "coordinator",
-							resources: state.resources.systemPrompt,
+							selectedContext: state.resources.selectedContext,
 							projectRules: state.projectRules,
 						});
 			let startedRequests = 0;

@@ -8,6 +8,7 @@ import type { Config } from "../config/config";
 import { digest } from "../storage";
 import systemTemplate from "../prompts/system.md" with { type: "text" };
 import lightPrompt from "../prompts/light.md" with { type: "text" };
+import selectedContextTemplate from "../prompts/selected-context.md" with { type: "text" };
 
 export interface ResourceEntry {
 	id?: string;
@@ -28,6 +29,7 @@ export interface Resources {
 	entries: ResourceEntry[];
 	instructions: { path: string; content: string }[];
 	skills: Skill[];
+	selectedContext: string;
 	systemPrompt: string;
 	signature: string;
 }
@@ -119,12 +121,17 @@ export async function loadResources(config: Config, cwd: string, light: boolean)
 			selected: extension.enabled,
 			loaded: false,
 		});
-	const systemPrompt = light
-		? lightPrompt
-		: prompt.render(systemTemplate, {
+	const selectedContext = light
+		? ""
+		: prompt.render(selectedContextTemplate, {
 				instructions,
 				systemAdditions,
 				skills: skills.filter(skill => !skill.hide),
+			});
+	const systemPrompt = light
+		? lightPrompt
+		: prompt.render(systemTemplate, {
+				selectedContext,
 				platform: process.platform,
 				shell: process.platform === "win32" ? "Windows PowerShell" : "bash",
 			});
@@ -132,6 +139,7 @@ export async function loadResources(config: Config, cwd: string, light: boolean)
 		entries,
 		instructions,
 		skills,
+		selectedContext,
 		systemPrompt,
 		signature: digest(JSON.stringify({ config, light, entries })),
 	};

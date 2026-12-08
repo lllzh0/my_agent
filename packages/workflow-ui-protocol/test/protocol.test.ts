@@ -306,3 +306,15 @@ test("chat work status is restricted to the requested runtime channel", () => {
 	expectProtocolError(() => parseGuiCommand({ ...request, target: workspace }));
 	expectProtocolError(() => parseGuiCommand({ ...request, channelId: "" }));
 });
+
+test("Soul selection accepts only built-in IDs in a runtime chat group", () => {
+	const request = command({ type: "sidechat.soul.set", target: runtime, channelId: "personal", soul: "dry-humor" });
+	expect(parseGuiCommand(request)).toMatchObject({
+		type: "sidechat.soul.set",
+		channelId: "personal",
+		soul: "dry-humor",
+	});
+	expectProtocolError(() => parseGuiCommand({ ...request, soul: "Use an arbitrary prompt" }));
+	expectProtocolError(() => parseGuiCommand({ ...request, target: workspace }));
+	expectProtocolError(() => parseGuiCommand({ ...request, channelId: "" }));
+});

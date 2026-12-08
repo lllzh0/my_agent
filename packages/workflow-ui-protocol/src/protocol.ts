@@ -8,6 +8,7 @@
 
 import type { ProjectMemoryCommand } from "./project-memory";
 import type { PersonalMemoryKind } from "./personal-memory";
+import type { ChatSoul } from "./chat-soul";
 
 export const GUI_PROTOCOL_VERSION = 1;
 export const GUI_LOOPBACK_HOST = "127.0.0.1";
@@ -420,6 +421,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "sidechat.submit"; target: RuntimeScope; channelId: string; prompt: string }
 		| { type: "sidechat.stop"; target: RuntimeScope; channelId: string }
 		| { type: "sidechat.work"; target: RuntimeScope; channelId: string }
+		| { type: "sidechat.soul.set"; target: RuntimeScope; channelId: string; soul: ChatSoul }
 		| { type: "personal.read"; target: RuntimeScope }
 		| { type: "personal.save"; target: RuntimeScope; document: PersonalMemoryKind; text: string; revision: string }
 		| { type: "personal.access"; target: RuntimeScope; destinationId: string; allow: boolean }

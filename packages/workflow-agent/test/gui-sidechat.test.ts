@@ -83,6 +83,24 @@ test("another channel and stale scopes never share context", async () => {
 	}
 });
 
+test("a Soul choice survives reopening the same chat group and stays out of other groups", async () => {
+	const { dir, session, service, cleanup } = await fixture();
+	try {
+		await service.setSoul(scope, "channel-a", "radio");
+		await service.setSoul(scope, "channel-b", "direct");
+		const reopened = { ...scope, generation: scope.generation + 1 };
+		const restored = new SideChatService({ session, scope: () => reopened, dir });
+		expect(await restored.soul(reopened, "channel-a")).toBe("radio");
+		expect(await restored.soul(reopened, "channel-b")).toBe("direct");
+		expect(await restored.soul(reopened, "main")).toBe("default");
+		await expect(restored.setSoul(scope, "channel-a", "dry-humor")).rejects.toMatchObject({ code: "stale_scope" });
+		await restored.setSoul(reopened, "channel-a", "default");
+		expect(await restored.soul(reopened, "channel-a")).toBe("default");
+	} finally {
+		await cleanup();
+	}
+});
+
 test("stop aborts the in-flight turn and rotates the conversation key", async () => {
 	const { service, session, cleanup } = await fixture();
 	try {

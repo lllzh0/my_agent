@@ -498,6 +498,40 @@ test("chat window keeps accepting messages during work and reconciles one escape
 	expect(gui.select(".side-messages").textContent).not.toContain("工作结果");
 });
 
+test("the Soul selector saves changes in the active group and restores each group's server value", async () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.select("#open-panel-sidechat").click();
+	const readSoul = async (channelId: string, sidechatSoul: string) => {
+		gui.runTimer(0);
+		const poll = gui.commands.at(-1)!;
+		expect(poll).toMatchObject({ type: "sidechat.work", channelId });
+		gui.reply({ commandId: poll.commandId, ok: true, data: { sidechatWork: [], sidechatSoul } });
+		await Bun.sleep(0);
+	};
+	const switchGroup = (channelId: string) => {
+		const channel = gui.select<HTMLInputElement>("#side-channel");
+		channel.value = channelId;
+		gui.dispatch(channel, "change");
+	};
+	await readSoul("main", "default");
+	const select = gui.select<HTMLSelectElement>("#side-soul");
+	expect(select.value).toBe("default");
+	select.querySelector("option[selected]")?.removeAttribute("selected");
+	select.querySelector('option[value="dry-humor"]')?.setAttribute("selected", "");
+	gui.dispatch(select, "change");
+	const save = gui.commands.at(-1)!;
+	expect(save).toMatchObject({ type: "sidechat.soul.set", target: scope, channelId: "main", soul: "dry-humor" });
+	switchGroup("other");
+	await readSoul("other", "radio");
+	gui.reply({ commandId: save.commandId, ok: true, data: { sidechatSoul: "dry-humor" } });
+	await Bun.sleep(0);
+	expect(gui.select<HTMLSelectElement>("#side-soul").value).toBe("radio");
+	switchGroup("main");
+	await readSoul("main", "dry-humor");
+	expect(gui.select<HTMLSelectElement>("#side-soul").value).toBe("dry-humor");
+});
+
 test("a chat window reloads the visible channel after reconnect and can jump to work approvals", async () => {
 	const gui = workbench();
 	gui.control(true);

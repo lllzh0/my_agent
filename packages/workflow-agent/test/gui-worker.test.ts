@@ -210,6 +210,7 @@ test(
 			if (latest.includes("这是一条已完成的后台任务回执")) return { text: "写好了，文件已经保存。" };
 			if (latest.includes("继续闲聊")) return { text: "好，我们接着聊。" };
 			if (latest.includes("测试个性化历史")) return { text: "SYNTHETIC_CHAT_USER" };
+			if (latest.includes("测试风格前文")) return { text: "SYNTHETIC_STYLED_HISTORY" };
 			if (latest.includes("只留在聊天窗的私人开场"))
 				return {
 					call: {
@@ -261,6 +262,24 @@ test(
 			});
 			expect(neutral.ok, neutral.message).toBe(true);
 			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toMatch(/SYNTHETIC_CHAT|SYNTHETIC_WORK_RULE/);
+			const style = await client.execute({
+				...base,
+				commandId: "choose-soul",
+				type: "sidechat.soul.set",
+				channelId: "personal",
+				soul: "dry-humor",
+			});
+			expect(style).toMatchObject({ ok: true, data: { sidechatSoul: "dry-humor" } });
+			const styled = await client.execute({
+				...base,
+				commandId: "styled-history",
+				type: "sidechat.submit",
+				channelId: "personal",
+				prompt: "测试风格前文",
+			});
+			expect(styled.data?.sidechat).toMatchObject({ replyText: "SYNTHETIC_STYLED_HISTORY" });
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).toContain("chat_soul");
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toContain("SYNTHETIC_CHAT");
 			const permitted = await client.execute({
 				...base,
 				commandId: "allow-profile",
@@ -269,6 +288,16 @@ test(
 				allow: true,
 			});
 			expect(permitted.ok, permitted.message).toBe(true);
+			const custom = await client.execute({
+				...base,
+				commandId: "preserve-custom-soul",
+				type: "sidechat.submit",
+				channelId: "control",
+				prompt: "测试默认风格。",
+			});
+			expect(custom.ok, custom.message).toBe(true);
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).toContain("SYNTHETIC_CHAT_SOUL");
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toContain("chat_soul");
 			const beforeTeam = f.requests.length;
 			const team = await client.execute({
 				...base,
@@ -286,6 +315,19 @@ test(
 				prompt: "只留在聊天窗的私人开场。请让后台创建文件。",
 			});
 			expect(first.ok, first.message).toBe(true);
+			const dispatchRequests = f.requests
+				.slice(beforeTeam)
+				.filter(request =>
+					JSON.stringify(request.messages.findLast(message => message.role === "user")).includes(
+						"只留在聊天窗的私人开场",
+					),
+				);
+			expect(dispatchRequests).toHaveLength(2);
+			const [styledDraft, neutralDraft] = dispatchRequests.map(request => JSON.stringify(request.messages));
+			expect(styledDraft).toContain("chat_soul");
+			expect(styledDraft).toContain("SYNTHETIC_CHAT_USER");
+			expect(styledDraft).not.toContain("SYNTHETIC_CHAT_SOUL");
+			expect(neutralDraft).not.toMatch(/chat_soul|SYNTHETIC_CHAT|SYNTHETIC_STYLED_HISTORY/);
 			const work = (first.data as { sidechat: SideChatReplyWire }).sidechat.work;
 			expect(work?.status).toBe("queued");
 			let approval = (await client.snapshot()).pending[0];
@@ -317,6 +359,12 @@ test(
 				if (result?.status !== "completed") await Bun.sleep(25);
 			}
 			expect(result).toMatchObject({ id: work!.id, status: "completed", replyText: "写好了，文件已经保存。" });
+			const delivery = f.requests.find(request =>
+				JSON.stringify(request.messages.findLast(message => message.role === "user")).includes(
+					"这是一条已完成的后台任务回执",
+				),
+			);
+			expect(JSON.stringify(delivery?.messages)).toContain("chat_soul");
 			const diskText = await fs.readFile(path.join(f.cwd, "approved.txt"), "utf8");
 			const lastTool = f.requests
 				.flatMap(request => request.messages.filter(message => message.role === "tool"))
@@ -328,6 +376,7 @@ test(
 			expect(workRequests.length).toBeGreaterThan(0);
 			expect(JSON.stringify(workRequests)).toContain("SYNTHETIC_WORK_RULE");
 			expect(JSON.stringify(workRequests)).not.toContain("SYNTHETIC_CHAT");
+			expect(JSON.stringify(workRequests)).not.toMatch(/chat_soul|SYNTHETIC_STYLED_HISTORY/);
 			expect(JSON.stringify(workRequests)).not.toContain("只留在聊天窗的私人开场");
 			const personal = f.requests.filter(request => !workRequests.includes(request));
 			expect(JSON.stringify(personal)).toContain("SYNTHETIC_CHAT_USER");
@@ -359,6 +408,7 @@ test(
 			});
 			expect(after.ok, after.message).toBe(true);
 			expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toContain("SYNTHETIC_CHAT");
+			expect(JSON.stringify(f.requests.at(-1)?.messages)).toContain("chat_soul");
 		} finally {
 			await client.close();
 			if (keyBefore === undefined) delete process.env.PRODUCT_TEST_KEY;
