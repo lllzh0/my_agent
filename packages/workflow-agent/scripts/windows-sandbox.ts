@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { installWindowsSandboxAsync, resolveSrtWin } from "@my-agent/windows-sandbox";
+import { installWindowsSandboxAsync, resolveSrtWin } from "@z9t/windows-sandbox";
 import { windowsSandboxDependencies, windowsSandboxExecutable } from "../src/processes/sandbox-status";
 
 try {

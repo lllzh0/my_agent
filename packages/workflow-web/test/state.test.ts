@@ -5,7 +5,7 @@ import type {
 	ProjectSnapshotWire,
 	TranscriptEntry,
 	WorkspaceUiStateWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import {
 	applyEvent,
 	draftFor,

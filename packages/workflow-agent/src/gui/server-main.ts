@@ -5,11 +5,10 @@
  * The launcher starts it with application-scoped config directories; the worker
  * client re-maps them per preset.
  */
-import * as os from "node:os";
-import * as path from "node:path";
 import { startGuiServer, type GuiServer } from "./server";
 import { type WorkerSpawnOptions } from "./worker-client";
 import { GuiWorkerSupervisor } from "./worker-supervisor";
+import { resolveProductCwd, resolveProductHome } from "../config/paths";
 
 function optional(value: string | undefined): string | undefined {
 	const trimmed = value?.trim();
@@ -20,8 +19,8 @@ function permissionsOf(value: string | undefined): WorkerSpawnOptions["permissio
 	return value === "manual" || value === "auto" || value === "full" ? value : undefined;
 }
 
-const home = path.resolve(optional(process.env.MY_AGENT_HOME) ?? path.join(os.homedir(), ".my-agent-omp"));
-const cwd = path.resolve(optional(process.env.MY_AGENT_CWD) ?? process.cwd());
+const home = await resolveProductHome();
+const cwd = resolveProductCwd();
 const preset = optional(process.env.MY_AGENT_GUI_PRESET);
 const resume = optional(process.env.MY_AGENT_GUI_RESUME);
 const permissions = permissionsOf(optional(process.env.MY_AGENT_GUI_PERMISSIONS));
@@ -67,7 +66,7 @@ worker.onExit(code => {
 
 try {
 	await worker.waitReady();
-	server = await startGuiServer({ worker, title: "My Agent — 本地 GUI" });
+	server = await startGuiServer({ worker, title: "z9t — 本地工作台" });
 	process.stdout.write(`${server.url}\n`);
 } catch (error) {
 	process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

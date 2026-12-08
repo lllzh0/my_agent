@@ -1,12 +1,16 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { atomicJson, digest, readJson, record } from "../storage";
+import { workspaceStorageKey } from "../workspace-moves";
 import { presetId, readPreset } from "./presets";
 import { checkPresetDraft, presetStoragePath } from "./store";
 
 async function workspacePath(cwd: string): Promise<string> {
-	const real = await fs.realpath(cwd);
-	return process.platform === "win32" ? real.toLowerCase() : real;
+	return workspacePathKey(await fs.realpath(cwd));
+}
+
+function workspacePathKey(cwd: string): string {
+	return process.platform === "win32" ? cwd.toLowerCase() : cwd;
 }
 
 function defaultId(value: unknown, cwd?: string): string | undefined {
@@ -17,6 +21,11 @@ function defaultId(value: unknown, cwd?: string): string | undefined {
 	return presetId(data.preset);
 }
 
+async function readWorkspaceDefault(home: string, canonical: string): Promise<string | undefined> {
+	const storage = workspacePathKey(await workspaceStorageKey(home, canonical));
+	return defaultId(await readJson(path.join(home, "workspaces", digest(storage), "preset.json")), storage);
+}
+
 export async function presetDefaults(
 	home: string,
 	cwd: string,
@@ -24,7 +33,7 @@ export async function presetDefaults(
 	const canonical = await workspacePath(cwd);
 	return {
 		global: defaultId(await readJson(path.join(home, "preset-default.json"))),
-		workspace: defaultId(await readJson(path.join(home, "workspaces", digest(canonical), "preset.json")), canonical),
+		workspace: await readWorkspaceDefault(home, canonical),
 		cwd: canonical,
 	};
 }
@@ -40,9 +49,10 @@ export async function setPresetDefault(
 		if (id !== "legacy") await checkPresetDraft(home, cwd, { id, definition: await readPreset(home, id) });
 	}
 	const canonical = await workspacePath(cwd);
+	const storage = scope === "workspace" ? workspacePathKey(await workspaceStorageKey(home, canonical)) : undefined;
 	const file = await presetStoragePath(
 		home,
-		scope === "global" ? ["preset-default.json"] : ["workspaces", digest(canonical), "preset.json"],
+		storage === undefined ? ["preset-default.json"] : ["workspaces", digest(storage), "preset.json"],
 	);
 	if (id === undefined) {
 		await fs.unlink(file).catch((error: NodeJS.ErrnoException) => {
@@ -50,7 +60,7 @@ export async function setPresetDefault(
 		});
 		return;
 	}
-	await atomicJson(file, { version: 1, preset: id, ...(scope === "workspace" ? { cwd: canonical } : {}) });
+	await atomicJson(file, { version: 1, preset: id, ...(storage === undefined ? {} : { cwd: storage }) });
 }
 
 /** Routing is a hint only. The host still validates ownership, identity and resources. */
@@ -84,10 +94,7 @@ export async function launchPreset(
 		throw new Error("恢复文件不属于当前配置目录的产品会话；请使用原 home 和恢复命令");
 	}
 	const canonical = await workspacePath(cwd);
-	const workspace = defaultId(
-		await readJson(path.join(home, "workspaces", digest(canonical), "preset.json")),
-		canonical,
-	);
+	const workspace = await readWorkspaceDefault(home, canonical);
 	const id = workspace ?? defaultId(await readJson(path.join(home, "preset-default.json")));
 	if (id && id !== "legacy") await readPreset(home, id);
 	return id;

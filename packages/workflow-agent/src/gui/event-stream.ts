@@ -1,4 +1,4 @@
-import type { GuiEvent, GuiSnapshot } from "@my-agent/workflow-ui-protocol";
+import type { GuiEvent, GuiSnapshot } from "@z9t/workflow-ui-protocol";
 
 export const GUI_EVENT_BUFFER = 512;
 

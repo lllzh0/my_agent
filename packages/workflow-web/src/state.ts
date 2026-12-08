@@ -21,7 +21,7 @@ import type {
 	TranscriptEntry,
 	UiStateUpdateWire,
 	WorkspaceUiStateWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 
 /** Mirrors GUI_PROTOCOL_VERSION; the client only builds commands it understands. */
 const PROTOCOL_VERSION = 1 as const;

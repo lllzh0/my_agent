@@ -4,7 +4,7 @@ import {
 	getWindowsSandboxUserStatusAsync,
 	resolveSrtWin,
 	VENDORED_SRT_WIN_EXE,
-} from "@my-agent/windows-sandbox";
+} from "@z9t/windows-sandbox";
 
 export const windowsSandboxExecutable = { path: VENDORED_SRT_WIN_EXE };
 export async function windowsSandboxDependencies() {

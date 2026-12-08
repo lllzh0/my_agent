@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { RuntimeScope } from "@my-agent/workflow-ui-protocol";
+import type { RuntimeScope } from "@z9t/workflow-ui-protocol";
 import { SideChatService, type SideChatSession } from "../src/gui/sidechat";
 
 const scope: RuntimeScope = {

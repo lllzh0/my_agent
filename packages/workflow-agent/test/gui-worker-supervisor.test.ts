@@ -6,7 +6,7 @@ import type {
 	GuiEvent,
 	GuiSnapshot,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import type { WorkerSpawnOptions } from "../src/gui/worker-client";
 import type { WorkerScopeInfo } from "../src/gui/worker-protocol";
 import { GuiWorkerSupervisor } from "../src/gui/worker-supervisor";

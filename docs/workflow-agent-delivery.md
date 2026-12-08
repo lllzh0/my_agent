@@ -1,19 +1,19 @@
 # 当前源码交付与验证
 
-更新于 2026-12-08。My Agent 0.2.0，基于 OMP 18.10.3 / Bun 1.3.14。当前交付形式为 TUI / 本地浏览器 GUI 源码入口，使用同版本官方原生组件；不需要编译 Rust，不提供独立安装器。
+更新于 2026-12-08。z9t 0.2.0，基于 OMP 18.10.3 / Bun 1.3.14。当前交付形式为 TUI / 本地浏览器 GUI 源码入口，使用同版本官方原生组件；不需要编译 Rust，不提供独立安装器。
 
 ## 准备与启动
 
 在仓库根目录运行：
 
 ~~~sh
-bun run agent:prepare
-bun run agent setup --defaults
-bun run agent doctor
-bun run agent --gui --demo
+bun run z9t:prepare
+bun run z9t setup --defaults
+bun run z9t doctor
+bun run z9t --gui --demo
 ~~~
 
-准备按锁文件从官方 npm registry 安装产品、GUI workspace 及工具视图生成器，忽略安装脚本，保留可选依赖并降低网络并发；随后生成工具视图、构建工作台，校验和加载对应平台原生组件。11-10 已补齐 GUI workspace 锁记录，第三方依赖版本不变；Windows 固定使用系统 tar。可选语音/向量运行时不因此自动启用或下载模型。终端界面用 `bun run agent --demo`。
+准备按锁文件从官方 npm registry 安装产品、GUI workspace 及工具视图生成器，忽略安装脚本，保留可选依赖并降低网络并发；随后生成工具视图、构建工作台，校验和加载对应平台原生组件。11-10 已补齐 GUI workspace 锁记录，第三方依赖版本不变；Windows 固定使用系统 tar。可选语音/向量运行时不因此自动启用或下载模型。终端界面用 `bun run z9t --demo`。
 
 Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](workflow-agent-windows.md)。doctor 不发模型请求；其依赖失败应先定位，不自动关闭隔离。首次源码加载在当前 Windows 测试机约 46–53 秒，不能把 30 秒测试截止直接解释为模型或 MCP 超时。
 

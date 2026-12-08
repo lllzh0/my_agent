@@ -1,12 +1,12 @@
-# My Agent 当前开发交接
+# z9t 当前开发交接
 
-更新于 2026-12-08。产品入口 `packages/workflow-agent`，My Agent 0.2.0 / OMP 18.10.3 / Bun 1.3.14。主 Agent 负责任务执行，TUI 和本地浏览器 GUI 共用产品控制层。
+z9t（zellosagent，原 My Agent）0.2.0 的源码入口在 `packages/workflow-agent`，基于 OMP 18.10.3 和 Bun 1.3.14。主 Agent 负责任务执行，终端和本地浏览器共用产品控制层。
 
 ## 当前源码与 Git 状态
 
-远端 `main` 已合入双窗口协作与本机长期记忆，提交为 `73c7b8fe48`。后续的提示词精简和聊天分组风格切换在 `codex/team-workbench`。产品测试 718 项通过、17 项跳过、0 项失败，macOS Edge 端到端 55 项通过。 [工作台记忆和风格说明](docs/workflow-agent-memory.md)
+z9t 版本包含双窗口协作、本机长期记忆、精简提示词和按聊天分组切换说话风格。启动命令为 `bun run z9t`，旧命令和已有的 `~/.my-agent-omp` 可以继续使用。 [工作台记忆和风格说明](docs/workflow-agent-memory.md) · [工作区改名和旧会话](packages/workflow-agent/README.md#工作目录改名后继续使用旧会话)
 
-截至 2026-12-05 核对，已提交的本地产品基线为 `29f305bee4`。远端 `origin/main` 为 `7c30c61c7d`，`origin/win` 为 `2b8a00c2c7`。后续同步状态以 `git status -sb` 为准。
+2026-12-05 的核对记录中，本地产品基线为 `29f305bee4`，当时的远端 `origin/main` 为 `7c30c61c7d`，`origin/win` 为 `2b8a00c2c7`。现在的同步状态以 `git status -sb` 为准。
 
 | 本地提交 | 内容 |
 | --- | --- |
@@ -28,12 +28,14 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 - 临时工具/技能/MCP 的单次或运行期授权、查看/撤销；退出和预设交接清空临时授权，原操作审批与目录/联网/计划限制继续生效。
 - macOS arm64 Seatbelt、Windows x64 原生命令适配；Windows 使用独立 sandbox-runtime 0.0.81 alpha，Mac 保留 0.0.50，共享业务代码。
 - PDF 字体目录转换为 pdfjs 接受的本地路径；grep 按排序路径进行最多 16 文件并发，保留逐次授权、稳定分页和原 15 秒上限。Win/Mac 共用实现，本批运行证据在 Windows。
-- 本地 GUI：`bun run agent --gui`；流式聊天/停止、会话历史与只读预览、审批问答、按会话草稿、项目任务与人工验收、只读侧聊、模型/权限/计划/资源管理、请求轨迹。服务只监听 `127.0.0.1`，一次性票据、控制租约、世代校验、命令去重和重连均已接线；浏览器会话凭证通过 sessionStorage 支持刷新，模型密钥不交给浏览器。
+- 本地 GUI：`bun run z9t --gui`；流式聊天/停止、会话历史与只读预览、审批问答、按会话草稿、项目任务与人工验收、只读侧聊、模型/权限/计划/资源管理、请求轨迹。服务只监听 `127.0.0.1`，一次性票据、控制租约、世代校验、命令去重和重连均已接线；浏览器会话凭证通过 sessionStorage 支持刷新，模型密钥不交给浏览器。
 - 项目任务按 `queued / active / review / done` 保存，最多关注三项；完成须人工验收和非空依据。任务支持关联整个会话，也可从只读历史手动收录分散的已保存消息。任务卡按原文时间排列片段，可跳转原文、返回阅读位置或移除关联。
 - Code Mode 默认关闭。TUI 用 `/code-mode off|on|auto`，GUI 在「运行时」面板切换。脚本可串联预设已允许的 `find`、`grep`、`read`。Auto 优先在首次请求或普通搜索后做一次批处理，证据正文最多 4 KiB，查空后最多修正一次。 [操作与实测记录](docs/verification/code-mode-2026-12-05.md)
 - `/trace` 记录实际传输尝试和 payload/响应头/首个 SSE 阶段。已捕获连接失败与重试造成长等待的证据；未证明唯一根因，不更改默认 max 思考或连接复用设置。
 
 ## 最新验证与边界
+
+- 2026-12-09 z9t 改名验证，产品测试 730 项通过、17 项跳过，macOS Edge 离线端到端 55 项通过。另验证了预设的跨进程会话锁、改名后任务与草稿的继承、旧路径再次使用的隔离。Windows 实机和真实模型未在改名批次复测。
 
 - 12-05 Code Mode 最终离线回归 136 项通过，含空查找后直接修正、先普通查找再批处理、再次查空后收回入口。空查找修复前的 Auto 版本在 macOS Edge 通过 53 项端到端检查。真实模型实测覆盖单文件查询与 Vite 批量题，空查找修复后的真实模型和 Windows 实机待复测。 [验证记录](docs/verification/code-mode-2026-12-05.md)
 - 12-04 OMP 回移批次在 macOS 跑通 704 项产品、GUI 与协议检查，17 项跳过，模型与会话专项 515 项通过。GUI 服务端 25 个端到端检查点通过。 [回移详情](docs/workflow-agent-upstream-backports.md#2026-12-04-批次)
@@ -76,4 +78,4 @@ Code Mode 的下一步是用相同的 Vite 批量题复测空查找修复，检�
 
 ## 开发约束
 
-除用户明确授权的真实服务验收外不读取 env.local；离线命令使用 `bun --no-env-file`。按工作区 AGENTS 使用 Git Bash。准备入口 `bun run agent:prepare` 同步工具视图、GUI 产物及同版本官方 native；Windows 沙箱系统安装仍是独立步骤。Git 提交/推送、系统安装、付费服务与人工接受分别授权，不用自动测试替代用户接受。
+除用户明确授权的真实服务验收外不读取 env.local；离线命令使用 `bun --no-env-file`。按工作区 AGENTS 使用 Git Bash。准备入口 `bun run z9t:prepare` 同步工具视图、GUI 产物及同版本官方原生组件；Windows 沙箱系统安装仍是独立步骤。Git 提交/推送、系统安装、付费服务与人工接受分别授权，不用自动测试替代用户接受。

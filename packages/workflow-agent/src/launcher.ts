@@ -8,6 +8,7 @@ import { CODE_WORKER_ARG } from "./code-mode/runner";
 import { serveCodeWorker } from "./code-mode/worker";
 import { CLI_OPTIONS } from "./cli-options";
 import { launchPreset } from "./presets/defaults";
+import { productPathEnv, resolveProductCwd, resolveProductHome } from "./config/paths";
 import { quoteCommand } from "./processes/quote";
 import { HandoffInbox, type HandoffSession, type PresetTarget } from "./presets/handoff-protocol";
 import { processHandoffPeer, receiveHandoff, superviseHandoffs, type HandoffPeer } from "./presets/handoff-supervisor";
@@ -25,12 +26,8 @@ try {
 		allowPositionals: true,
 		options: { ...CLI_OPTIONS, gui: { type: "boolean" }, template: { type: "string" }, clear: { type: "boolean" } },
 	});
-	const cwd = path.resolve(typeof values.cwd === "string" ? values.cwd : (process.env.MY_AGENT_CWD ?? process.cwd()));
-	const home = path.resolve(
-		typeof values.home === "string"
-			? values.home
-			: (process.env.MY_AGENT_HOME ?? path.join(os.homedir(), ".my-agent-omp")),
-	);
+	const cwd = resolveProductCwd(typeof values.cwd === "string" ? values.cwd : undefined);
+	const home = await resolveProductHome(typeof values.home === "string" ? values.home : undefined);
 	if (positionals[0] === "preset") {
 		if (values.preset || values.light) throw new Error("预设管理命令不与 --preset 或 --light 混用");
 		process.stdout.write(
@@ -38,13 +35,16 @@ try {
 		);
 		process.exit(0);
 	}
-	const selectedPreset = await launchPreset(home, cwd, {
-		preset: typeof values.preset === "string" ? values.preset : undefined,
-		resume: typeof values.resume === "string" ? values.resume : undefined,
-		light: values.light === true,
-		help: values.help === true,
-		command: positionals[0],
-	});
+	const selectedPreset =
+		positionals[0] === "relocate-workspace"
+			? undefined
+			: await launchPreset(home, cwd, {
+					preset: typeof values.preset === "string" ? values.preset : undefined,
+					resume: typeof values.resume === "string" ? values.resume : undefined,
+					light: values.light === true,
+					help: values.help === true,
+					command: positionals[0],
+				});
 	if (selectedPreset && values.light) throw new Error("--preset 与 --light 不能同时使用");
 	if (selectedPreset && selectedPreset !== "legacy" && ["setup", "restore-config"].includes(positionals[0]))
 		throw new Error("共享配置管理请在不带 --preset 的入口执行。");
@@ -66,8 +66,7 @@ try {
 			stderr: "inherit",
 			env: {
 				...process.env,
-				MY_AGENT_HOME: home,
-				MY_AGENT_CWD: cwd,
+				...productPathEnv(home, cwd),
 				...(guiPreset ? { MY_AGENT_GUI_PRESET: guiPreset } : {}),
 				...(typeof values.resume === "string" ? { MY_AGENT_GUI_RESUME: values.resume } : {}),
 				...(typeof values.permissions === "string" ? { MY_AGENT_GUI_PERMISSIONS: values.permissions } : {}),
@@ -80,7 +79,7 @@ try {
 				PI_NATIVES_DIR: path.join(home, "natives"),
 				OMP_PROFILE: "",
 				PI_PROFILE: "",
-				OMP_APP_NAME: "my-agent",
+				OMP_APP_NAME: "z9t",
 			},
 		});
 		const terminate = () => child.kill("SIGTERM");
@@ -154,15 +153,14 @@ try {
 								stderr: "inherit",
 								env: {
 									...process.env,
-									MY_AGENT_HOME: home,
-									MY_AGENT_CWD: cwd,
+									...productPathEnv(home, cwd),
 									PI_CONFIG_DIR: path.relative(os.homedir(), configRoot),
 									PI_CONFIG_FILES: "",
 									PI_CODING_AGENT_DIR: path.join(configRoot, "agent"),
 									PI_NATIVES_DIR: path.join(home, "natives"),
 									OMP_PROFILE: "",
 									PI_PROFILE: "",
-									OMP_APP_NAME: "my-agent",
+									OMP_APP_NAME: "z9t",
 									MY_AGENT_HANDOFF_TOKEN: token,
 									MY_AGENT_HANDOFF_PREPARE: prepared ? "1" : "0",
 									MY_AGENT_HANDOFF_PLAN: target.plan ? "1" : "0",
@@ -203,15 +201,14 @@ try {
 			stderr: "inherit",
 			env: {
 				...process.env,
-				MY_AGENT_HOME: home,
-				MY_AGENT_CWD: cwd,
+				...productPathEnv(home, cwd),
 				PI_CONFIG_DIR: path.relative(os.homedir(), configRoot),
 				PI_CONFIG_FILES: "",
 				PI_CODING_AGENT_DIR: path.join(configRoot, "agent"),
 				PI_NATIVES_DIR: path.join(home, "natives"),
 				OMP_PROFILE: "",
 				PI_PROFILE: "",
-				OMP_APP_NAME: "my-agent",
+				OMP_APP_NAME: "z9t",
 			},
 		});
 		const terminate = () => child.kill("SIGTERM");

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GuiEvent, GuiSnapshot, RuntimeSnapshot } from "@my-agent/workflow-ui-protocol";
+import type { GuiEvent, GuiSnapshot, RuntimeSnapshot } from "@z9t/workflow-ui-protocol";
 import { GuiEventStream } from "../src/gui/event-stream";
 
 const epoch = "epoch-1";

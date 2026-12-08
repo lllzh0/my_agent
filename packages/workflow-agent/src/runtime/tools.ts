@@ -6,7 +6,7 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { ClientBridge } from "@oh-my-pi/pi-coding-agent/session/client-bridge";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent/sdk";
 import { Type } from "@oh-my-pi/omptype/typebox";
-import { MAX_PROJECT_MEMORY_CHARS } from "@my-agent/workflow-ui-protocol";
+import { MAX_PROJECT_MEMORY_CHARS } from "@z9t/workflow-ui-protocol";
 import { toolWireSchema } from "@oh-my-pi/pi-ai";
 import { TemporaryTools } from "./temporary-tools";
 import { PROJECT_MEMORY_TOOL, TOOL_ACCESS_NAME } from "./tool-catalog";

@@ -1,9 +1,9 @@
 {
-	"name": "@my-agent/workflow-ui-protocol",
+	"name": "@z9t/workflow-ui-protocol",
 	"version": "0.0.0",
 	"private": true,
 	"type": "module",
-	"description": "Browser-safe protocol types and validators for the My Agent local GUI",
+	"description": "Browser-safe protocol types and validators for the z9t local workbench",
 	"exports": { ".": "./src/index.ts" },
 	"types": "./src/index.ts",
 	"scripts": {

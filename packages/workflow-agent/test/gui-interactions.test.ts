@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { RuntimeScope } from "@my-agent/workflow-ui-protocol";
+import type { RuntimeScope } from "@z9t/workflow-ui-protocol";
 import { InteractionBroker } from "../src/gui/interaction-broker";
 
 const scope: RuntimeScope = {

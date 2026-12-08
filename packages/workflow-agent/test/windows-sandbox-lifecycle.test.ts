@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { SandboxManager } from "@my-agent/windows-sandbox";
+import { SandboxManager } from "@z9t/windows-sandbox";
 import * as status from "../src/processes/sandbox-status";
 import { WindowsSandbox } from "../src/processes/windows-sandbox";
 

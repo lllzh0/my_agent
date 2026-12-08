@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { CodeMode } from "@my-agent/workflow-ui-protocol";
+import type { CodeMode } from "@z9t/workflow-ui-protocol";
 import { resourceDisabled } from "../runtime/resources";
 import type { RunState } from "../runtime/state";
 import { CODE_TOOLS, type CodeRun } from "./runner";

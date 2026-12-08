@@ -6,7 +6,7 @@ import {
 	MAX_PERSONAL_MEMORY_CHARS,
 	type PersonalMemoryKind,
 	type PersonalMemoryProfile,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { presetId } from "../presets/presets";
 import { ProjectStorageError } from "../project/types";
 import { atomicText, digest, redact } from "../storage";

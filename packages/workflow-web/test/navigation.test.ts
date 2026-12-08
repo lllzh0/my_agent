@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ResourceSummary } from "@my-agent/workflow-ui-protocol";
+import type { ResourceSummary } from "@z9t/workflow-ui-protocol";
 import { skillOptions, sessionBadge, tasksForSession } from "../src/navigation";
 import { initialState } from "../src/state";
 

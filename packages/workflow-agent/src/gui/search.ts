@@ -1,4 +1,4 @@
-import type { SessionKey, SessionSearchHit, SessionSearchPage, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
+import type { SessionKey, SessionSearchHit, SessionSearchPage, TranscriptEntry } from "@z9t/workflow-ui-protocol";
 import { digest, redact } from "../storage";
 import { listSessionFiles, readSearchEntries, sessionFileRevision, type SessionRoot } from "./history";
 

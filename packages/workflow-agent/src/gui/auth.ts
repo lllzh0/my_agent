@@ -1,4 +1,4 @@
-import type { GuiBootstrap } from "@my-agent/workflow-ui-protocol";
+import type { GuiBootstrap } from "@z9t/workflow-ui-protocol";
 
 export const GUI_TICKET_TTL_MS = 60_000;
 export const GUI_SESSION_TTL_MS = 12 * 60 * 60 * 1000;

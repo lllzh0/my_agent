@@ -8,7 +8,7 @@ import type {
 	GuiSnapshot,
 	JobSummary,
 	ProjectSnapshotWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import {
 	parseHTML,
 	type HTMLButtonElement,

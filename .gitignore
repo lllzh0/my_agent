@@ -25,7 +25,9 @@ env.local.*
 !.env.template
 .venv
 
-# My Agent local state and verification output (source/tests stay tracked)
+# z9t local state and verification output (source/tests stay tracked)
+.z9t/
+.z9t-*/
 .my-agent/
 .my-agent-omp/
 .my-agent-omp-*/

@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import type { Config } from "../config/config";
-import type { Policy } from "../policy/policy";
+import { contained, type Policy } from "../policy/policy";
 import { Sandbox } from "../processes/sandbox";
 import { Supervisor } from "../processes/supervisor";
 import { ManagedMcp } from "../mcp/manager";
@@ -9,6 +9,7 @@ import { Research } from "../research/research";
 import { Workflow } from "../workflow/workflow";
 import { Diagnostics } from "../diagnostics/errors";
 import { Collaboration } from "../collaboration/controller";
+import { previousWorkspaceRoots } from "../workspace-moves";
 
 export interface SessionRuntime {
 	sessionId: string;
@@ -55,6 +56,7 @@ export async function openSessionRuntime(
 	collaboration = false,
 ): Promise<SessionRuntime> {
 	const stateDir = sessionStateDirectory(home, sessionId);
+	const previousRoots = await previousWorkspaceRoots(home, cwd);
 	const team = collaboration && !light ? await Collaboration.open(stateDir) : undefined;
 	const assertTeamWrite = team ? () => team.cases?.assertWriteAllowed() : undefined;
 	const sandbox = new Sandbox(
@@ -74,10 +76,18 @@ export async function openSessionRuntime(
 		sandbox,
 		jobs: new Supervisor(stateDir, cwd, policy, sandbox, config.execution?.envNames, assertTeamWrite),
 		mcp: new ManagedMcp(config.mcpServers, policy, sandbox, cwd, stateDir, light, research, assertTeamWrite),
-		journal: new ChangeJournal(stateDir, cwd, async target => {
-			await policy.resolvePath(target, "write");
-			team?.cases?.assertWriteAllowed(target);
-		}),
+		journal: new ChangeJournal(
+			stateDir,
+			cwd,
+			async target => {
+				await policy.resolvePath(target, "write");
+				team?.cases?.assertWriteAllowed(target);
+			},
+			target => {
+				if (previousRoots.some(root => contained(root, target)))
+					throw new Error("这条修改记录仍指向搬移前的目录。请在新工作区查看差异并手动恢复。");
+			},
+		),
 		research,
 		workflow: new Workflow(path.join(stateDir, "workflow.json")),
 		diagnostics: new Diagnostics(stateDir),

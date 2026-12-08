@@ -6,7 +6,7 @@ import type {
 	RuntimeScope,
 	SessionKey,
 	SessionSummary,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { GuiController, type GuiControllerDeps, type RuntimePort, type WorkspacePort } from "../src/gui/controller";
 
 const PROJECT = "project-1";

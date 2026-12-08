@@ -1,6 +1,6 @@
 # 外部技能导入与模型请求轨迹
 
-这两项功能已接入 My Agent 的现有终端界面。外部技能需要逐个选择；请求正文需要手动开启记录。启动方式仍为 `bun run agent`，可加 `--demo` 使用本地固定回答。
+这两项功能已接入 z9t 的现有终端界面。外部技能需要逐个选择；请求正文需要手动开启记录。启动方式仍为 `bun run z9t`，可加 `--demo` 使用本地固定回答。
 
 ## 选择并导入技能
 
@@ -11,7 +11,7 @@
 
 常见来源覆盖 Claude Code、Codex CLI、OpenCode、OpenClaw、Augment、Continue、Goose、Qwen Code、Qoder、Qoder CN、Windsurf、Trae、Trae CN、Kiro CLI、Roo Code、CodeBuddy，以及 `.agents/skills` 的用户/项目目录。扫描只读，不自动执行脚本或启用技能。
 
-目标是 `<配置目录>/skills/<来源目录名>`；默认配置目录是 `~/.my-agent-omp`。只将选中的 `SKILL.md` 加入资源配置，参考文件、脚本等一并保留。空闲时成功导入后立即启用；同名技能或同目标目录一律跳过，原文件不覆盖。结果分别显示已导入、跳过和失败。
+目标是 `<配置目录>/skills/<来源目录名>`；已有 `~/.my-agent-omp` 的用户继续使用原目录，新用户使用 `~/.z9t`。只将选中的 `SKILL.md` 加入资源配置，参考文件、脚本等一并保留。空闲时成功导入后立即启用；同名技能或同目标目录一律跳过，原文件不覆盖。结果分别显示已导入、跳过和失败。
 
 复制得到独立副本；软链接持续使用来源，来源被移动或删除会使它失效。来源正文变化后要 `/resources reload` 或重启重新加载；恢复旧会话仍遵守原有资源签名检查。技能关闭用资源菜单或 `/resources off skill:名称`，重新开启用 `/resources on skill:名称`。关闭不会删除文件。
 

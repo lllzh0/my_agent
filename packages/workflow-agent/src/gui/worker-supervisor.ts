@@ -5,7 +5,7 @@ import type {
 	GuiEvent,
 	GuiSnapshot,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { presetId as validatePresetId } from "../presets/presets";
 import type { GuiWorkerHandle } from "./server";
 import { GuiWorkerClient, type WorkerSpawnOptions } from "./worker-client";

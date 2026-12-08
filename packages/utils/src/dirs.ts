@@ -299,6 +299,7 @@ class DirResolver {
 	readonly #rootDirs: Record<XdgCategory, string>;
 	readonly #agentDirs: Record<XdgCategory, string>;
 	readonly #baseRootDirs: Record<XdgCategory, string>;
+	readonly #baseXdgStateDir: string | undefined;
 
 	readonly #rootCache = new Map<string, string>();
 	readonly #agentCache = new Map<string, string>();
@@ -376,9 +377,10 @@ class DirResolver {
 			cache: xdgCache ?? this.agentDir,
 		};
 		const baseRoot = getBaseConfigRoot();
+		this.#baseXdgStateDir = resolveBase("XDG_STATE_HOME");
 		this.#baseRootDirs = {
 			data: resolveBase("XDG_DATA_HOME") ?? baseRoot,
-			state: resolveBase("XDG_STATE_HOME") ?? baseRoot,
+			state: this.#baseXdgStateDir ?? baseRoot,
 			cache: resolveBase("XDG_CACHE_HOME") ?? baseRoot,
 		};
 	}
@@ -386,6 +388,11 @@ class DirResolver {
 	/** Profile-independent config-root subdirectory, with optional XDG override. Shared across profiles. */
 	baseRootSubdir(subdir: string, xdg?: XdgCategory): string {
 		return path.join(xdg ? this.#baseRootDirs[xdg] : getBaseConfigRoot(), subdir);
+	}
+
+	sessionOwnersDir(configRoot?: string): string {
+		const root = configRoot === undefined ? this.#baseRootDirs.state : (this.#baseXdgStateDir ?? configRoot);
+		return path.join(root, "run", "session-owners");
 	}
 
 	/** Config-root subdirectory, with optional XDG override. */
@@ -1080,8 +1087,8 @@ export function getGlobalDaemonRuntimeDir(service: string): string {
  * default: $XDG_STATE_HOME/omp/run/session-owners). Shared across profiles:
  * every omp process that opens a session must meet the same lease.
  */
-export function getSessionOwnersDir(): string {
-	return dirs.baseRootSubdir(path.join("run", "session-owners"), "state");
+export function getSessionOwnersDir(configRoot?: string): string {
+	return dirs.sessionOwnersDir(configRoot);
 }
 
 /** Get the provider in-flight root directory (~/.omp/run/provider-inflight; XDG default: $XDG_STATE_HOME/omp/run/provider-inflight). */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GuiEvent, GuiSnapshot, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
+import type { GuiEvent, GuiSnapshot, TranscriptEntry } from "@z9t/workflow-ui-protocol";
 import { answerFor, applyEvent, initialState } from "../src/state";
 
 const session = { presetId: "default", sessionId: "session-a" };

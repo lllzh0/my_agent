@@ -3,7 +3,7 @@ import { type AssistantMessage, completeSimple, type FetchImpl, type Message, ty
 import { parseEffort } from "@oh-my-pi/pi-tui/thinking";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { withoutRequestDebug } from "@oh-my-pi/pi-ai/utils/request-debug";
-import type { ChatSoul, PersonalMemoryProfile } from "@my-agent/workflow-ui-protocol";
+import type { ChatSoul, PersonalMemoryProfile } from "@z9t/workflow-ui-protocol";
 import type { ModelBinding } from "../models/controller";
 import systemPrompt from "../prompts/chat-persona.md" with { type: "text" };
 import dispatchDescription from "../prompts/tool-dispatch-to-main.md" with { type: "text" };

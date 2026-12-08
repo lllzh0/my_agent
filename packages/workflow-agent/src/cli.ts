@@ -1,11 +1,11 @@
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { sandboxCapabilities } from "./processes/sandbox-status";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { loadConfig, saveConfig, recoverConfig } from "./config/config";
+import { resolveProductCwd, resolveProductHome } from "./config/paths";
 import { openHost } from "./runtime/host";
 import { redact, record } from "./storage";
 import { mcpRunsOnCurrentPlatform, parseMcpConfig } from "./mcp/config";
@@ -23,6 +23,8 @@ import { resolvePreset } from "./presets/presets";
 import { CLI_OPTIONS } from "./cli-options";
 import { HandoffConnection } from "./presets/handoff-client";
 import { postmortem } from "@oh-my-pi/pi-utils";
+import { registerWorkspaceMove, validateWorkspaceMove } from "./workspace-moves";
+import { relocateWorkspaceSessions } from "./runtime/workspace-relocation";
 
 const launcherToken = process.env.MY_AGENT_HANDOFF_TOKEN;
 
@@ -33,10 +35,13 @@ async function run(): Promise<void> {
 	});
 	if (values.help) {
 		process.stdout.write(
-			"My Agent 0.2.0 · OMP\n编程与资料研究\n\n用法：bun run agent [setup|doctor|diagnose|restore-config] [选项]\n  setup --defaults       保存默认模型与搜索配置，不发送请求\n  doctor                 检查配置和运行依赖，不发送请求\n  diagnose               预览脱敏诊断 JSON，不发送请求\n  diagnose --output 文件 保存诊断到新文件，不覆盖已有文件\n  --demo                 本地模拟回答，不调用真实服务\n  --preset ID            按命名清单启动独立预设\n  preset list/create/copy/show/check/bind/unbind/default  管理预设\n  preset default --clear  清除全局默认\n  /preset                终端内创建、编辑和选择资源；下次启动生效\n  --light                不加载工作流资源和工具\n  --ui ink|classic       墨线界面（默认）或经典界面\n  --print --prompt 文本  输出一次回答；副作用默认拒绝\n  --home 路径            独立配置和会话目录\n  --cwd 路径             工作目录\n  --resume 会话文件      恢复当前配置目录内的 OMP 产品会话\n  --permissions 模式     manual 手动、auto 自动、full 完整授权；仅本次启动\n\n终端主菜单 /agent；计划模式 /agent-plan。配置修改在重启后生效。\n模型凭据：OPENCODE_API_KEY；搜索凭据：TAVILY_API_KEY。\n",
+			"z9t 0.2.0 · OMP\n编程与资料研究\n\n用法：bun run z9t [setup|doctor|diagnose|restore-config] [选项]\n  setup --defaults       保存默认模型与搜索配置，不发送请求\n  doctor                 检查配置和运行依赖，不发送请求\n  diagnose               预览脱敏诊断 JSON，不发送请求\n  diagnose --output 文件 保存诊断到新文件，不覆盖已有文件\n  --demo                 本地模拟回答，不调用真实服务\n  --preset ID            按命名清单启动独立预设\n  preset list/create/copy/show/check/bind/unbind/default  管理预设\n  preset default --clear  清除全局默认\n  /preset                终端内创建、编辑和选择资源；下次启动生效\n  --light                不加载工作流资源和工具\n  --ui ink|classic       墨线界面（默认）或经典界面\n  --print --prompt 文本  输出一次回答；副作用默认拒绝\n  --home 路径            独立配置和会话目录\n  --cwd 路径             工作目录\n  --resume 会话文件      恢复当前配置目录内的 OMP 产品会话\n  --permissions 模式     manual 手动、auto 自动、full 完整授权；仅本次启动\n\n终端主菜单 /agent；计划模式 /agent-plan。配置修改在重启后生效。\n模型凭据：OPENCODE_API_KEY；搜索凭据：TAVILY_API_KEY。\n",
 		);
 		process.stdout.write(
 			"预设交接：/preset use ID [--new]；/resume 可跨预设选择历史。忙碌时拒绝，准备时 Esc 取消。\n",
+		);
+		process.stdout.write(
+			"目录改名后迁移会话和项目身份：bun run z9t relocate-workspace --from 旧绝对路径 --cwd 新绝对路径 [--dry-run] [--keep-incompatible-history]\n",
 		);
 		return;
 	}
@@ -46,8 +51,37 @@ async function run(): Promise<void> {
 	if (selectedPermissions !== undefined && !["manual", "auto", "full"].includes(selectedPermissions))
 		throw new Error("--permissions 只支持 manual、auto 或 full");
 	const permissions = selectedPermissions as ApprovalMode | undefined;
-	const home = path.resolve(process.env.MY_AGENT_HOME ?? values.home ?? path.join(os.homedir(), ".my-agent-omp"));
-	const cwd = path.resolve(process.env.MY_AGENT_CWD ?? values.cwd ?? process.cwd());
+	// The launcher has already resolved explicit paths before starting this child in the target cwd.
+	const home = await resolveProductHome(process.env.Z9T_HOME ?? process.env.MY_AGENT_HOME ?? values.home);
+	const cwd = resolveProductCwd(process.env.Z9T_CWD ?? process.env.MY_AGENT_CWD ?? values.cwd);
+	if (positionals[0] === "relocate-workspace") {
+		if (
+			positionals.length !== 1 ||
+			!values.from ||
+			!path.isAbsolute(values.from) ||
+			!values.cwd ||
+			values.preset ||
+			values.resume
+		)
+			throw new Error("使用 relocate-workspace --from 旧绝对路径 --cwd 新路径，可加 --dry-run 预览。");
+		await validateWorkspaceMove(home, values.from, cwd);
+		const options = {
+			home,
+			from: values.from,
+			to: cwd,
+			preserveIncompatibleHistory: values["keep-incompatible-history"],
+		};
+		let result = await relocateWorkspaceSessions({ ...options, dryRun: true });
+		if (!values["dry-run"] && result.sessions.every(session => session.status !== "skipped")) {
+			await registerWorkspaceMove(home, values.from, cwd);
+			result = await relocateWorkspaceSessions(options);
+		}
+		process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+		if (result.sessions.some(session => session.status === "skipped")) process.exitCode = 1;
+		return;
+	}
+	if (values.from !== undefined || values["dry-run"] || values["keep-incompatible-history"])
+		throw new Error("搬迁选项仅用于 relocate-workspace。");
 	if (values.preset && values.preset !== "legacy" && ["setup", "restore-config"].includes(positionals[0]))
 		throw new Error("共享配置管理请在不带 --preset 的入口执行。");
 	if (values.output && positionals[0] !== "diagnose") throw new Error("--output 仅用于 diagnose 命令");
@@ -196,7 +230,7 @@ async function run(): Promise<void> {
 		}
 		const mode = new InteractiveMode(
 			host.session,
-			"My Agent 0.2.0 / OMP 18.10.3",
+			"z9t 0.2.0 / OMP 18.10.3",
 			undefined,
 			host.setToolUIContext,
 			host.lspServers,

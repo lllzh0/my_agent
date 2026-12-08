@@ -7,8 +7,8 @@ import type {
 	GuiInteractionAnswer,
 	GuiSnapshot,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
-import { parseGuiAnswerFrame, parseGuiCommand } from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
+import { parseGuiAnswerFrame, parseGuiCommand } from "@z9t/workflow-ui-protocol";
 import { GuiAuth, tokenFromProtocols } from "./auth";
 import { GuiEventStream, type StreamedEvent } from "./event-stream";
 import type { WorkerScopeInfo } from "./worker-protocol";
@@ -147,7 +147,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 	const auth = new GuiAuth();
 	const ticket = auth.issueTicket(options.ticketTtlMs);
 	const events = new GuiEventStream(Bun.randomUUIDv7());
-	const title = options.title ?? "My Agent";
+	const title = options.title ?? "z9t";
 	const pendingInteractions = new Set<string>();
 	const unsubscribeWorker = options.worker.onEvent(event => {
 		if (event.type === "interaction") pendingInteractions.add(event.payload.requestId);

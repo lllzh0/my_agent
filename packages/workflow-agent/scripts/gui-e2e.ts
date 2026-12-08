@@ -25,7 +25,7 @@ import {
 	type GuiEvent,
 	type GuiSnapshot,
 	type TranscriptPage,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 
 import { saveConfig, type Config } from "../src/config/config";
 import { fixture } from "../test/helpers";

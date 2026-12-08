@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { GUI_PROTOCOL_VERSION, type GuiCommand } from "@my-agent/workflow-ui-protocol";
+import { GUI_PROTOCOL_VERSION, type GuiCommand } from "@z9t/workflow-ui-protocol";
 import { parseWorkerMessage, parseWorkerReply, WorkerProtocolError } from "../src/gui/worker-protocol";
 
 const token = "worker-token-1";

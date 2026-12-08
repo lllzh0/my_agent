@@ -35,7 +35,7 @@ contract 的三项须同时提供；scope 为 1–16 项、每项最多 500 字�
 
 人可使用 `/team report <完整成员ID>` 看完整有界报告，模型用 `team_read({"id":"成员ID"})`。列表、等待和自动发给父协调者的通知只带报告状态、outcome、summary，并以 `dataOmitted:true` 提醒完整 evidence/checks/remaining 未包含在报告摘要内。需要判断关键结论时应读取完整 report.data；`partial:true` 优先于自报 complete。原始 output 在存储中最多 32000 字符，在摘要中最多 4000；`outputTruncated` 标明省略、`outputChars` 记录有证据的截断前长度。OMP 执行器若先按行数/字节截断，也会透传标记；已截断尾段即使能解析也不算完整报告。超长报告不能通过格式校验。旧记录或缺少原生长度记录时继续留空，不猜测。查询与冷恢复不调用模型，冷恢复也不会自动重放成员。格式说明会增加每轮提示文本，是否减少整体 token 或返工仍需真实任务对照。
 
-正常启动 `bun run agent --cwd /你的项目目录`，直接描述目标。默认允许主 agent 按需分派；简单任务仍可以自己完成。可以这样要求：
+正常启动 `bun run z9t --cwd /你的项目目录`，直接描述目标。默认允许主 agent 按需分派；简单任务仍可以自己完成。可以这样要求：
 
 > 请让两个 coordinator 分别理解这项抽象需求，各自决定需要哪些 explorer、researcher 或 reviewer。先独立分析，再交换关键证据，由主 agent 汇总。不要强制统一成一条流水线；如果重大分歧查证后仍未解决，让双方各自提交简短陈述，再交给独立决策者。
 

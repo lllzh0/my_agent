@@ -35,7 +35,7 @@ import type {
 	UiStateUpdateWire,
 	WorkspaceScope,
 	WorkspaceUiStateWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 
 /** Workspace-level services the controller calls without owning their implementations. */
 export interface WorkspacePort {

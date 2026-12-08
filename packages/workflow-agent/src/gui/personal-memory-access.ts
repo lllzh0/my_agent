@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils";
 import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import type { PersonalMemoryDestination, PersonalMemoryView } from "@my-agent/workflow-ui-protocol";
+import type { PersonalMemoryDestination, PersonalMemoryView } from "@z9t/workflow-ui-protocol";
 import type { ModelBinding } from "../models/controller";
 import { ProjectStorageError } from "../project/types";
 import { atomicJson, digest, readJson } from "../storage";

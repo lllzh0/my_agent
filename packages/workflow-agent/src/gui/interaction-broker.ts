@@ -4,7 +4,7 @@ import type {
 	InteractionOption,
 	PendingInteraction,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 
 export interface InteractionRequest {
 	kind: InteractionKind;

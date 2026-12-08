@@ -4,7 +4,7 @@
 
 ## 使用
 
-在 `bun run agent --cwd /你的项目目录` 启动的终端中输入：
+在 `bun run z9t --cwd /你的项目目录` 启动的终端中输入：
 
 ```text
 /resume

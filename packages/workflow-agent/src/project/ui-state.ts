@@ -1,9 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils";
-import { canonicalPath } from "../policy/policy";
-import { digest } from "../storage";
 import { ProjectCorruptFileError, readJsonDocument, writeJsonDocument } from "./files";
+import { ProjectStore } from "./store";
 import {
 	ProjectStorageError,
 	UI_STATE_SCHEMA_VERSION,
@@ -86,8 +85,7 @@ export class UiStateStore {
 
 	/** Same project directory as `ProjectStore`, so project and UI state travel together. */
 	static async open(home: string, workspace: string): Promise<UiStateStore> {
-		const canonical = await canonicalPath(path.resolve(workspace)).catch(() => path.resolve(workspace));
-		return new UiStateStore(path.join(home, "projects", digest(canonical)));
+		return new UiStateStore((await ProjectStore.open(home, workspace)).dir);
 	}
 
 	get dir(): string {

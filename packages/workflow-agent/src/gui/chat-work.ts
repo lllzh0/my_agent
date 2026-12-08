@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { RuntimeScope, SideChatWorkWire } from "@my-agent/workflow-ui-protocol";
+import type { RuntimeScope, SideChatWorkWire } from "@z9t/workflow-ui-protocol";
 import { atomicJson, digest, readJson, redact } from "../storage";
 
 export interface ChatWorkInput {

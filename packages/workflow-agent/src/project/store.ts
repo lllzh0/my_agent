@@ -6,9 +6,10 @@ import {
 	MAX_TASK_FRAGMENT_SNIPPET,
 	type ProjectFragmentRef,
 	type ProjectFragmentWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { canonicalPath } from "../policy/policy";
 import { digest } from "../storage";
+import { workspaceStorageKey } from "../workspace-moves";
 import { ProjectCorruptFileError, readJsonDocument, writeJsonDocument } from "./files";
 import {
 	MAX_FOCUSED_TASKS,
@@ -272,17 +273,19 @@ export class ProjectStore {
 	readonly #dir: string;
 	readonly #projectId: string;
 	readonly #workspace: string;
+	readonly #storageWorkspace: string;
 
-	private constructor(home: string, workspace: string, projectId: string) {
-		this.#dir = path.join(home, "projects", projectId);
-		this.#projectId = projectId;
+	private constructor(home: string, workspace: string, storageKey: string) {
+		this.#projectId = digest(storageKey);
+		this.#dir = path.join(home, "projects", this.#projectId);
 		this.#workspace = workspace;
+		this.#storageWorkspace = path.isAbsolute(storageKey) ? storageKey : workspace;
 	}
 
 	/** Canonicalizes the workspace first so symlinks, `..` and separators share one project id. */
 	static async open(home: string, workspace: string): Promise<ProjectStore> {
 		const canonical = await canonicalPath(path.resolve(workspace)).catch(() => path.resolve(workspace));
-		return new ProjectStore(home, canonical, digest(canonical));
+		return new ProjectStore(home, canonical, await workspaceStorageKey(home, canonical));
 	}
 
 	get projectId(): string {
@@ -308,7 +311,11 @@ export class ProjectStore {
 				throw new ProjectStorageError("corrupt", error.message, { preservedPath: error.preservedPath });
 			throw error;
 		}
-		return parseSnapshot(value);
+		const snapshot = parseSnapshot(value);
+		if (this.#workspace === this.#storageWorkspace) return snapshot;
+		if (snapshot.projectId !== this.#projectId || snapshot.workspace !== this.#storageWorkspace)
+			throw new ProjectStorageError("invalid", "搬移记录与项目文件中的工作区身份不匹配");
+		return { ...snapshot, workspace: this.#workspace };
 	}
 
 	async read(): Promise<ProjectSnapshot> {
@@ -323,7 +330,11 @@ export class ProjectStore {
 			if (current.revision !== expectedRevision)
 				throw new ProjectStorageError("conflict", "项目已被其他窗口修改", { current });
 			const next = applyProjectCommand(current, command);
-			if (next !== current) await writeJsonDocument(this.#file(), next);
+			if (next !== current)
+				await writeJsonDocument(
+					this.#file(),
+					this.#workspace === this.#storageWorkspace ? next : { ...next, workspace: this.#storageWorkspace },
+				);
 			return next;
 		});
 	}

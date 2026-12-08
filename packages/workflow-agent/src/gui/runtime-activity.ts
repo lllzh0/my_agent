@@ -1,4 +1,4 @@
-import type { RuntimeActivity } from "@my-agent/workflow-ui-protocol";
+import type { RuntimeActivity } from "@z9t/workflow-ui-protocol";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session-events";
 
 type ToolActivity = Extract<RuntimeActivity, { kind: "tool" }>;

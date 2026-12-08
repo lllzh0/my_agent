@@ -37,7 +37,7 @@ for (const scenario of [
 						rows: 40,
 						data(_terminal, data) {
 							output += decoder.decode(data, { stream: true });
-							if (output.includes("My Agent · 执行")) painted.resolve();
+							if (output.includes("z9t · 执行")) painted.resolve();
 							if (output.includes("离线演示已运行")) replied.resolve();
 						},
 					},

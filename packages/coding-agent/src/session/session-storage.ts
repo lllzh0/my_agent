@@ -539,10 +539,6 @@ function testSessionOwnersDir(): string | undefined {
 }
 testSessionOwnersDir();
 
-function sessionOwnersDir(): string {
-	return testSessionOwnersDir() ?? getSessionOwnersDir();
-}
-
 /** Bytes read to find a header at claim time: the title slot plus a header line fit well inside. */
 const SESSION_HEADER_PREFIX_BYTES = 64 * 1024;
 
@@ -585,13 +581,14 @@ function readSessionHeaderIdSync(sessionPath: string): string | undefined {
  * (through a symlink, a hard link, or after a move) meets the same lease. Ids
  * read from a file are untrusted: anything but a plain token is hashed so it
  * cannot name a path outside the directory. Throws when the lock cannot be
- * probed.
+ * probed. Pass `configRoot` when an offline operation targets a different
+ * OMP config root than the calling process.
  */
-export function tryAcquireSessionLease(sessionId: string): FileLockHandle | null {
+export function tryAcquireSessionLease(sessionId: string, configRoot?: string): FileLockHandle | null {
 	const name = /^[A-Za-z0-9_-]{1,128}$/.test(sessionId)
 		? sessionId
 		: `h-${Bun.hash.wyhash(sessionId).toString(16).padStart(16, "0")}`;
-	const lockPath = path.join(sessionOwnersDir(), name);
+	const lockPath = path.join(testSessionOwnersDir() ?? getSessionOwnersDir(configRoot), name);
 	// Linux (abstract socket) and Windows (named mutex) locks never touch the
 	// filesystem; elsewhere the lock is a `flock` sidecar in that directory. The
 	// sidecars are empty and never removed: unlinking a flock file can split one

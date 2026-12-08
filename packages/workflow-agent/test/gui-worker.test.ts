@@ -8,7 +8,7 @@ import {
 	type PersonalMemoryView,
 	type SideChatReplyWire,
 	type SideChatWorkWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { guiWorkerEnvironment, GuiWorkerClient } from "../src/gui/worker-client";
 import { GuiWorkerSupervisor } from "../src/gui/worker-supervisor";
 import { fixture, HOST_TEST_TIMEOUT } from "./helpers";

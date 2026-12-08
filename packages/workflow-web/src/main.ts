@@ -5,7 +5,7 @@ import {
 	MAX_PROJECT_MEMORY_CHARS,
 	PERSONAL_MEMORY_KINDS,
 	PROJECT_MEMORY_MODES,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import type {
 	ChatSoul,
 	CommandResult,
@@ -34,7 +34,7 @@ import type {
 	TraceSummaryWire,
 	TranscriptEntry,
 	TranscriptPage,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import {
 	activateSessionCommand,
 	applyEvent,
@@ -192,6 +192,9 @@ let fragmentSelection: { sourceId: string; taskId: string } | undefined;
 let fragmentBusy = false;
 let fragmentFeedback: { text: string; error?: boolean } | undefined;
 const pendingResults = new Map<string, (result: CommandResult | undefined) => void>();
+// Keep the pre-rename key so a tab can refresh without losing its session.
+const SESSION_TOKEN_KEY = "my-agent-gui-token";
+const WORKBENCH_TITLE = "z9t · 本地工作台";
 
 function nextCommandId(): string {
 	return `web-${++commandSeq}`;
@@ -202,13 +205,13 @@ function context(): { controllerId: string; commandId: string } {
 }
 
 function fatal(message: string): void {
-	appRoot.innerHTML = `<div class="fatal"><h1>无法打开工作台</h1><p>${esc(message)}</p><p class="hint">请重新运行 <code>my-agent --gui</code> 并使用终端打印的地址。</p></div>`;
+	appRoot.innerHTML = `<div class="fatal"><h1>无法打开工作台</h1><p>${esc(message)}</p><p class="hint">请重新运行 <code>bun run z9t --gui</code> 并使用终端打印的地址。</p></div>`;
 }
 
 async function bootstrap(): Promise<void> {
 	// The one-shot ticket is consumed once; keep the derived session credential in
 	// sessionStorage so an F5 reload can reconnect without re-reading the URL.
-	const cached = sessionStorage.getItem("my-agent-gui-token");
+	const cached = sessionStorage.getItem(SESSION_TOKEN_KEY);
 	if (cached) {
 		token = cached;
 		connect();
@@ -228,7 +231,7 @@ async function bootstrap(): Promise<void> {
 		if (!response.ok) throw new Error(`票据交换失败（${response.status}）`);
 		const session = (await response.json()) as { token: string };
 		token = session.token;
-		sessionStorage.setItem("my-agent-gui-token", token);
+		sessionStorage.setItem(SESSION_TOKEN_KEY, token);
 		history.replaceState(null, "", location.pathname);
 		connect();
 	} catch (error) {
@@ -283,7 +286,7 @@ function connect(): void {
 		for (const resolve of pendingResults.values()) resolve(undefined);
 		pendingResults.clear();
 		if (event.code === 4401) {
-			sessionStorage.removeItem("my-agent-gui-token");
+			sessionStorage.removeItem(SESSION_TOKEN_KEY);
 			fatal("会话凭证已过期。请重新打开终端打印的 --gui 地址。");
 			return;
 		}
@@ -649,6 +652,7 @@ function syncDraftFromServer(): void {
 }
 
 function draftStorageKey(key: DraftKeyWire): string {
+	// Existing tabs may have unsent drafts under the pre-rename prefix.
 	return `my-agent-draft:${JSON.stringify([state.projectId, key.presetId, key.sessionId, key.channelId])}`;
 }
 
@@ -969,7 +973,8 @@ function render(): void {
 	const sidebar = appRoot.querySelector(".sidebar");
 	if (sidebar && jobsTop !== undefined) sidebar.scrollTop = jobsTop;
 	const pendingCount = runtimePending(state).length;
-	document.title = state.status === "open" && pendingCount ? `(${pendingCount} 等待处理) My Agent` : "My Agent";
+	document.title =
+		state.status === "open" && pendingCount ? `(${pendingCount} 等待处理) ${WORKBENCH_TITLE}` : WORKBENCH_TITLE;
 	const draftElement = appRoot.querySelector<HTMLTextAreaElement>("#draft");
 	if (draftElement) draftElement.value = draft;
 	if (focusedId) {
@@ -1085,7 +1090,7 @@ function shell(): string {
 <div class="workbench">
 	<header class="topbar">
 		<button type="button" id="toggle-sidebar" aria-controls="session-sidebar" aria-expanded="${sidebarOpen}">会话</button>
-		<div class="brand">My Agent<span class="tag">本地工作台</span></div>
+		<div class="brand">z9t<span class="tag">本地工作台</span></div>
 		<div class="status status-${state.status}">${replay ? "正在恢复消息" : state.status === "open" ? "已连接" : state.status === "connecting" ? "连接中" : "已断开"}</div>
 		${state.project ? `<button id="project-capsule" class="project-capsule ${activePanel === "project" ? "active" : ""}">项目 · 已完成 ${progress.done}/${progress.total} · 关注 ${progress.focused} · 等你 ${progress.waiting}</button>` : ""}
 		<div class="panel-tabs top-tabs">${panelTabs()}</div>

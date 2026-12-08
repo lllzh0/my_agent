@@ -23,15 +23,22 @@ export class ChangeJournal {
 	readonly home: string;
 	readonly workspace: string;
 	#validatePath?: JournalPathValidator;
+	#validateRestorePath?: JournalPathValidator;
 	#store?: JournalStore;
 	#queue: Promise<unknown> = Promise.resolve();
 	#closed = false;
 	#closing?: Promise<void>;
 
-	constructor(home: string, workspace: string, validatePath?: JournalPathValidator) {
+	constructor(
+		home: string,
+		workspace: string,
+		validatePath?: JournalPathValidator,
+		validateRestorePath?: JournalPathValidator,
+	) {
 		this.home = home;
 		this.workspace = workspace;
 		this.#validatePath = validatePath;
+		this.#validateRestorePath = validateRestorePath;
 	}
 
 	#assertOpen(): void {
@@ -96,6 +103,7 @@ export class ChangeJournal {
 	async #validatedPath(target: string, restoring = false): Promise<string> {
 		const canonical = await canonicalPath(target);
 		if (restoring && canonical !== target) throw new Error("恢复路径发生变化");
+		if (restoring) await this.#validateRestorePath?.(canonical);
 		if (this.#validatePath) await this.#validatePath(canonical);
 		else if (!contained(await canonicalPath(this.workspace), canonical))
 			throw new Error(restoring ? "恢复路径超出工作区" : "修改记录仅覆盖工作区");

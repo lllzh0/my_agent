@@ -32,7 +32,7 @@ export class InkLayout implements ComposerFrameDecoration {
 					theme.fg(
 						"accent",
 						clean(
-							` MY AGENT / 墨线 · ${state.status}${state.queued ? ` · 排队 ${state.queued}` : ""}   ${state.workspace} / ${state.model}`,
+							` z9t / 墨线 · ${state.status}${state.queued ? ` · 排队 ${state.queued}` : ""}   ${state.workspace} / ${state.model}`,
 							viewport.columns,
 						),
 					),

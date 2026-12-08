@@ -1,4 +1,4 @@
-import { SandboxManager, type SandboxRuntimeConfig } from "@my-agent/windows-sandbox";
+import { SandboxManager, type SandboxRuntimeConfig } from "@z9t/windows-sandbox";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";

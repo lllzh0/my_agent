@@ -10,7 +10,7 @@ import {
 	type SessionSummary,
 	type TranscriptMatch,
 	type TranscriptPage,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { sessionStateDirectory } from "../runtime/session-state";
 import { digest, readJson, record } from "../storage";
 import { MAX_ENTRY_CHARS, sessionSummaries, transcriptEntriesFromMessages } from "./projection";

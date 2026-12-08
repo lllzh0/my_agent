@@ -1,4 +1,27 @@
-> **本 fork 的 My Agent 入口**：换机器或继续开发先读 [HANDOFF.md](HANDOFF.md)。新 clone 运行 `bun run agent:prepare`，再运行 `bun run agent --demo`；使用 Bun 1.3.14+。现有 macOS Apple Silicon 入口之外，新增 [原生 Windows 适配及 alpha 命令隔离](docs/workflow-agent-windows.md)。使用说明见 [workflow-agent](packages/workflow-agent/README.md)。这是源码试用版，下面保留 OMP 上游说明，其全部功能不代表已在产品入口中开放。
+# z9t
+
+z9t（全名 zellosagent，原 My Agent）是基于 Oh My Pi（OMP）的本地编程和资料研究工作台，有浏览器和终端两种界面。
+
+## 从源码试用
+
+用 Bun 1.3.14 或更新版本，在仓库根目录运行这两条命令。
+
+```sh
+bun run z9t:prepare
+bun run z9t --gui --demo
+```
+
+在浏览器打开终端打印的地址。`--demo` 使用本地模拟模型。想在终端里试用，运行 `bun run z9t --demo`。原 `bun run agent` 和 `bun run agent:prepare` 仍可使用。
+
+源码位于 GitHub。已有的本地克隆可继续使用，也可以更新 `origin` 到新地址。 [lllzh0/z9t](https://github.com/lllzh0/z9t)
+
+- [完整用法和旧数据兼容](packages/workflow-agent/README.md)
+- [Windows 准备与命令隔离](docs/workflow-agent-windows.md)
+- [开发交接与验证记录](HANDOFF.md)
+
+## 上游 Oh My Pi（OMP）
+
+以下是 Oh My Pi 的上游介绍。z9t 的使用说明见上方。
 
 <p align="center">
   <img src="https://github.com/can1357/oh-my-pi/blob/main/assets/hero.png?raw=true" alt="omp">

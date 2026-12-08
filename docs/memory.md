@@ -1,6 +1,6 @@
 # Autonomous Memory
 
-For My Agent's browser workbench, see the [project and personal memory guide](workflow-agent-memory.md). The workbench has its own local storage and write modes.
+For z9t's browser workbench, see the [project and personal memory guide](workflow-agent-memory.md). The workbench has its own local storage and write modes.
 
 omp supports five memory modes. Memory is disabled by default; select one backend via `/settings` or `config.yml`:
 

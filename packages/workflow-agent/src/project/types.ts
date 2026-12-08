@@ -1,4 +1,4 @@
-import type { ProjectFragmentRef, ProjectFragmentWire, SessionKey } from "@my-agent/workflow-ui-protocol";
+import type { ProjectFragmentRef, ProjectFragmentWire, SessionKey } from "@z9t/workflow-ui-protocol";
 
 export const PROJECT_SCHEMA_VERSION = 1;
 export const UI_STATE_SCHEMA_VERSION = 1;

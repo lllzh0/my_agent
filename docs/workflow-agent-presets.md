@@ -4,28 +4,28 @@
 
 ## 开始使用
 
-先用旧入口配置好模型和 MCP，再创建清单：
+先配置好模型和 MCP，再创建清单：
 
 ```sh
-bun run agent setup --defaults
-bun run agent preset list
-bun run agent preset create work --template coding
-bun run agent preset create research --template research
-bun run agent preset show work
-bun run agent preset check work
-bun run agent preset copy work work-lite
-bun run agent preset bind work
-bun run agent preset default work
-bun run agent preset default
-bun run agent --preset work
-bun run agent --preset chat --demo
+bun run z9t setup --defaults
+bun run z9t preset list
+bun run z9t preset create work --template coding
+bun run z9t preset create research --template research
+bun run z9t preset show work
+bun run z9t preset check work
+bun run z9t preset copy work work-lite
+bun run z9t preset bind work
+bun run z9t preset default work
+bun run z9t preset default
+bun run z9t --preset work
+bun run z9t --preset chat --demo
 ```
 
-管理命令在轻量 launcher 中执行，不启动 SDK、模型或 MCP。`check` 只验证格式、路径和连接引用，不证明模型连通、技能元数据正确或沙箱可运行。当前运行平台包括已准备的 macOS arm64 与 Windows x64；Windows 命令隔离仍为 alpha，并有本地 stdio MCP 限制，见 [Windows 说明](workflow-agent-windows.md)。跨平台更新源码后需运行 `agent:prepare` 补齐基础依赖和生成资源；准备行为与平台证据见 [当前交付](workflow-agent-delivery.md)。
+管理命令在轻量 launcher 中执行，不启动 SDK、模型或 MCP。`check` 只验证格式、路径和连接引用，不证明模型连通、技能元数据正确或沙箱可运行。当前运行平台包括已准备的 macOS arm64 与 Windows x64；Windows 命令隔离仍为 alpha，并有本地 stdio MCP 限制，见 [Windows 说明](workflow-agent-windows.md)。跨平台更新源码后需运行 `z9t:prepare` 补齐基础依赖和生成资源；准备行为与平台证据见 [当前交付](workflow-agent-delivery.md)。
 
 `chat` 为纯聊天；`bare` 含常用产品工具，但没有工作流指令、技能或 MCP。两者不可覆盖。`coding` 和 `research` 是创建模板，不自动选择本机 AGENTS 或技能。`research` 初始没有直接文件编辑、命令和 goal，可保存研究报告。创建不会覆盖同名目录或清单。
 
-清单保存在 `<MY_AGENT_HOME>/presets/<ID>/preset.json`，日常可用下文菜单编辑；以下 JSON 仅说明格式，保存后下次启动生效：
+清单保存在 `<数据目录>/presets/<ID>/preset.json`，日常可用下文菜单编辑；以下 JSON 仅说明格式，保存后下次启动生效：
 
 ```json
 {
@@ -50,7 +50,7 @@ bun run agent --preset chat --demo
 
 ## 不手改 JSON 的编辑方式
 
-启动 `bun run agent --demo`，输入 `/preset` 或在 `/agent` 菜单选择“预设管理”。也可直接使用 `/preset edit work`、`/preset create 新ID`、`/preset copy work 新ID`。创建/复制的菜单入口先打开草稿，取消不产生清单；命令行 create/copy 是明确的立即创建操作。copy 与 clone 为同一操作。
+启动 `bun run z9t --demo`，输入 `/preset` 或在 `/agent` 菜单选择“预设管理”。也可直接使用 `/preset edit work`、`/preset create 新ID`、`/preset copy work 新ID`。创建/复制的菜单入口先打开草稿，取消不产生清单；命令行 create/copy 是明确的立即创建操作。copy 与 clone 为同一操作。
 
 编辑器可修改名称、模式、指令、技能、附加提示词、工具、模型连接、MCP 和权限。候选仅来自共享配置、当前草稿或用户主动添加的路径；技能目录先扫描，再逐个勾选具体 SKILL.md，新增候选默认不选。选择不向模型发送正文，不连接服务。工作区相对路径以 / 保存，便于两端复用；绝对路径仍属于相应机器。
 
@@ -65,11 +65,11 @@ bun run agent --preset chat --demo
 ## 工作区绑定与全局默认
 
 ```sh
-bun run agent preset bind work
-bun run agent preset unbind
-bun run agent preset default work
-bun run agent preset default --clear
-bun run agent preset default
+bun run z9t preset bind work
+bun run z9t preset unbind
+bun run z9t preset default work
+bun run z9t preset default --clear
+bun run z9t preset default
 ```
 
 菜单提供同样操作；`/preset defaults` 查看磁盘默认。仅影响后续启动，`/new` 继续当前预设。绑定写在 `<home>/workspaces/<规范化cwd摘要>/preset.json`，全局默认写在 `<home>/preset-default.json`，不写项目文件。Windows 规范化大小写，两端都解析真实目录，目录链接不产生另一套绑定。全局文件不占用预设 ID 目录，避免与合法的 index.json 预设名冲突。
@@ -88,7 +88,7 @@ bun run agent preset default
 
 命名预设继续采用固定启动清单：F3 只提供状态查看，/preset edit 修改磁盘草稿，下次启动生效。资源热编辑、技能导入和共享 MCP 配置编辑不在命名预设中执行；可先在 legacy 管理服务/导入技能，再从编辑器选择。不带 --preset 且没有默认绑定的原入口继续支持资源热开关。
 
-会话 JSONL 位于 `<MY_AGENT_HOME>/presets/<ID>/sessions/`，SDK 目录为 `omp/presets/<ID>/agent/`；任务、来源、撤销和轨迹仍按唯一会话 ID 保存。`/new` 保持当前预设；`/resume` 可显示当前工作区其他预设的标签，命名会话统一通过交接恢复，legacy 内部保留原进程内恢复。不匹配的清单/资源仍拒绝，不能把另一预设的文件强行按当前身份打开。已有记录不迁移、不删除。
+会话 JSONL 位于 `<数据目录>/presets/<ID>/sessions/`，SDK 目录为 `omp/presets/<ID>/agent/`；任务、来源、撤销和轨迹仍按唯一会话 ID 保存。`/new` 保持当前预设；`/resume` 可显示当前工作区其他预设的标签，命名会话统一通过交接恢复，legacy 内部保留原进程内恢复。不匹配的清单/资源仍拒绝，不能把另一预设的文件强行按当前身份打开。已有记录不迁移、不删除。
 
 命名会话在交接或正常关闭时把连接 key、思考强度和计划状态保存到可选的版本化 runtime 字段，恢复时重新读取凭据；未激活目标不写入启动/退出文本或运行选择。没有此字段的旧会话按原启动配置恢复，legacy 模型规则保留。恢复目标不自动续跑 goal。
 

@@ -1,4 +1,4 @@
-import type { TraceCompareWire, TraceDetailWire, TraceSummaryWire } from "@my-agent/workflow-ui-protocol";
+import type { TraceCompareWire, TraceDetailWire, TraceSummaryWire } from "@z9t/workflow-ui-protocol";
 import type { ModelTraceRecord } from "../diagnostics/model-trace";
 import { compareTraceRequests } from "../diagnostics/trace-data";
 

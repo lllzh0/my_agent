@@ -1,4 +1,4 @@
-import type { ProjectTaskWire, ResourceSummary, SessionKey, SessionSummary } from "@my-agent/workflow-ui-protocol";
+import type { ProjectTaskWire, ResourceSummary, SessionKey, SessionSummary } from "@z9t/workflow-ui-protocol";
 import { runtimePending, sameSession, type WorkbenchState } from "./state";
 
 export function tasksForSession(tasks: readonly ProjectTaskWire[], session: SessionKey | undefined): ProjectTaskWire[] {

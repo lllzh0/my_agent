@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { isChatSoul, type ChatSoul, type RuntimeScope, type SideChatReplyWire } from "@my-agent/workflow-ui-protocol";
+import { isChatSoul, type ChatSoul, type RuntimeScope, type SideChatReplyWire } from "@z9t/workflow-ui-protocol";
 import { atomicJson, readJson } from "../storage";
 import { ProjectCorruptFileError, readJsonDocument } from "../project/files";
 import {

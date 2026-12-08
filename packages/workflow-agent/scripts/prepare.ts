@@ -12,7 +12,7 @@ try {
 	if (natives.version !== agent.version || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(natives.version))
 		throw new Error("OMP 与原生组件源码版本不一致，请先核对 checkout");
 	console.log("安装锁定依赖（不执行依赖安装脚本）……");
-	await $`${process.execPath} install --frozen-lockfile --ignore-scripts --filter @my-agent/workflow-agent --filter @my-agent/workflow-web --filter @oh-my-pi/collab-web --registry https://registry.npmjs.org --network-concurrency 8`.cwd(
+	await $`${process.execPath} install --frozen-lockfile --ignore-scripts --filter @z9t/workflow-agent --filter @z9t/workflow-web --filter @oh-my-pi/collab-web --registry https://registry.npmjs.org --network-concurrency 8`.cwd(
 		root,
 	);
 	console.log("生成 OMP 工具视图……");
@@ -32,10 +32,10 @@ try {
 	const bytes = new Uint8Array(await archive.arrayBuffer());
 	if (bytes.byteLength > 256_000_000) throw new Error("原生归档超过 256MB 上限");
 	await installNativeArchive(root, natives.version, metadata, bytes);
-	await $`${process.execPath} --no-env-file -e ${'import { __piNativesBuildVersion } from "./packages/natives/native/index.js"; const version=__piNativesBuildVersion(); if(version!==process.env.MY_AGENT_EXPECTED_NATIVE_VERSION) throw new Error("Native build version mismatch"); console.log("原生组件版本已验证："+version);'}`
+	await $`${process.execPath} --no-env-file -e ${'import { __piNativesBuildVersion } from "./packages/natives/native/index.js"; const version=__piNativesBuildVersion(); if(version!==process.env.Z9T_EXPECTED_NATIVE_VERSION) throw new Error("Native build version mismatch"); console.log("原生组件版本已验证："+version);'}`
 		.cwd(root)
-		.env({ ...process.env, MY_AGENT_EXPECTED_NATIVE_VERSION: natives.version });
-	console.log("源码准备完成。运行 bun run agent doctor 检查环境，bun run agent --gui --demo 离线试用浏览器工作台。");
+		.env({ ...process.env, Z9T_EXPECTED_NATIVE_VERSION: natives.version });
+	console.log("源码准备完成。运行 bun run z9t doctor 检查环境，bun run z9t --gui --demo 离线试用浏览器工作台。");
 	if (process.platform === "win32")
 		console.log(
 			"Windows 命令隔离还需一次系统安装：bun run agent:sandbox install；查询状态用 bun run agent:sandbox status。",

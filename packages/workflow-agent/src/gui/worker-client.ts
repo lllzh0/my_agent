@@ -8,8 +8,9 @@ import type {
 	GuiInteractionAnswer,
 	GuiSnapshot,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { GUI_WORKER_TOKEN_ENV, parseWorkerReply, type WorkerReply, type WorkerScopeInfo } from "./worker-protocol";
+import { productPathEnv } from "../config/paths";
 
 /** The worker imports the SDK, so its cold start is the dominant cost (about 46s on Windows). */
 export const GUI_WORKER_DEFAULT_READY_TIMEOUT = process.platform === "win32" ? 240_000 : 60_000;
@@ -46,8 +47,7 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 	delete passthrough.MY_AGENT_GUI_RESUME_SESSION_ID;
 	return {
 		...passthrough,
-		MY_AGENT_HOME: options.home,
-		MY_AGENT_CWD: options.cwd,
+		...productPathEnv(options.home, options.cwd),
 		MY_AGENT_GUI_TOKEN: token,
 		...(options.preset ? { MY_AGENT_GUI_PRESET: options.preset } : {}),
 		...(options.resume ? { MY_AGENT_GUI_RESUME: options.resume } : {}),
@@ -62,7 +62,7 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 		PI_NATIVES_DIR: path.join(options.home, "natives"),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_APP_NAME: "my-agent",
+		OMP_APP_NAME: "z9t",
 	};
 }
 

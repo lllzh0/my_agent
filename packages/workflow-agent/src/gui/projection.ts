@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { isUserInterruptAbort, operatorTitleText } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { SessionInfo } from "@oh-my-pi/pi-coding-agent/session/session-listing";
-import type { JobSummary, SessionSummary, TranscriptEntry } from "@my-agent/workflow-ui-protocol";
+import type { JobSummary, SessionSummary, TranscriptEntry } from "@z9t/workflow-ui-protocol";
 import type { Job } from "../processes/supervisor";
 import { CODE_RUN_TOOL, codeRunSteps } from "../code-mode/control";
 import type { CodeCall } from "../code-mode/runner";

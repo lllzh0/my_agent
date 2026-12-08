@@ -11,7 +11,7 @@ export async function resourceScenario(host: Host, scenario: string): Promise<un
 		const ui: ExtensionUIContext = Object.create(session.extensionRunner!.getUIContext());
 		let menuVisits = 0;
 		ui.select = async title => {
-			if (title === "My Agent") return "修改资源选择";
+			if (title === "z9t") return "修改资源选择";
 			if (title.startsWith("资源开关")) return menuVisits++ ? "返回" : "工具";
 			return "开 · write";
 		};

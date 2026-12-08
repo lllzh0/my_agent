@@ -312,13 +312,11 @@
       },
     },
     "packages/workflow-agent": {
-      "name": "@my-agent/workflow-agent",
+      "name": "@z9t/workflow-agent",
       "version": "0.2.0",
       "dependencies": {
         "@anthropic-ai/sandbox-runtime": "0.0.50",
         "@mozilla/readability": "0.6.0",
-        "@my-agent/windows-sandbox": "npm:@anthropic-ai/sandbox-runtime@0.0.81",
-        "@my-agent/workflow-ui-protocol": "workspace:*",
         "@oh-my-pi/omptype": "workspace:*",
         "@oh-my-pi/pi-ai": "workspace:*",
         "@oh-my-pi/pi-catalog": "workspace:*",
@@ -326,6 +324,8 @@
         "@oh-my-pi/pi-natives": "workspace:*",
         "@oh-my-pi/pi-tui": "workspace:*",
         "@oh-my-pi/pi-utils": "workspace:*",
+        "@z9t/windows-sandbox": "npm:@anthropic-ai/sandbox-runtime@0.0.81",
+        "@z9t/workflow-ui-protocol": "workspace:*",
         "diff": "catalog:",
         "linkedom": "0.18.12",
         "pdfjs-dist": "5.4.624",
@@ -341,7 +341,7 @@
       },
     },
     "packages/workflow-ui-protocol": {
-      "name": "@my-agent/workflow-ui-protocol",
+      "name": "@z9t/workflow-ui-protocol",
       "version": "0.0.0",
       "devDependencies": {
         "@types/bun": "catalog:",
@@ -351,11 +351,11 @@
       },
     },
     "packages/workflow-web": {
-      "name": "@my-agent/workflow-web",
+      "name": "@z9t/workflow-web",
       "version": "0.0.0",
       "dependencies": {
-        "@my-agent/workflow-ui-protocol": "workspace:*",
         "@oh-my-pi/pi-utils": "catalog:",
+        "@z9t/workflow-ui-protocol": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "catalog:",
@@ -635,14 +635,6 @@
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
     "@mozilla/readability": ["@mozilla/readability@0.6.0", "", {}, "sha512-juG5VWh4qAivzTAeMzvY9xs9HY5rAcr2E4I7tiSSCokRFi7XIZCAu92ZkSTsIj1OPceCifL3cpfteP3pDT9/QQ=="],
-
-    "@my-agent/windows-sandbox": ["@anthropic-ai/sandbox-runtime@0.0.81", "", { "dependencies": { "@pondwader/socks5-server": "^1.0.10", "commander": "^12.1.0", "node-forge": "^1.4.0", "zod": "^3.25.0" }, "bin": { "srt": "dist/cli.js" } }, "sha512-bjHDu87gjIR7+Oxy9jPiK3v8CvSELCzfpXa3fjqfSKdvlZET2iF51xcXILWPayTpowB3xtZeQVf2JR916nVW/w=="],
-
-    "@my-agent/workflow-agent": ["@my-agent/workflow-agent@workspace:packages/workflow-agent"],
-
-    "@my-agent/workflow-ui-protocol": ["@my-agent/workflow-ui-protocol@workspace:packages/workflow-ui-protocol"],
-
-    "@my-agent/workflow-web": ["@my-agent/workflow-web@workspace:packages/workflow-web"],
 
     "@napi-rs/canvas": ["@napi-rs/canvas@0.1.100", "", { "optionalDependencies": { "@napi-rs/canvas-android-arm64": "0.1.100", "@napi-rs/canvas-darwin-arm64": "0.1.100", "@napi-rs/canvas-darwin-x64": "0.1.100", "@napi-rs/canvas-linux-arm-gnueabihf": "0.1.100", "@napi-rs/canvas-linux-arm64-gnu": "0.1.100", "@napi-rs/canvas-linux-arm64-musl": "0.1.100", "@napi-rs/canvas-linux-riscv64-gnu": "0.1.100", "@napi-rs/canvas-linux-x64-gnu": "0.1.100", "@napi-rs/canvas-linux-x64-musl": "0.1.100", "@napi-rs/canvas-win32-arm64-msvc": "0.1.100", "@napi-rs/canvas-win32-x64-msvc": "0.1.100" } }, "sha512-xglYA6q3XO5P3BNJYxVZ1IV7DLVjp1Py6nwag88YntrS+3vKHyYcMqXVS4ZztJmwz2uGvz1FWhI/4LgbR5uQDA=="],
 
@@ -1119,6 +1111,14 @@
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
     "@typescript/vfs": ["@typescript/vfs@1.6.1", "", { "dependencies": { "debug": "^4.1.1" }, "peerDependencies": { "typescript": "*" } }, "sha512-JwoxboBh7Oz1v38tPbkrZ62ZXNHAk9bJ7c9x0eI5zBfBnBYGhURdbnh7Z4smN/MV48Y5OCcZb58n972UtbazsA=="],
+
+    "@z9t/windows-sandbox": ["@anthropic-ai/sandbox-runtime@0.0.81", "", { "dependencies": { "@pondwader/socks5-server": "^1.0.10", "commander": "^12.1.0", "node-forge": "^1.4.0", "zod": "^3.25.0" }, "bin": { "srt": "dist/cli.js" } }, "sha512-bjHDu87gjIR7+Oxy9jPiK3v8CvSELCzfpXa3fjqfSKdvlZET2iF51xcXILWPayTpowB3xtZeQVf2JR916nVW/w=="],
+
+    "@z9t/workflow-agent": ["@z9t/workflow-agent@workspace:packages/workflow-agent"],
+
+    "@z9t/workflow-ui-protocol": ["@z9t/workflow-ui-protocol@workspace:packages/workflow-ui-protocol"],
+
+    "@z9t/workflow-web": ["@z9t/workflow-web@workspace:packages/workflow-web"],
 
     "adm-zip": ["adm-zip@0.5.18", "", {}, "sha512-ufJnssQGbxzLNS1Ho9bCtX4rQKCCvoVuDLHoJyc3F9dOGDB4BkWs2Ci0kv53lqocAEQ/Cbi+I2XCsNYGqVYqng=="],
 

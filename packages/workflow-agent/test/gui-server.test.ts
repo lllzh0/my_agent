@@ -9,7 +9,7 @@ import type {
 	GuiInteractionAnswer,
 	GuiSnapshot,
 	RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { startGuiServer, type GuiServer, type GuiWorkerHandle } from "../src/gui/server";
 import type { WorkerScopeInfo } from "../src/gui/worker-protocol";
 import { applyEvent, initialState } from "../../workflow-web/src/state";

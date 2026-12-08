@@ -141,11 +141,11 @@ export function productExtension(
 			);
 			updateProductStatus(state, ctx);
 			if (ctx.hasUI) {
-				ctx.ui.setTitle("My Agent · OMP");
+				ctx.ui.setTitle("z9t · OMP");
 				ctx.ui.setHeader(
 					() =>
 						new Text(
-							"My Agent 0.2.0 · OMP\n编程与资料研究 · /help 命令 · $ 技能 · /agent 主菜单 · /plan 计划模式",
+							"z9t 0.2.0 · OMP\n编程与资料研究 · /help 命令 · $ 技能 · /agent 主菜单 · /plan 计划模式",
 							1,
 							1,
 						),
@@ -237,7 +237,7 @@ export function productExtension(
 		});
 		async function openAgentMenu(ctx: ExtensionContext): Promise<void> {
 			approvalContext = ctx;
-			const choice = await ctx.ui.select("My Agent", [
+			const choice = await ctx.ui.select("z9t", [
 				"实际资源与工具",
 				"预设管理",
 				"修改资源选择",
@@ -340,7 +340,7 @@ export function productExtension(
 				});
 		}
 		api.registerCommand("agent", {
-			description: "My Agent 资源、权限、来源、后台与恢复",
+			description: "z9t 资源、权限、来源、后台与恢复",
 			handler: async (_args, ctx) => openAgentMenu(ctx),
 		});
 	};

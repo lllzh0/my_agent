@@ -1,8 +1,6 @@
-# My Agent · OMP 入口
+# z9t 使用说明
 
-面向编程与资料研究的产品入口，使用当前 fork 内的 OMP SDK 和终端界面。当前版本是 **0.2.0、本地源码试用版**。已提供显式资源、受控工具、研究来源、后台任务、直接文本恢复、MCP 与预设终端交接；本地浏览器 GUI 首版已实现并提交到本地主线，详见下方 GUI 说明。
-
-本分支在浏览器工作台启用多角色协作。本地 `main` 及默认终端入口保持单 agent，当前源码未发布。
+z9t（全名 zellosagent，原 My Agent）是基于 OMP 的编程和资料研究工作台。当前版本 **0.2.0** 可从源码试用。浏览器工作台支持多角色协作，默认终端入口使用单 Agent。
 
 2026-11-10 修复：PDF 字体目录使用跨平台本地路径格式，grep 以最多 16 文件并发减少大目录搜索等待，保留逐次授权、稳定分页和 15 秒上限。Windows 研究/搜索 31 项及真实 Host 的 620 文件搜索通过；Mac 实机与完整 Windows 套件尚未复验，见 [PDF 与搜索验收](../../docs/verification/windows-pdf-search-2026-11-10.md)。
 
@@ -24,7 +22,7 @@ Code Mode 在一次脚本里串联 `find`、`grep` 和 `read`。终端用 `/code
 
 ## 在当前工作区启动
 
-本地浏览器 GUI（首版）：首次或更新源码后先运行 `bun run agent:prepare`，冻结安装依赖并生成工作台，再运行 `bun run agent --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，兑换后从 URL 移除；会话凭证按浏览器标签页保存，支持刷新）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run agent --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前证据和边界见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md) 与 [交付基线](../../docs/verification/gui-delivery-baseline-2026-11-10.md)，E2E 可运行 `bun run gui:e2e`。
+本地浏览器 GUI（首版）：首次或更新源码后先运行 `bun run z9t:prepare`，冻结安装依赖并生成工作台，再运行 `bun run z9t --gui`，按终端打印的地址在浏览器打开（地址携带一次性票据，兑换后从 URL 移除；会话凭证按浏览器标签页保存，支持刷新）。`--gui` 与 `--demo`、`--home`、`--cwd`、`--preset`、`--resume`、`--permissions`、`--light` 组合使用；离线体验用 `bun run z9t --gui --demo`。服务只监听 `127.0.0.1`，检查 Host/Origin，拒绝跨站请求和未认证 WebSocket；浏览器不保存模型密钥。预设切换仍通过终端/重新启动完成。会话、项目任务（`projects/<projectId>/project.json`）、界面状态与草稿（`ui.json`）、侧聊记录（`sidechats.json`）保存在 `--home` 下。停止用 Ctrl+C 结束终端进程。当前证据和边界见 [GUI 验证](../../docs/verification/local-gui-2026-11-09.md) 与 [交付基线](../../docs/verification/gui-delivery-baseline-2026-11-10.md)，E2E 可运行 `bun run gui:e2e`。
 
 浏览器里直接在主输入框下任务，或者打开「聊天窗」继续独立对话。聊天中有明确的办事请求时，聊天 Agent 可以派给后台。后台运行期间可以继续聊天，同一聊天分组会显示任务状态、待批准的操作和完成后的简短回执。完整输出在工作区。终止工作用工作区的停止按钮；聊天窗的停止仅停止聊天回复。工作组的人工争议可在工作区输入 `/team list` 查看，并用 `/team read <ID>` 和 `/team resolve <ID> <A|B|alternative> <原因>` 查看和处理。轻量模式、目标执行中或完整授权档位下，聊天窗只聊天。重启后未完成的派单显示中断，不会自动重跑。
 
@@ -34,20 +32,21 @@ Code Mode 在一次脚本里串联 `find`、`grep` 和 `read`。终端用 `/code
 
 新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 
-此前完整验收环境：Bun 1.3.14、macOS arm64、OMP 18.10.3。完成对应平台的源码准备后运行：
+此前完整验收环境：Bun 1.3.14、macOS arm64、OMP 18.10.3。完成对应平台的源码准备后，在仓库根目录运行：
 
 ```sh
-cd my_agent
-bun run agent --demo
+bun run z9t --demo
 ```
+
+`bun run agent`、`bun run agent:prepare` 和 `bun run agent:sandbox` 仍可用。终端主菜单保持 `/agent`，Windows 系统沙箱的新入口为 `bun run z9t:sandbox`。
 
 默认使用“墨线”界面：宽窗口显示工作区侧栏，少于 100 列或 16 行时自动收起，输入固定在底部。`Ctrl+P` 打开可搜索操作面板，`F2` 切换或新建当前工作区会话，`F3` 管理资源与导入技能，`Ctrl+O` 展开/折叠执行记录。菜单用方向键选择、Enter 确认、Esc 返回；`/` 只列命令，`$` 只列已启用技能。会话草稿及附件在当前进程内随会话保留，退出后不保存未发送草稿。
 
 操作面板可以查看实际文件差异、研究来源和模型轨迹。差异与来源面板为只读，支持方向键、PgUp/PgDn、Home/End 滚动；轨迹仍需主动开启。侧栏可从操作面板收起。浏览器 Demo 中的鼠标按钮和独立分栏滚动没有照搬，真实终端使用键盘菜单和临时全屏查看面板。
 
-需要回到原界面时运行 `bun run agent --ui classic`；离线验证可加 `--demo`。墨线布局面向普通 ANSI 终端，Tern 原生界面继续使用原生布局；Windows 已通过工具驱动的 ConPTY 离线交互，Tern 尚未实测。
+需要回到原界面时运行 `bun run z9t --ui classic`；离线验证可加 `--demo`。墨线布局面向普通 ANSI 终端，Tern 原生界面继续使用原生布局；Windows 已通过工具驱动的 ConPTY 离线交互，Tern 尚未实测。
 
-新 clone 的源码先运行 `bun run agent:prepare`。它从官方 npm registry 按锁文件安装产品、GUI workspace 和工具视图生成器的依赖，生成视图并构建 GUI，再下载、校验同版本官方原生组件，不执行依赖安装脚本；保留锁定依赖集合，网络并发限制为 8。Windows 固定使用系统 tar，避免 Git Bash 的 GNU tar 误解析盘符。需要访问 npm registry；macOS arm64 是原有验收平台，最新 GUI 准备的实机证据在 Windows，Mac 尚待补验。这是使用预编译组件的源码启动流程，没有编译 Rust。此包依赖同仓库 workspace，不能直接当作独立 npm 包安装。
+新 clone 的源码先运行 `bun run z9t:prepare`。它从官方 npm registry 按锁文件安装产品、GUI workspace 和工具视图生成器的依赖，生成视图并构建 GUI，再下载、校验同版本官方原生组件，不执行依赖安装脚本；保留锁定依赖集合，网络并发限制为 8。Windows 固定使用系统 tar，避免 Git Bash 的 GNU tar 误解析盘符。需要访问 npm registry；macOS arm64 是原有验收平台，最新 GUI 准备的实机证据在 Windows，Mac 尚待补验。这是使用预编译组件的源码启动流程，没有编译 Rust。此包依赖同仓库 workspace，不能直接当作独立 npm 包安装。
 
 启动后等到“输入已就绪”再输入命令或粘贴问题。初始化期间的按键会被忽略，已积压的粘贴与按键片段会清理；若持续输入超过 2 秒未停止，启动会退出并提示重试。
 
@@ -56,29 +55,44 @@ bun run agent --demo
 指定工作目录、使用轻量模式或取得一次回答：
 
 ```sh
-bun run agent --demo --cwd /你的项目目录
-bun run agent --demo --light
-bun run agent --demo --print --prompt '你好'
+bun run z9t --demo --cwd /你的项目目录
+bun run z9t --demo --light
+bun run z9t --demo --print --prompt '你好'
 ```
 
-`--cwd` 控制模型工具和终端状态栏的工作目录；优先级为显式 `--cwd`、`MY_AGENT_CWD`、启动目录。`--light` 不加载选定的工作流指令、技能或工具，适合纯问答。`--print` 没有交互批准者，默认拒绝需人工批准的动作；显式选择 `--permissions auto` 或 `--permissions full` 时按该模式执行。
+`--cwd` 指定模型工具和终端状态栏使用的工作目录。优先顺序是 `--cwd`、`Z9T_CWD`、兼容的 `MY_AGENT_CWD`、启动目录。`--light` 不加载选定的工作流指令、技能或工具，适合纯问答。`--print` 没有交互批准者，默认拒绝需人工批准的动作；显式选择 `--permissions auto` 或 `--permissions full` 时按该模式执行。
+
+## 工作目录改名后继续使用旧会话
+
+如果实际改了工作目录名，先退出该工作区的终端和浏览器工作台，再搬移目录。以下命令应从 z9t 源码根目录运行。`--home` 使用之前存放 z9t 配置和会话的目录，`--from` 和 `--cwd` 都填写绝对路径。
+
+```sh
+bun run z9t relocate-workspace --home /旧数据目录 --from /旧工作目录 --cwd /新工作目录 --dry-run
+bun run z9t relocate-workspace --home /旧数据目录 --from /旧工作目录 --cwd /新工作目录
+```
+
+第一条只预览。确认会话和目标目录后再执行第二条。实际改写前会备份原会话文件与会话清单。如果命令报告跳过，先查看原因，再用同样的参数重试。完成后，用 `--cwd` 指向新目录启动。
+
+如果预览提示 `configuration-mismatch`，可以在预览和正式命令中都加上 `--keep-incompatible-history`。这会让历史在新目录下可见，并保留原配置签名。继续对话仍须通过正常的恢复校验。
+
+如果某个子目录平时也单独作为工作区使用，请先为它单独运行同一命令，再处理外层目录。会话里搬移前的文件修改仍可查看差异，撤销旧路径的改动需在新工作区手动完成。
 
 ## 配置真实服务
 
 ```sh
-bun run agent setup --defaults
-bun run agent doctor
+bun run z9t setup --defaults
+bun run z9t doctor
 ```
 
-默认配置在 `~/.my-agent-omp/config.json`。使用 `--home /绝对路径` 或 `MY_AGENT_HOME` 可指定另一个独立目录；会话、资源清单、来源、任务和恢复记录保存在同一目录内。不会自动导入旧 Pi 配置或会话。`setup --defaults` 保存当前有效配置，首次运行时使用默认值，不覆盖已有配置为出厂值。
+数据目录保存 `config.json`、会话、资源清单、来源、任务和恢复记录。可以用 `--home /绝对路径` 指定，其次读取 `Z9T_HOME` 和兼容的 `MY_AGENT_HOME`。均未设置时，已有 `~/.my-agent-omp` 的用户继续在原目录读写，新用户使用 `~/.z9t`。`setup --defaults` 保存当前有效配置，首次运行时使用默认值。
 
 在自己的终端设置环境变量，密钥不要发送到聊天中：
 
 ```sh
 export OPENCODE_API_KEY='你的 OpenCode Go 密钥'
 export TAVILY_API_KEY='你的 Tavily 密钥'
-bun run agent doctor
-bun run agent --cwd /你的项目目录
+bun run z9t doctor
+bun run z9t --cwd /你的项目目录
 ```
 
 默认模型配置为 `provider: opencode-go`、`id: deepseek-v4.1-flash`；搜索为 Tavily。配置只保存密钥的环境变量名。`doctor` 仅检查配置、运行时与依赖，不发送模型或搜索请求，也不证明真实连通性。已有 OpenCode Go / DeepSeek V4.1 Flash max 的最小链路和辅助式代码任务证据；地区、长期额度、Tavily 真实账号及更广任务质量仍待验证，见 [当前交付](../../docs/workflow-agent-delivery.md)。
@@ -207,15 +221,15 @@ manual 模式首次连接需要批准，实际工具调用按完整参数另行�
 - 修改和来源记录使用 SQLite 按需读取及内容去重，旧 JSON 导入后保留原件。最近列表有界，但累计超过 100 次修改或 200 项来源不会再硬停；`/undo` 仍覆盖最新运行的全部已记录文件。`/session` 可查看存储统计，当前不自动删除旧证据。
 - `/undo` 按轮恢复，菜单支持逐次查看差异和恢复；两者共用批准、计划模式和忙碌检查。目标又有变化时拒绝覆盖。shell、MCP 修改、链接文件、二进制、大文件和外部编辑器不属于通用撤销范围。操作时应暂停其他程序对目标文件的并发写入。
 
-若配置损坏且存在最近有效备份，可运行 `bun run agent restore-config`，同样传入原来的 `--home`。损坏原件会单独保留。
+若配置损坏且存在最近有效备份，可运行 `bun run z9t restore-config`，同样传入原来的 `--home`。损坏原件会单独保留。
 
 ## 本地诊断
 
 排查模型长等待时，可先手动 `/trace on`，再用 `/trace list` 看当前阶段和实际传输次数，或 `/trace show ID` 查看 `timings` / `transportAttempts`。计时区分正文就绪、实际 HTTP 尝试、响应头与首个 SSE 事件；没有观察到的时间点保持缺失。最终 HTTP 200 不代表前面没有连接失败或重试，首个 SSE 事件也不等于首字输出。轨迹仍默认关闭，不新增请求头或原始响应流记录；具体对照与边界见[长等待验收](../../docs/verification/long-wait-2026-10-30.md)。
 
 ```sh
-bun run agent diagnose
-bun run agent diagnose --output /你选择的新路径/diagnostic.json
+bun run z9t diagnose
+bun run z9t diagnose --output /你选择的新路径/diagnostic.json
 ```
 
 `diagnose` 默认在终端预览，只有指定 `--output` 才保存文件，已存在的文件不会覆盖。可以继续使用 `--home`、`--cwd` 选择配置及项目。即使配置损坏，诊断也会输出受控的配置错误提示，不改坏文件。

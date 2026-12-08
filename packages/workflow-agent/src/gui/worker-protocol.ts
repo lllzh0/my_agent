@@ -8,7 +8,7 @@ import {
 	type GuiInteractionAnswer,
 	type GuiSnapshot,
 	type RuntimeScope,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 
 export const GUI_WORKER_PROTOCOL_VERSION = 1 as const;
 export const GUI_WORKER_TOKEN_ENV = "MY_AGENT_GUI_TOKEN";

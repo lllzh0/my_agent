@@ -7,10 +7,11 @@ import {
 	type ProjectMemoryEntry,
 	type ProjectMemorySnapshot,
 	type ProjectMemorySource,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { gitInfo } from "@oh-my-pi/pi-natives/vcs";
 import { withFileLock } from "@oh-my-pi/pi-utils";
 import { digest, record, redact } from "../storage";
+import { workspaceStorageKey } from "../workspace-moves";
 import { readJsonDocument, writeJsonDocument } from "./files";
 import { ProjectStorageError } from "./types";
 
@@ -84,7 +85,17 @@ export class ProjectMemoryStore {
 	static async open(home: string, workspace: string): Promise<ProjectMemoryStore> {
 		const cwd = await fs.realpath(workspace);
 		const gitDir = await trustedGitDirectory(cwd);
-		const scope = gitDir ? `git:${gitDir}` : `directory:${cwd}`;
+		let scope: string;
+		if (gitDir) {
+			const gitName = path.basename(gitDir);
+			const storageGitDir =
+				gitName.toLowerCase() === ".git"
+					? path.join(await workspaceStorageKey(home, path.dirname(gitDir)), gitName)
+					: gitDir;
+			scope = `git:${storageGitDir}`;
+		} else {
+			scope = `directory:${await workspaceStorageKey(home, cwd)}`;
+		}
 		return new ProjectMemoryStore(path.join(home, "memory", "projects", digest(scope), "memory.json"));
 	}
 

@@ -9,9 +9,9 @@
 使用 Windows 10/11、本地 NTFS 工作目录、Bun 1.3.14+ 和 Git。建议使用 Windows Terminal。先在普通 PowerShell 进入源码目录：
 
 ```powershell
-bun run agent:prepare
-bun run agent:sandbox status
-bun run agent --demo --print --prompt '确认可以离线启动'
+bun run z9t:prepare
+bun run z9t:sandbox status
+bun run z9t --demo --print --prompt '确认可以离线启动'
 ```
 
 prepare 从官方 registry 按锁文件安装基础依赖，跳过安装脚本并降低下载并发，生成工具视图并校验同版本原生组件；不安装系统沙箱。Windows x64 使用官方包中的 baseline 组件，不要求 AVX2。现有 macOS arm64 路径保留。本轮新目录准备与回归见 [批次 1](verification/batch1-cross-platform-2026-10-29.md)。
@@ -19,16 +19,16 @@ prepare 从官方 registry 按锁文件安装基础依赖，跳过安装脚本�
 命令隔离需要主动进行一次系统安装：
 
 ```powershell
-bun run agent:sandbox install
-bun run agent:sandbox status
-bun run agent doctor
+bun run z9t:sandbox install
+bun run z9t:sandbox status
+bun run z9t doctor
 ```
 
 安装会请求管理员 UAC，创建 `srt-sandbox` 本地账户、关联用户组和 WFP 网络规则。默认跳过整个用户目录的读取授权，也不开放任意 loopback 端口；普通启动不自动执行这些系统修改。未安装或检查失败时，普通/自动权限下命令和本地 MCP 拒绝启动。文件、聊天和 HTTP 研究功能不需要这次安装。
 
 本入口要求没有整用户目录读取授权；若同机其他应用已授予该权限，会拒绝执行并提示，不擅自撤回其他应用的授权。默认依靠专用账户保护宿主私有目录，只在明确授权的目录内设置敏感路径 DENY，避免每次启动扫描并更新整个宿主用户目录的 ACL。
 
-Windows 专用依赖精确固定为 `@anthropic-ai/sandbox-runtime@0.0.81`（别名 `@my-agent/windows-sandbox`）；macOS 继续使用原 0.0.50。系统安装和卸载会影响同机使用该上游沙箱的其他应用，应由机器使用者管理。卸载及残留 ACL 清理方式见 [上游 Windows 文档](https://github.com/anthropics/sandbox-runtime#windows-alpha)。
+Windows 专用依赖精确固定为 `@anthropic-ai/sandbox-runtime@0.0.81`（别名 `@z9t/windows-sandbox`）；macOS 继续使用原 0.0.50。系统安装和卸载会影响同机使用该上游沙箱的其他应用，应由机器使用者管理。卸载及残留 ACL 清理方式见 [上游 Windows 文档](https://github.com/anthropics/sandbox-runtime#windows-alpha)。
 
 若管理员执行 `acl recover` 仍在 `.acl-init.lock` 报拒绝访问，先检查 helper 的完整性标签；仓库目录继承 Low 时，管理员身份也不能使 Low 进程写入 Medium 状态文件。本次仅修正单个 helper 为 Medium，操作及证据见上述验收记录；不应降低锁文件/状态库保护或递归重置目录 ACL。标签不由 Git 保存，重装依赖后可能需要重新检查。
 
@@ -37,7 +37,7 @@ Windows 专用依赖精确固定为 `@anthropic-ai/sandbox-runtime@0.0.81`（别
 ```powershell
 $env:OPENCODE_API_KEY = '你的密钥'
 $env:TAVILY_API_KEY = '你的密钥'
-bun run agent --cwd E:\your-project
+bun run z9t --cwd E:\your-project
 ```
 
 ## 命令和边界

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { contained } from "../policy/paths";
 import { normalizeProfileName } from "@oh-my-pi/pi-utils/profile-name";
-import type { CodeMode } from "@my-agent/workflow-ui-protocol";
+import type { CodeMode } from "@z9t/workflow-ui-protocol";
 import { CODE_TOOLS } from "../code-mode/runner";
 import type { Config } from "../config/config";
 import { digest, readJson, record } from "../storage";

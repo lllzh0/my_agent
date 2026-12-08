@@ -45,7 +45,7 @@ import type {
 	TranscriptEntry,
 	UiStateUpdateWire,
 	WorkspaceUiStateWire,
-} from "@my-agent/workflow-ui-protocol";
+} from "@z9t/workflow-ui-protocol";
 import { ProjectStore } from "../project/store";
 import { UiStateStore } from "../project/ui-state";
 import type { ProjectCommand, ProjectSnapshot, UiStateUpdate, WorkspaceUiState } from "../project/types";
@@ -106,9 +106,9 @@ export interface WorkerSettings {
 export function settingsFromEnvironment(): WorkerSettings {
 	const token = process.env[GUI_WORKER_TOKEN_ENV]?.trim();
 	if (!token) throw new Error(`缺少 ${GUI_WORKER_TOKEN_ENV}；GUI worker 只能由服务进程启动`);
-	const home = process.env.MY_AGENT_HOME;
-	const cwd = process.env.MY_AGENT_CWD;
-	if (!home || !cwd) throw new Error("GUI worker 缺少 MY_AGENT_HOME/MY_AGENT_CWD");
+	const home = process.env.Z9T_HOME ?? process.env.MY_AGENT_HOME;
+	const cwd = process.env.Z9T_CWD ?? process.env.MY_AGENT_CWD;
+	if (!home || !cwd) throw new Error("GUI worker 缺少数据目录或工作目录");
 	const preset = process.env.MY_AGENT_GUI_PRESET?.trim() || undefined;
 	const permissions = process.env.MY_AGENT_GUI_PERMISSIONS?.trim();
 	const resumeSessionId = process.env.MY_AGENT_GUI_RESUME_SESSION_ID?.trim();
