@@ -246,3 +246,84 @@ test("a task persists nonconsecutive fragments once and removing one preserves t
 		await fs.rm(root, { recursive: true, force: true });
 	}
 });
+
+test("a task next step survives reopening, remains on unrelated edits, and can be cleared", async () => {
+	const { root, home, workspace, store } = await fixture();
+	try {
+		const legacy = await created(store, "旧任务");
+		const legacyId = legacy.tasks[0]!.id;
+		expect(legacy.tasks[0]).not.toHaveProperty("nextStep");
+		const withNextStep = await store.apply(
+			{ type: "create", title: "XY 标注", nextStep: "  先人工标注边界题  " },
+			legacy.revision,
+		);
+		const taskId = withNextStep.tasks[1]!.id;
+		const reopened = await ProjectStore.open(home, workspace);
+		expect((await reopened.read()).tasks[0]).not.toHaveProperty("nextStep");
+		expect((await reopened.read()).tasks[1]?.nextStep).toBe("先人工标注边界题");
+		const edited = await reopened.apply(
+			{ type: "update", taskId, description: "留出集不混训" },
+			withNextStep.revision,
+		);
+		expect(edited.tasks[1]?.nextStep).toBe("先人工标注边界题");
+		const cleared = await reopened.apply({ type: "update", taskId, nextStep: "" }, edited.revision);
+		expect(cleared.tasks[1]).not.toHaveProperty("nextStep");
+		expect((await reopened.read()).tasks[1]).not.toHaveProperty("nextStep");
+		await expect(
+			reopened.apply({ type: "update", taskId: legacyId, nextStep: "长".repeat(241) }, cleared.revision),
+		).rejects.toMatchObject({ code: "invalid" });
+		expect((await reopened.read()).revision).toBe(cleared.revision);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("starting a pending task links and activates it in one revision without duplicates", async () => {
+	const { root, store } = await fixture();
+	try {
+		const before = await created(store, "SCP 核对实际请求");
+		const taskId = before.tasks[0]!.id;
+		const session = { presetId: "research", sessionId: "test-session" };
+		const command = { type: "startSession", taskId, session } as const;
+		const started = await store.apply(command, before.revision);
+		expect(started.revision).toBe(before.revision + 1);
+		expect(started.tasks[0]).toMatchObject({
+			stage: "active",
+			revision: 2,
+			sessions: [{ ...session, linkedAt: expect.any(Number) }],
+		});
+		await expect(store.apply(command, started.revision)).rejects.toMatchObject({ code: "invalid" });
+		expect((await store.read()).tasks[0]?.sessions).toHaveLength(1);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});
+
+test("start session preserves waiting, review and completed tasks without linking them", async () => {
+	const { root, store } = await fixture();
+	try {
+		const initial = await created(store, "等人工标注");
+		const taskId = initial.tasks[0]!.id;
+		const cmd = {
+			type: "startSession",
+			taskId,
+			session: { presetId: "research", sessionId: "test-session" },
+		} as const;
+		const waiting = await store.apply(
+			{ type: "waiting", taskId, waiting: { kind: "user", reason: "等评分" } },
+			initial.revision,
+		);
+		await expect(store.apply(cmd, waiting.revision)).rejects.toMatchObject({ code: "invalid" });
+		const unblocked = await store.apply({ type: "waiting", taskId }, waiting.revision);
+		const review = await store.apply({ type: "stage", taskId, stage: "review" }, unblocked.revision);
+		await expect(store.apply(cmd, review.revision)).rejects.toMatchObject({ code: "invalid" });
+		const done = await store.apply(
+			{ type: "accept", taskId, evidence: { kind: "user", summary: "验收通过" } },
+			review.revision,
+		);
+		await expect(store.apply(cmd, done.revision)).rejects.toMatchObject({ code: "invalid" });
+		expect(await store.read()).toEqual(done);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+});

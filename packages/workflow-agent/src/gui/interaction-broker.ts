@@ -1,4 +1,5 @@
 import type {
+	FileApprovalPreview,
 	GuiInteractionAnswer,
 	InteractionKind,
 	InteractionOption,
@@ -11,6 +12,7 @@ export interface InteractionRequest {
 	title: string;
 	sideChannelId?: string;
 	detail?: string;
+	filePreview?: FileApprovalPreview;
 	options?: InteractionOption[];
 }
 
@@ -84,6 +86,7 @@ export class InteractionBroker {
 			title: input.title,
 			...(input.sideChannelId ? { sideChannelId: input.sideChannelId } : {}),
 			...(input.detail === undefined ? {} : { detail: input.detail }),
+			...(input.filePreview === undefined ? {} : { filePreview: { ...input.filePreview } }),
 			...(input.options === undefined ? {} : { options: input.options.map(option => ({ ...option })) }),
 			createdAt: Date.now(),
 		};

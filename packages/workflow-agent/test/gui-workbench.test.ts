@@ -1,13 +1,15 @@
 import { beforeAll, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
-import type {
-	CommandResult,
-	GuiCommand,
-	GuiEvent,
-	GuiSnapshot,
-	JobSummary,
-	ProjectSnapshotWire,
+import {
+	type CommandResult,
+	type GuiCommand,
+	type GuiEvent,
+	type GuiSnapshot,
+	type JobSummary,
+	type ProjectSnapshotWire,
+	type TranscriptEntry,
+	parseGuiCommand,
 } from "@z9t/workflow-ui-protocol";
 import {
 	parseHTML,
@@ -254,6 +256,59 @@ test("Escape closes overlays and leaves composition and approvals alone before s
 	expect(stops()).toHaveLength(0);
 	escape("#draft");
 	expect(stops()).toHaveLength(1);
+});
+
+test("file approval shows readable changes, labels incomplete previews, and keeps expanded details open", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("interaction", {
+		requestId: "edit-approval",
+		scope,
+		kind: "approval",
+		title: "允许 edit？",
+		createdAt: 2,
+		filePreview: {
+			target: "/fixture/hello.ts",
+			operation: "replace",
+			diff: [
+				"--- 修改前",
+				"+++ 修改后",
+				"@@ -1,9 +1,9 @@",
+				"-const oldValue = 1;",
+				"+const newValue = '<b>原样显示</b>';",
+				...Array.from({ length: 8 }, (_, index) => ` unchanged ${index}`),
+				"+最后可见的一行",
+			].join("\n"),
+			addedLines: 2,
+			removedLines: 1,
+			replaceAll: true,
+			truncated: true,
+			hiddenControls: true,
+		},
+	});
+	const card = gui.select(".file-approval");
+	expect(card.textContent).toContain("/fixture/hello.ts");
+	expect(card.textContent).toContain("每个匹配片段");
+	expect(card.textContent).toContain("新增 2 行");
+	expect(card.textContent).toContain("行号相对于匹配片段");
+	expect(card.textContent).toContain("未展示");
+	expect(card.textContent).toContain("不可见字符");
+	expect(card.querySelector('[data-decision="session"]')?.textContent).toContain("完全相同");
+	expect(card.textContent).toContain("下一条消息");
+	expect(card.querySelector(".approval-diff-remove")?.textContent).toBe("-const oldValue = 1;");
+	expect(card.querySelector(".approval-diff-add")?.textContent).toBe("+const newValue = '<b>原样显示</b>';");
+	expect(card.querySelector("b")).toBeNull();
+	const details = gui.select(".approval-details");
+	expect(details.hasAttribute("open")).toBe(false);
+	expect(details.textContent).toContain("最后可见的一行");
+	details.setAttribute("open", "");
+	const scrollable = (selector: string) => gui.select<HTMLElement & { scrollTop: number }>(selector);
+	scrollable(".approval-details .approval-diff").scrollTop = 72;
+	scrollable(".interactions").scrollTop = 48;
+	gui.emit("notice", { level: "info", message: "后台任务继续" });
+	expect(gui.select(".approval-details").hasAttribute("open")).toBe(true);
+	expect(scrollable(".approval-details .approval-diff").scrollTop).toBe(72);
+	expect(scrollable(".interactions").scrollTop).toBe(48);
 });
 
 test("the run status separates the model from live commands and links to the current decision", () => {
@@ -567,6 +622,68 @@ test("a chat window reloads the visible channel after reconnect and can jump to 
 	]);
 	gui.select("#open-panel-sidechat").click();
 	expect(gui.select<HTMLTextAreaElement>("#side-input").value).toBe("稍后继续");
+});
+
+test("related reads collapse into one line and keep expansion across live updates", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("interaction.settled", { requestId: "question" });
+	const tool = (id: string, name: string, callId: string, outcome?: string): TranscriptEntry => ({
+		id,
+		role: "tool",
+		text: outcome ?? `调用 ${name}`,
+		at: 1,
+		tool: { name, callId, ...(outcome ? { status: "succeeded" } : {}) },
+	});
+	const append = (...entries: TranscriptEntry[]) => gui.emit("transcript.append", { session, entries });
+	append(tool("m1:call:0", "read", "one"), tool("m1:call:1", "grep", "two"));
+	const groups = () => [...gui.document.querySelectorAll(".chat .tool-row > details")];
+	expect(groups()).toHaveLength(1);
+	expect(groups()[0]?.hasAttribute("open")).toBe(false);
+	expect(groups()[0]?.querySelector("summary")?.textContent).toContain("读取 1 次 · 搜索 1 次");
+	gui.emit("runtime", {
+		...snapshot.runtime!,
+		activity: { kind: "tool", toolName: "grep", toolCallId: "two", since: 1 },
+	});
+	let reachedTool = false;
+	Object.assign(gui.select('[data-entry-id="m1:call:1"]'), { scrollIntoView: () => (reachedTool = true) });
+	gui.select("#reply-jump").click();
+	expect(reachedTool).toBe(true);
+	expect(groups()[0]?.hasAttribute("open")).toBe(true);
+	append(tool("m2:result", "grep", "two", "搜索结果"), tool("m3:result", "read", "one", "文件内容"));
+	const matchingItems = groups()[0]?.querySelectorAll(".tool-item");
+	expect(matchingItems).toHaveLength(2);
+	expect(matchingItems?.[0]?.textContent).toContain("文件内容");
+	expect(matchingItems?.[1]?.textContent).toContain("搜索结果");
+	expect(groups()[0]?.hasAttribute("open")).toBe(true);
+	append({ id: "reply", role: "assistant", text: "继续查看另一个位置。", at: 2 }, tool("m4:call:0", "read", "three"));
+	gui.emit("notice", { level: "info", message: "刷新工作台" });
+	expect(groups().map(group => group.hasAttribute("open"))).toEqual([true, false]);
+});
+
+test("a background command shows its exit code and reason after it fails and links to its log", () => {
+	const gui = workbench();
+	gui.control(true);
+	gui.emit("transcript.append", {
+		session,
+		entries: [
+			{ id: "m1:call:0", at: 1, role: "tool", text: "调用 bash", tool: { name: "bash", callId: "run" } },
+			{
+				id: "m2:result",
+				at: 2,
+				role: "tool",
+				text: "原始命令输出",
+				tool: { name: "bash", callId: "run", status: "succeeded", job },
+			},
+		],
+	});
+	expect(gui.select(".chat .tool-row summary").textContent).toContain("运行中");
+	gui.emit("jobs", { jobs: [{ ...job, status: "failed", exitCode: 1, failureSummary: "断言失败" }] });
+	const row = gui.select(".chat .tool-row");
+	expect(row.querySelector("details")?.hasAttribute("open")).toBe(false);
+	expect(row.querySelector("summary")?.textContent).toContain("失败 · 退出码 1 · 断言失败");
+	gui.select(".chat .tool-row button").click();
+	expect(gui.commands.at(-1)).toMatchObject({ type: "jobs.output", jobId: job.id });
 });
 
 test("streamed markup stays plain until completion, then shows headings and copyable code", () => {
@@ -898,5 +1015,118 @@ test("a rejected acceptance keeps the evidence and can retry after refreshing th
 		type: "project.apply",
 		expectedRevision: 2,
 		command: { type: "accept", evidence: { kind: "user", summary: "回归用例通过" } },
+	});
+});
+
+function openTaskBoardForTest(task: ProjectSnapshotWire["tasks"][number]) {
+	const gui = workbench();
+	gui.control(true);
+	const project = { ...projectFixture, tasks: [task] };
+	gui.emit("snapshot", {
+		...snapshot,
+		cursor: 2,
+		pending: [],
+		project,
+		runtime: { ...snapshot.runtime!, status: "idle", jobs: [] },
+	});
+	const initial = gui.commands.findLast(item => item.type === "project.read");
+	if (initial) gui.reply({ commandId: initial.commandId, ok: true, data: { project } });
+	gui.select("#project-capsule").click();
+	gui.document.querySelector<HTMLButtonElement>("#task-group-queued")?.click();
+	return { gui, project };
+}
+
+test("starts a task from its card, links the exact new session, and never submits a message", async () => {
+	const task = {
+		...projectTask,
+		stage: "queued" as const,
+		waiting: undefined,
+		sessions: [],
+		nextStep: "先核对 768K 原文",
+	};
+	const { gui, project } = openTaskBoardForTest(task);
+	expect(gui.select(".task-next-step").textContent).toContain("先核对 768K 原文");
+	gui.select("[data-task-primary]").click();
+	await Bun.sleep(0);
+	const create = gui.commands.at(-1)!;
+	expect(create.type).toBe("sessions.new");
+	expect(gui.select<HTMLButtonElement>("[data-task-primary]").disabled).toBe(true);
+	const newSession = { presetId: session.presetId, sessionId: "minted-by-server" };
+	gui.reply({ ok: true, commandId: create.commandId, data: { session: newSession } });
+	await Bun.sleep(0);
+	const apply = gui.commands.at(-1)!;
+	expect(apply).toMatchObject({
+		type: "project.apply",
+		expectedRevision: 1,
+		command: { type: "startSession", taskId: task.id, session: newSession },
+	});
+	gui.reply({
+		ok: true,
+		commandId: apply.commandId,
+		data: { project: { ...project, revision: 2, tasks: [{ ...task, stage: "active", sessions: [newSession] }] } },
+	});
+	await Bun.sleep(0);
+	expect(gui.document.querySelector(".project-panel")).toBeNull();
+	expect(gui.commands.filter(c => c.type === "sessions.new")).toHaveLength(1);
+	expect(gui.commands.some(c => c.type === "chat.submit")).toBe(false);
+});
+
+test("an association conflict retries the existing session instead of creating a duplicate", async () => {
+	const task = { ...projectTask, stage: "active" as const, waiting: undefined, sessions: [] };
+	const { gui, project } = openTaskBoardForTest(task);
+	gui.select("[data-task-primary]").click();
+	await Bun.sleep(0);
+	const created = gui.commands.at(-1)!;
+	const newSession = { presetId: session.presetId, sessionId: "orphan-retry" };
+	gui.reply({ ok: true, commandId: created.commandId, data: { session: newSession } });
+	await Bun.sleep(0);
+	const write = gui.commands.at(-1)!;
+	gui.reply({ ok: false, commandId: write.commandId, code: "conflict" });
+	await Bun.sleep(0);
+	const reload = gui.commands.findLast(item => item.type === "project.read")!;
+	gui.reply({ ok: true, commandId: reload.commandId, data: { project: { ...project, revision: 2 } } });
+	expect(gui.select("[data-task-primary]").textContent).toBe("重试关联会话");
+	gui.select("[data-task-primary]").click();
+	await Bun.sleep(0);
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "project.apply",
+		expectedRevision: 2,
+		command: { type: "startSession", taskId: task.id, session: newSession },
+	});
+	expect(gui.commands.filter(item => item.type === "sessions.new")).toHaveLength(1);
+});
+
+test("continues a titled linked session with a valid activation command and keeps separate preview links", async () => {
+	const other = { presetId: session.presetId, sessionId: "previous" };
+	const latest = { presetId: session.presetId, sessionId: "most-recent" };
+	const { gui } = openTaskBoardForTest({
+		...projectTask,
+		stage: "active",
+		waiting: undefined,
+		sessions: [other, { ...latest, title: "已保存的会话标题" }],
+		nextStep: "标注边界题",
+	});
+	expect(gui.document.querySelectorAll("[data-task-session]")).toHaveLength(2);
+	expect(gui.select("[data-task-primary]").textContent).toBe("继续任务");
+	gui.select("[data-task-primary]").click();
+	await Bun.sleep(0);
+	expect(parseGuiCommand(gui.commands.at(-1))).toMatchObject({ type: "sessions.activate", session: latest });
+	expect(gui.commands.some(item => item.type === "sessions.read" && item.session.sessionId === latest.sessionId)).toBe(
+		false,
+	);
+});
+
+test("edits and clears a task next step without replacing its description", () => {
+	const task = { ...projectTask, nextStep: "旧的下一步", description: "保留背景" };
+	const { gui } = openTaskBoardForTest(task);
+	gui.select('[data-action="edit"]').click();
+	const next = gui.select<HTMLTextAreaElement>('[name="nextStep"]');
+	expect(next.value).toBe(task.nextStep);
+	next.value = "";
+	gui.dispatch(next, "input");
+	gui.dispatch(gui.select("#task-form"), "submit");
+	expect(gui.commands.at(-1)).toMatchObject({
+		type: "project.apply",
+		command: { type: "update", taskId: task.id, nextStep: "", description: task.description },
 	});
 });

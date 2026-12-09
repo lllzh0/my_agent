@@ -4,7 +4,9 @@ z9t（全名 zellosagent，原 My Agent）是基于 Oh My Pi（OMP）的本地�
 
 ## 从源码试用
 
-用 Bun 1.3.14 或更新版本，在仓库根目录运行这两条命令。
+当前从源码运行，需要 Bun 1.3.14 或更新版本。没装 Bun 的机器可以先安装，也可以解压官方的 Bun 可执行文件，只在当前终端临时加到 `PATH`。z9t 的源码准备支持 Apple 芯片 Mac 和 Windows x64/ARM64。 [Bun 安装与下载](https://bun.com/docs/installation) · [便携 Bun 准备步骤](docs/workflow-agent-delivery.md#没有安装-bun-时)
+
+拿到源码后，在仓库根目录运行。
 
 ```sh
 bun run z9t:prepare

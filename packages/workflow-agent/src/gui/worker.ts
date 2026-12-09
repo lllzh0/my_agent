@@ -19,9 +19,11 @@ import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/mes
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { setSessionArchived, setSessionPinned } from "@oh-my-pi/pi-coding-agent/session/session-pins";
 import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { sanitizeText } from "@oh-my-pi/pi-utils";
 import type {
 	ChatSoul,
 	CommandResult,
+	FileApprovalPreview,
 	GoalSnapshot,
 	GuiEvent,
 	GuiInteractionAnswer,
@@ -65,6 +67,7 @@ import { presetId as validatePresetId } from "../presets/presets";
 import { ProductActions } from "../control/actions";
 import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
 import { applyApprovalMode } from "../control/permissions";
+import type { Request } from "../policy/policy";
 import { openHost, type Host } from "../runtime/host";
 import type { ModelBinding } from "../models/controller";
 import { redact } from "../storage";
@@ -146,6 +149,7 @@ function projectWire(
 			number: task.number,
 			title: task.title,
 			...(task.description === undefined ? {} : { description: task.description }),
+			...(task.nextStep === undefined ? {} : { nextStep: task.nextStep }),
 			stage: task.stage,
 			focused: task.focus,
 			acceptance: task.acceptance,
@@ -768,11 +772,14 @@ class WorkerWorkspace implements WorkspacePort {
 		return this.#host.state.traces?.enabled ?? false;
 	}
 
-	async newSession(): Promise<void> {
+	async newSession(): Promise<SessionKey> {
+		const sessions = this.#host.state.sessions;
+		if (!sessions) throw new Error("当前运行没有会话控制器");
 		await this.#cancelSideChat();
-		await this.#host.state.sessions?.startNew();
+		await sessions.startNew();
 		this.#activateGeneration();
 		this.#changed();
+		return { presetId: this.#presetId(), sessionId: this.#host.state.sessionId };
 	}
 
 	async activateSession(key: SessionKey): Promise<void> {
@@ -812,7 +819,8 @@ class WorkerWorkspace implements WorkspacePort {
 		const agentDir = workspaceSessionAgentDir(this.#host.state.home, key.presetId);
 		switch (action.kind) {
 			case "rename": {
-				const manager = await SessionManager.open(file, root.sessionDir, undefined, {
+				const storage = new FileSessionStorage(path.dirname(agentDir));
+				const manager = await SessionManager.open(file, root.sessionDir, storage, {
 					throwIfMissing: true,
 					suppressBreadcrumb: true,
 				});
@@ -836,36 +844,38 @@ class WorkerWorkspace implements WorkspacePort {
 				await setSessionArchived(key.sessionId, action.archived, agentDir);
 				break;
 			case "delete":
-				await this.#deleteSession(key, file);
+				await this.#deleteSession(key, file, path.dirname(agentDir));
 				break;
 		}
 	}
 
-	async #deleteSession(key: SessionKey, file: string): Promise<void> {
-		const project = await (await this.#stores()).project.read();
+	async #deleteSession(key: SessionKey, file: string, configRoot: string): Promise<void> {
 		const matches = (session: SessionKey | undefined) =>
 			session?.presetId === key.presetId && session.sessionId === key.sessionId;
-		if (
-			project.tasks.some(
-				task =>
-					task.sessions.some(matches) ||
-					task.fragments?.some(fragment => matches(fragment.session)) ||
-					task.evidence.some(evidence => matches(evidence.session)),
+		const { project } = await this.#stores();
+		await project.withLockedSnapshot(async snapshot => {
+			if (
+				snapshot.tasks.some(
+					task =>
+						task.sessions.some(matches) ||
+						task.fragments?.some(fragment => matches(fragment.session)) ||
+						task.evidence.some(evidence => matches(evidence.session)),
+				)
 			)
-		)
-			throw new Error("会话仍关联项目任务或验收证据。可以先归档，或移除关联后删除。");
-		if (matches(this.scope())) {
-			this.#host.state.sessions?.assertIdle();
-			await this.newSession();
-		}
-		const storage = new FileSessionStorage();
-		const release = storage.claimSession(key.sessionId, file);
-		if (!release) throw new Error("会话正在其他窗口中使用，或已经变化。关闭该会话后可重试。");
-		try {
-			await storage.deleteSessionWithArtifacts(file);
-		} finally {
-			release();
-		}
+				throw new Error("会话仍关联项目任务或验收证据。可以先归档，或移除关联后删除。");
+			if (matches(this.scope())) {
+				this.#host.state.sessions?.assertIdle();
+				await this.newSession();
+			}
+			const storage = new FileSessionStorage(configRoot);
+			const release = storage.claimSession(key.sessionId, file);
+			if (!release) throw new Error("会话正在其他窗口中使用，或已经变化。关闭该会话后可重试。");
+			try {
+				await storage.deleteSessionWithArtifacts(file);
+			} finally {
+				release();
+			}
+		});
 	}
 
 	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string) {
@@ -996,16 +1006,21 @@ class WorkerWorkspace implements WorkspacePort {
 	}
 
 	async applyProject(command: ProjectApplyCommandWire, expectedRevision: number): Promise<ProjectSnapshotWire> {
-		let change: ProjectCommand;
-		if (command.type === "attachFragment") {
-			const { session, sourceId } = command.fragment;
-			const root = await this.#readableSessionRoot(session.presetId);
-			change = { ...command, fragment: await readTaskFragment(root, session, sourceId) };
-		} else {
-			change = command;
-		}
+		const prepare = async (): Promise<ProjectCommand> => {
+			if (command.type === "attachFragment") {
+				const { session, sourceId } = command.fragment;
+				const root = await this.#readableSessionRoot(session.presetId);
+				return { ...command, fragment: await readTaskFragment(root, session, sourceId) };
+			}
+			if (command.type === "linkSession" || command.type === "startSession")
+				await resolveSessionFile(
+					await this.#readableSessionRoot(command.session.presetId),
+					command.session.sessionId,
+				);
+			return command;
+		};
 		const snapshot = await this.#projectWithSessionTitles(
-			await (await this.#stores()).project.apply(change, expectedRevision),
+			await (await this.#stores()).project.apply(prepare, expectedRevision),
 		);
 		this.#channel.event(this.workspaceScope(), "project", snapshot);
 		return snapshot;
@@ -1040,20 +1055,45 @@ function truncateJson(value: unknown): string {
 	return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
 }
 
+function fileApprovalPreview(request: Request): FileApprovalPreview | undefined {
+	if (request.kind !== "write" || !["write", "edit", "write_report"].includes(request.tool)) return;
+	const fields = request.parameters;
+	const operation = fields?.previewKind;
+	if (!fields || typeof fields.diff !== "string") return;
+	if (operation !== "create" && operation !== "overwrite" && operation !== "replace") return;
+	const cleanTarget = sanitizeText(request.target);
+	const cleanDiff = sanitizeText(fields.diff);
+	const target = String(redact(cleanTarget));
+	const diff = String(redact(cleanDiff));
+	return {
+		target,
+		operation,
+		diff,
+		...(typeof fields.addedLines === "number" ? { addedLines: fields.addedLines } : {}),
+		...(typeof fields.removedLines === "number" ? { removedLines: fields.removedLines } : {}),
+		...(operation === "replace" ? { replaceAll: fields.replaceAll === true } : {}),
+		truncated: fields.previewTruncated === true,
+		...(target !== cleanTarget || diff !== cleanDiff ? { redacted: true } : {}),
+		...(cleanTarget !== request.target || cleanDiff !== fields.diff ? { hiddenControls: true } : {}),
+	};
+}
+
 export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvironment()): Promise<void> {
 	const channel = new WorkerChannel(settings.token);
 	const interactions = new WorkerInteractions(channel);
 
-	const approve = async (
-		request: { tool: string; kind: string; target: string; parameters?: Record<string, unknown> },
-		signal?: AbortSignal,
-	) => {
+	const approve = async (request: Request, signal?: AbortSignal) => {
+		const filePreview = fileApprovalPreview(request);
 		const answer = await interactions.request(
 			{
 				kind: "approval",
 				sideChannelId: chatWorkOrigin.getStore(),
 				title: `允许 ${request.tool}？`,
-				detail: `${request.kind} · ${request.target}${request.parameters ? `\n${truncateJson(request.parameters)}` : ""}`,
+				...(filePreview
+					? { filePreview, detail: filePreview.target }
+					: {
+							detail: `${request.kind} · ${request.target}${request.parameters ? `\n${truncateJson(request.parameters)}` : ""}`,
+						}),
 			},
 			signal,
 		);

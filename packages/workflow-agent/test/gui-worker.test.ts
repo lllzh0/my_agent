@@ -99,6 +99,14 @@ test(
 			expect(afterDelete.workspace.sessions.some(item => item.key.sessionId === original.sessionId)).toBe(false);
 			const missing = await client.execute({ ...meta(), type: "sessions.read", session: original });
 			expect(missing.ok).toBe(false);
+			const staleLink = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 3,
+				command: { type: "linkSession", taskId, session: original },
+			});
+			expect(staleLink.ok, staleLink.message).toBe(false);
+			expect((await client.snapshot()).project?.tasks[0].sessions).toEqual([]);
 			if (!current) throw new Error("删除历史会话后缺少当前会话");
 			const deletedCurrent = await client.execute({
 				...meta(),
@@ -112,6 +120,77 @@ test(
 			expect(replacement.workspace.sessions.some(item => item.key.sessionId === current.sessionId)).toBe(false);
 		} finally {
 			await client.close();
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
+
+test(
+	"session management honors a different preset's live claim and leaves its transcript intact",
+	async () => {
+		const f = await fixture();
+		const options = { home: f.home, cwd: f.cwd, demo: true, readyTimeoutMs: HOST_TEST_TIMEOUT };
+		await fs.mkdir(f.home, { recursive: true });
+		const canonicalHome = await fs.realpath(f.home);
+		const alias = path.join(f.root, "home-alias");
+		await fs.symlink(canonicalHome, alias, process.platform === "win32" ? "junction" : "dir");
+		const envKeys = ["PI_TEST_SESSION_OWNERS_DIR", "XDG_STATE_HOME"] as const;
+		const [owner, viewer] = (() => {
+			const env = envKeys.map(key => process.env[key]);
+			try {
+				// Separate child processes must use their production lock directories.
+				for (const key of envKeys) delete process.env[key];
+				return [
+					GuiWorkerClient.spawn({ ...options, home: alias, preset: "chat" }),
+					GuiWorkerClient.spawn({ ...options, home: canonicalHome }),
+				];
+			} finally {
+				for (const [index, key] of envKeys.entries()) {
+					if (env[index] !== undefined) process.env[key] = env[index];
+				}
+			}
+		})();
+		try {
+			const [owned, viewed] = await Promise.all([owner.waitReady(), viewer.waitReady()]);
+			const session = { presetId: owned.runtime.presetId, sessionId: owned.runtime.sessionId };
+			const organize = (client: GuiWorkerClient, action: SessionOrganizationAction) =>
+				client.execute({
+					v: GUI_PROTOCOL_VERSION,
+					commandId: Bun.randomUUIDv7(),
+					controllerId: "workbench",
+					target: viewed.workspace,
+					type: "sessions.organize",
+					session,
+					action,
+				});
+			expect((await organize(owner, { kind: "rename", title: "原会话" })).ok).toBe(true);
+			expect((await organize(viewer, { kind: "archive", archived: true })).ok).toBe(true);
+			const rename = await organize(viewer, { kind: "rename", title: "其他窗口重命名" });
+			const deletion = await organize(viewer, { kind: "delete", confirmed: true });
+			expect(rename.ok, rename.message).toBe(false);
+			expect(rename.message).toMatch(/占用|使用/);
+			expect(deletion.ok, deletion.message).toBe(false);
+			expect(deletion.message).toMatch(/占用|使用/);
+			const kept = (await owner.snapshot()).workspace.sessions.find(
+				item => item.key.sessionId === session.sessionId,
+			);
+			expect(kept).toMatchObject({ title: "原会话", archived: true });
+			expect((await viewer.snapshot()).runtime?.session.sessionId).toBe(viewed.runtime.sessionId);
+			await owner.close();
+			expect((await organize(viewer, { kind: "rename", title: "退出后改名" })).ok).toBe(true);
+			expect((await organize(viewer, { kind: "delete", confirmed: true })).ok).toBe(true);
+			const missing = await viewer.execute({
+				v: GUI_PROTOCOL_VERSION,
+				commandId: Bun.randomUUIDv7(),
+				controllerId: "workbench",
+				target: viewed.workspace,
+				type: "sessions.read",
+				session,
+			});
+			expect(missing.ok).toBe(false);
+		} finally {
+			await Promise.all([owner.close(), viewer.close()]);
 			await f.close();
 		}
 	},

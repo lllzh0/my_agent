@@ -16,12 +16,15 @@
 | GUI-08 | 新建项目任务，关联会话并补验收依据；选中非连续消息保存为任务片段，跨会话跳转、返回、移除其中一条，再刷新 | 任务与会话可双向跳转；只有带依据的人工验收能标记完成；最多关注三项；移除只影响选中片段，其余片段刷新后仍在 | 端到端、[项目存储](../../packages/workflow-agent/test/project-store.test.ts)、[历史搜索](../../packages/workflow-agent/test/gui-history.test.ts) |
 | GUI-09 | 在侧聊提问并插入回复；分别在多个侧聊频道发问，停止进行中的请求 | 主会话没有侧聊内容，插入只更新主输入框；频道上下文隔离，停止可以取消请求 | 端到端、[侧聊测试](../../packages/workflow-agent/test/gui-sidechat.test.ts) |
 | GUI-10 | 确认轨迹默认关闭；打开后提交两条不同消息，查看列表、详情并对比 | 默认没有记录，列表不显示请求正文，详情显示对应请求，比较结果能指出两次请求的差异；认证信息脱敏、超长内容截断 | 端到端、[轨迹面板服务](../../packages/workflow-agent/test/gui-trace.test.ts)、[模型轨迹](../../packages/workflow-agent/test/model-trace.test.ts) |
-| GUI-11 | 切换模型、权限和计划模式，尝试切换预设或提交不属于当前会话的操作 | 操作经运行时接口验证；过期作用域被拒绝，需在终端切换的预设会明确提示 | [控制器](../../packages/workflow-agent/test/gui-controller.test.ts)、[消息协议](../../packages/workflow-ui-protocol/test/protocol.test.ts) |
+| GUI-11 | 切换模型、权限和计划模式，尝试切换预设或提交不属于当前会话的操作 | 过期作用域被拒绝。空闲时可在工作台切换预设，启动目标失败或原会话仍忙时保留原会话 | [控制器](../../packages/workflow-agent/test/gui-controller.test.ts)、[跨预设会话](../../packages/workflow-agent/test/gui-worker.test.ts) |
 | GUI-12 | 以 1440、1024、768 像素宽度打开工作台并模拟明暗主题 | 页面无横向溢出，切换主题后背景色发生变化；输出截图供查看 | 端到端（浏览器） |
 | GUI-13 | 切换项目记忆写入模式，批准旧建议，刷新后下载 `MEMORY.md` | 新建议按当前模式处理，旧建议等人工决定，下载只包含已保存条目，项目之间隔离 | [项目记忆测试](../../packages/workflow-agent/test/project-memory.test.ts) · [macOS Edge 走查](../workflow-agent-memory.md#验证记录) |
 | GUI-14 | 保存个人偏好和人设，确认模拟模型服务后发起聊天，再在同一聊天分组撤回授权 | 文件留在本机，授权前和撤回后模型请求不含个人记忆。使用个人记忆时，给工作 Agent 的任务说明仍不带个人记忆 | [工作进程测试](../../packages/workflow-agent/test/gui-worker.test.ts) · [本机模型地址校验](../../packages/workflow-agent/test/personal-memory.test.ts) |
 | GUI-15 | 在所选工作区放入 `AGENTS.md` 后启动或恢复工作台 | 工作 Agent 和常规协作成员取得规则，聊天角色和自动权限审核没有这份规则，链接和超限文件会跳过 | [工作区规则测试](../../packages/workflow-agent/test/project-rules.test.ts) |
 | GUI-16 | 在两个聊天分组选择不同的说话风格，切回原分组，再发起聊天和后台任务 | 选择按分组恢复。聊天和回执使用当前风格，发给工作 Agent 的任务说明排除聊天风格、带风格的历史回复和个人记忆 | 端到端（浏览器） · [分组恢复](../../packages/workflow-agent/test/gui-sidechat.test.ts) · [工作进程测试](../../packages/workflow-agent/test/gui-worker.test.ts) |
+| GUI-17 | 从任务卡开会话，申请修改文件；查看差异并批准，离开后从任务卡继续，再送审和验收 | 开会话时草稿为空。批准前文件不存在，写入内容与差异一致。继续后回到原会话，人工验收依据可回看 | 端到端（浏览器） |
+| GUI-18 | 一个进程使用命名预设里的会话，另一个尝试归档、改名和删除；再尝试删除仍被任务引用的会话 | 可以归档；使用中的会话拒绝改名和删除。任务引用保护仍生效，已删除的会话无法再关联到任务 | [双进程与任务引用测试](../../packages/workflow-agent/test/gui-worker.test.ts) |
+| GUI-19 | 在对话中连续读取和搜索，再让后台命令失败 | 同批读取和搜索合成一行，展开后仍能查看每次结果；命令保留失败原因、退出码和日志入口 | [工作台测试](../../packages/workflow-agent/test/gui-workbench.test.ts) |
 
 ## 运行
 
@@ -39,9 +42,9 @@ bun --no-env-file test packages/workflow-web/test packages/workflow-ui-protocol/
 完整端到端，先构建界面，再指定本机 Chromium 系浏览器。下面以 macOS 的 Edge 为例。在 Windows 的 Git Bash 中把浏览器路径换为本机的 `msedge.exe` 或 `chrome.exe` 路径：
 
 ```sh
-bun --no-env-file run --cwd packages/workflow-web build
+(cd packages/workflow-web && bun --no-env-file run build)
 MY_AGENT_TEST_BROWSER='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' \
-  bun --no-env-file run gui:e2e --report /tmp/my-agent-gui-e2e.json
+  bun --no-env-file run gui:e2e --report /tmp/z9t-gui-e2e.json
 ```
 
 省略 `MY_AGENT_TEST_BROWSER` 时，脚本只验证服务连接和消息接口，报告中的 `browser` 为 `not-configured`。失败时退出码非零，报告记录失败步骤。运行浏览器测试时，截图保存在报告同目录。

@@ -6,7 +6,7 @@
 
 ## 准备
 
-使用 Windows 10/11、本地 NTFS 工作目录、Bun 1.3.14+ 和 Git。建议使用 Windows Terminal。先在普通 PowerShell 进入源码目录：
+使用 Windows 10/11、本地 NTFS 工作目录、Bun 1.3.14+ 和 Git。没安装 Bun 时，可下载并解压对应架构的 `bun.exe`，只在当前 PowerShell 会话里加入 `PATH`。在普通 PowerShell 中进入源码目录后运行下面的命令。 [便携 Bun 准备步骤](workflow-agent-delivery.md#没有安装-bun-时)
 
 ```powershell
 bun run z9t:prepare

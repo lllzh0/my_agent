@@ -90,6 +90,7 @@ export interface JobSummary {
 	status: "running" | "succeeded" | "failed" | "cancelled" | "timed_out" | "interrupted";
 	startedAt: number;
 	exitCode?: number;
+	failureSummary?: string;
 }
 
 export interface GoalSnapshot {
@@ -108,7 +109,14 @@ export interface TranscriptEntry {
 	role: "user" | "assistant" | "tool" | "notice" | "custom";
 	text: string;
 	at: number;
-	tool?: { name: string; callId?: string; status?: "running" | "succeeded" | "failed"; summary?: string };
+	tool?: {
+		name: string;
+		callId?: string;
+		status?: "running" | "succeeded" | "failed";
+		summary?: string;
+		path?: string;
+		job?: Pick<JobSummary, "id" | "command" | "status" | "exitCode">;
+	};
 	truncated?: boolean;
 	error?: boolean;
 }
@@ -162,6 +170,18 @@ export type GuiInteractionAnswer =
 	| { kind: "question"; status: "answered"; value: string }
 	| { kind: "question"; status: "cancelled" };
 
+export interface FileApprovalPreview {
+	target: string;
+	operation: "create" | "overwrite" | "replace";
+	diff: string;
+	addedLines?: number;
+	removedLines?: number;
+	replaceAll?: boolean;
+	truncated: boolean;
+	redacted?: boolean;
+	hiddenControls?: boolean;
+}
+
 export interface PendingInteraction {
 	requestId: string;
 	scope: RuntimeScope;
@@ -169,6 +189,7 @@ export interface PendingInteraction {
 	title: string;
 	sideChannelId?: string;
 	detail?: string;
+	filePreview?: FileApprovalPreview;
 	options?: InteractionOption[];
 	createdAt: number;
 }
@@ -245,10 +266,12 @@ export interface ProjectFragmentWire extends ProjectFragmentRef {
 
 export const MAX_TASK_FRAGMENTS = 100;
 export const MAX_TASK_FRAGMENT_SNIPPET = 240;
+export const MAX_TASK_NEXT_STEP_CHARS = 240;
 
 export interface ProjectTaskWire extends ProjectTaskSnapshot {
 	number?: number;
 	description?: string;
+	nextStep?: string;
 	acceptance: string[];
 	evidence: ProjectEvidenceWire[];
 	sessions: (SessionKey & { title?: string })[];
@@ -267,11 +290,12 @@ export interface ProjectSnapshotWire {
 }
 
 export type ProjectApplyCommandWire =
-	| { type: "create"; title: string; description?: string; acceptance?: string[] }
-	| { type: "update"; taskId: string; title?: string; description?: string; acceptance?: string[] }
+	| { type: "create"; title: string; description?: string; nextStep?: string; acceptance?: string[] }
+	| { type: "update"; taskId: string; title?: string; description?: string; nextStep?: string; acceptance?: string[] }
 	| { type: "stage"; taskId: string; stage: Exclude<ProjectStage, "done"> }
 	| { type: "focus"; taskId: string; focus: boolean }
 	| { type: "waiting"; taskId: string; waiting?: ProjectWaitingWire }
+	| { type: "startSession"; taskId: string; session: SessionKey }
 	| { type: "linkSession"; taskId: string; session: SessionKey }
 	| { type: "unlinkSession"; taskId: string; session: SessionKey }
 	| { type: "attachFragment"; taskId: string; fragment: ProjectFragmentRef }

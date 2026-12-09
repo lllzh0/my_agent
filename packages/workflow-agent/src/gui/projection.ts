@@ -6,6 +6,7 @@ import type { Job } from "../processes/supervisor";
 import { CODE_RUN_TOOL, codeRunSteps } from "../code-mode/control";
 import type { CodeCall } from "../code-mode/runner";
 import { redact } from "../storage";
+import { sanitizeText } from "@oh-my-pi/pi-utils";
 
 /** Keep one transcript entry readable without shipping unbounded tool output to the browser. */
 export const MAX_ENTRY_CHARS = 8_000;
@@ -14,6 +15,8 @@ interface ReadableContentBlock {
 	type?: unknown;
 	text?: unknown;
 	name?: unknown;
+	id?: unknown;
+	arguments?: { path?: unknown };
 }
 
 interface ReadableMessage {
@@ -52,6 +55,22 @@ function textOfContent(content: unknown): string {
 function clip(text: string): { text: string; truncated: boolean } {
 	if (text.length <= MAX_ENTRY_CHARS) return { text, truncated: false };
 	return { text: `${text.slice(0, MAX_ENTRY_CHARS)}\n…（已截断）`, truncated: true };
+}
+
+function displayLine(text: string, maxChars = 160): string {
+	const line =
+		String(redact(sanitizeText(text)))
+			.split("\n")
+			.find(part => part.trim())
+			?.trim() ?? "";
+	return line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line;
+}
+
+function commandFailure(log: string): string {
+	const lines = log.split(/\r?\n/);
+	return displayLine(
+		lines.find(line => /\b(?:error|exception|not ok|cannot|could not|failed to)\b|失败|错误/i.test(line)) ?? log,
+	);
 }
 
 function entry(
@@ -133,14 +152,16 @@ export function transcriptEntriesFromMessages(
 							: entry(`${base}:text:${blockIndex}`, "assistant", block.text, messageAt),
 					);
 				else if (!searchText && block?.type === "toolCall" && typeof block.name === "string") {
-					const id = (block as { id?: unknown }).id;
+					const id = block.id;
 					const status = typeof id === "string" ? outcomes.get(id) : undefined;
+					const path = block.arguments?.path;
 					entries.push(
 						entry(`${base}:call:${blockIndex}`, "tool", `调用 ${block.name}`, messageAt, {
 							tool: {
 								name: block.name,
 								...(typeof id === "string" ? { callId: id } : {}),
 								...(status ? { status } : {}),
+								...(typeof path === "string" ? { path: displayLine(path, 500) } : {}),
 							},
 						}),
 					);
@@ -161,21 +182,50 @@ export function transcriptEntriesFromMessages(
 		if (message.role === "toolResult") {
 			const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
 			const text = textOfContent(message.content).trim();
-			const details =
-				toolName === CODE_RUN_TOOL ? (message.details as { calls?: CodeCall[] } | undefined) : undefined;
-			const calls = details?.calls;
+			const details = message.details as
+				| { calls?: CodeCall[]; job?: Job; resolvedPath?: unknown; path?: unknown; diff?: unknown }
+				| undefined;
+			const calls = toolName === CODE_RUN_TOOL ? details?.calls : undefined;
 			const script =
 				Array.isArray(calls) &&
 				calls.every(call => call && typeof call.tool === "string") &&
 				text.startsWith("脚本 · ");
 			const [heading, ...output] = script ? text.split("\n") : [];
-			const body = script ? [codeRunSteps({ calls }), ...output].filter(Boolean).join("\n") : text;
+			const write = toolName === "write" || toolName === "edit" || toolName === "write_report";
+			const path = write ? (details?.resolvedPath ?? details?.path) : undefined;
+			const diff =
+				toolName === "edit" && typeof details?.diff === "string" ? String(redact(details.diff)).trim() : "";
+			const body = script
+				? [codeRunSteps({ calls }), ...output].filter(Boolean).join("\n")
+				: diff
+					? `${text}\n\n文件差异\n${diff}`
+					: text;
+			const job = toolName === "bash" ? details?.job : undefined;
+			const command =
+				job && typeof job.id === "string" && typeof job.command === "string"
+					? {
+							id: job.id,
+							command: displayLine(job.command, 240),
+							status: job.status,
+							...(typeof job.exitCode === "number" ? { exitCode: job.exitCode } : {}),
+						}
+					: undefined;
+			const summary = script
+				? heading
+				: command?.status === "failed" && typeof job?.log === "string"
+					? commandFailure(job.log)
+					: message.isError === true
+						? displayLine(text)
+						: "";
 			entries.push(
 				entry(`${base}:result`, "tool", body || (script ? "无额外输出" : `${toolName} 无输出`), messageAt, {
 					tool: {
 						name: toolName,
+						...(typeof message.toolCallId === "string" ? { callId: message.toolCallId } : {}),
 						status: message.isError === true ? "failed" : "succeeded",
-						...(script ? { summary: heading } : {}),
+						...(summary ? { summary } : {}),
+						...(typeof path === "string" ? { path: displayLine(path, 500) } : {}),
+						...(command ? { job: command } : {}),
 					},
 					...(message.isError === true ? { error: true } : {}),
 				}),
@@ -214,12 +264,14 @@ export function sessionSummaries(
 export function jobSummaries(jobs: readonly Job[]): JobSummary[] {
 	return jobs.map(job => {
 		const startedAt = Date.parse(job.startedAt);
+		const failureSummary = job.status === "failed" ? commandFailure(job.log) : "";
 		return {
 			id: job.id,
 			command: job.command,
 			status: job.status,
 			startedAt: Number.isFinite(startedAt) ? startedAt : 0,
 			...(typeof job.exitCode === "number" ? { exitCode: job.exitCode } : {}),
+			...(failureSummary ? { failureSummary } : {}),
 		};
 	});
 }

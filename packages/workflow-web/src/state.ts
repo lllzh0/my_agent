@@ -276,7 +276,7 @@ export function activateSessionCommand(
 		...meta(context),
 		type: "sessions.activate",
 		target: { kind: "workspace", projectId: state.projectId },
-		session: key,
+		session: { presetId: key.presetId, sessionId: key.sessionId },
 	};
 }
 

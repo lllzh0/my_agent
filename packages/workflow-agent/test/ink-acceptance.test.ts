@@ -706,7 +706,7 @@ macPresetTest(
 		try {
 			await ui.ready();
 			ui.send("/model review max\r");
-			await ui.wait(() => ui.screen().includes("本会话模型已切换：review"), "A connection and effort changed");
+			await ui.wait(() => ui.screen().includes("已切换到 review") && ui.idle(), "A connection and effort changed");
 			ui.send("/permissions full\r");
 			await ui.wait(() => ui.screen().includes("本会话已完整授权"), "isolated full grant");
 			ui.send("MAC_A_WRITE PRIVATE_A_HISTORY\r");

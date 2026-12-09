@@ -45,7 +45,7 @@ export interface WorkspacePort {
 	presets(): GuiSnapshot["workspace"]["presets"];
 	resources(): ResourceSummary[];
 	tracesEnabled(): boolean;
-	newSession(): Promise<void>;
+	newSession(): Promise<SessionKey>;
 	activateSession(key: SessionKey): Promise<void>;
 	organizeSession(key: SessionKey, action: SessionOrganizationAction): Promise<void>;
 	readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string): Promise<TranscriptPage>;
@@ -243,8 +243,7 @@ export class GuiController {
 			case "sessions.search":
 				return { search: await workspace.searchSessions(command.query, command.cursor, command.session) };
 			case "sessions.new":
-				await workspace.newSession();
-				return undefined;
+				return { session: await workspace.newSession() };
 			case "sessions.activate":
 				await workspace.activateSession(command.session);
 				return undefined;

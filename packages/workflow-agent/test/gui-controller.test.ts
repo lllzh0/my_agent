@@ -77,6 +77,7 @@ function fixture(overrides: { allows?: boolean; goal?: boolean; withRuntime?: bo
 		tracesEnabled: () => false,
 		newSession: async () => {
 			calls.newSessions++;
+			return { presetId: "default", sessionId: "new-session" };
 		},
 		activateSession: async key => {
 			calls.activated.push(key);

@@ -4,6 +4,7 @@ import {
 	MAX_PERSONAL_MEMORY_CHARS,
 	MAX_PROJECT_MEMORY_CHARS,
 	MAX_SESSION_TITLE_CHARS,
+	MAX_TASK_NEXT_STEP_CHARS,
 	PERSONAL_MEMORY_KINDS,
 	PROJECT_MEMORY_MODES,
 } from "@z9t/workflow-ui-protocol";
@@ -11,6 +12,7 @@ import type {
 	ChatSoul,
 	CommandResult,
 	DraftKeyWire,
+	FileApprovalPreview,
 	GuiCommand,
 	GuiInteractionAnswer,
 	JobSummary,
@@ -70,6 +72,7 @@ import {
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 import { escapeHtml as esc, renderMarkdown } from "./markdown";
 import { parseWorkbenchSlash, slashSuggestions, WORKBENCH_COMMANDS, type WorkbenchCommand } from "./slash-commands";
+import { renderTranscript } from "./transcript-tools";
 
 type PanelId = "project" | "memory" | "sidechat" | "trace" | "runtime" | "jobs";
 
@@ -80,7 +83,14 @@ interface TaskReadingPosition {
 }
 
 type TaskForm =
-	| { type: "create" | "update"; taskId?: string; title: string; description: string; acceptance: string }
+	| {
+			type: "create" | "update";
+			taskId?: string;
+			title: string;
+			description: string;
+			nextStep: string;
+			acceptance: string;
+	  }
 	| { type: "accept"; taskId: string; summary: string }
 	| { type: "waiting"; taskId: string; kind: NonNullable<ProjectTaskWire["waiting"]>["kind"]; reason: string };
 
@@ -160,6 +170,9 @@ let previewPage: TranscriptPage | undefined;
 let previewTitle: string | undefined;
 let navigationVersion = 0;
 let switchingSession = false;
+let taskStartPending = false;
+const unlinkedTaskSessions = new Map<string, SessionKey>();
+const unclearTaskStarts = new Set<string>();
 let selectedTask: string | undefined;
 const projectScroll = new Map<string, number>();
 const expandedTaskGroups = new Set<string>();
@@ -771,23 +784,74 @@ function answer(requestId: string, answer: GuiInteractionAnswer): void {
 	if (canSend()) socket?.send(JSON.stringify(answerFor(scope, requestId, answer)));
 }
 
+interface ToolReadingPosition {
+	open: Set<string | undefined>;
+	focusedSummary?: string | null;
+}
+
+function toolReadingPosition(transcript: HTMLElement): ToolReadingPosition {
+	const focused = document.activeElement;
+	return {
+		open: new Set(
+			[...transcript.querySelectorAll<HTMLElement>("[data-tool-disclosure][open]")].map(
+				details => details.dataset.toolDisclosure,
+			),
+		),
+		focusedSummary:
+			transcript.contains(focused) && focused?.matches("summary")
+				? focused.parentElement?.getAttribute("data-tool-disclosure")
+				: undefined,
+	};
+}
+
+function restoreToolReadingPosition(transcript: HTMLElement, position: ToolReadingPosition): void {
+	for (const details of transcript.querySelectorAll<HTMLElement>("[data-tool-disclosure]")) {
+		const key = details.dataset.toolDisclosure;
+		if (position.open.has(key)) details.setAttribute("open", "");
+		if (key && position.focusedSummary === key)
+			details.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+	}
+}
+
+function liveTranscriptContent(): string {
+	return (
+		renderTranscript(state.transcript, renderEntry, { jobs: state.runtime?.jobs, canOpenLogs: canSend() }) ||
+		'<p class="empty">发送第一条消息开始。</p>'
+	);
+}
+
 function renderLiveEntries(updates: TranscriptEntry[]): boolean {
 	const transcript = appRoot.querySelector<HTMLElement>(".chat > .transcript");
 	if (!transcript || renderPending) return false;
 	if (!updates.length) return true;
 	const follow = atTranscriptEnd(transcript);
-	const changedIds = new Set(updates.map(entry => entry.id));
-	transcript.querySelector(":scope > .empty")?.remove();
-	for (const entry of state.transcript) {
-		if (!changedIds.has(entry.id)) continue;
-		const selector = `[data-entry-id="${CSS.escape(entry.id)}"]`;
-		const current = transcript.querySelector(selector);
-		if (current) {
-			const focused = current === document.activeElement;
-			const expanded = current.querySelector("details")?.open;
-			current.outerHTML = renderEntry(entry, undefined, false, expanded);
-			if (focused) transcript.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
-		} else transcript.insertAdjacentHTML("beforeend", renderEntry(entry));
+	if (updates.some(entry => entry.role === "tool")) {
+		const position = toolReadingPosition(transcript);
+		const top = transcript.scrollTop;
+		const active = document.activeElement;
+		const focused = transcript.contains(active) ? active?.getAttribute("data-entry-id") : undefined;
+		const id = transcript.contains(active) ? active?.id : undefined;
+		transcript.innerHTML = liveTranscriptContent();
+		restoreToolReadingPosition(transcript, position);
+		if (id) document.getElementById(id)?.focus({ preventScroll: true });
+		else if (focused)
+			transcript
+				.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(focused)}"]`)
+				?.focus({ preventScroll: true });
+		if (!follow) transcript.scrollTop = top;
+	} else {
+		const changedIds = new Set(updates.map(entry => entry.id));
+		transcript.querySelector(":scope > .empty")?.remove();
+		for (const entry of state.transcript) {
+			if (!changedIds.has(entry.id)) continue;
+			const selector = `[data-entry-id="${CSS.escape(entry.id)}"]`;
+			const current = transcript.querySelector(selector);
+			if (current) {
+				const focused = current === document.activeElement;
+				current.outerHTML = renderEntry(entry);
+				if (focused) transcript.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+			} else transcript.insertAdjacentHTML("beforeend", renderEntry(entry));
+		}
 	}
 	if (follow) transcript.scrollTop = transcript.scrollHeight;
 	updateNewMessages(!follow);
@@ -921,6 +985,7 @@ function jumpToReplyActivity(): void {
 			? document.getElementById(`interaction-${jump.requestId}`)
 			: appRoot.querySelector<HTMLElement>(`.chat > .transcript [data-entry-id="${CSS.escape(jump.entryId)}"]`);
 	if (!target) return;
+	target.closest(".tool-row")?.querySelector("details")?.setAttribute("open", "");
 	target.focus({ preventScroll: true });
 	target.scrollIntoView?.({ block: "nearest" });
 }
@@ -943,9 +1008,15 @@ function render(): void {
 			? ([focused.selectionStart, focused.selectionEnd] as const)
 			: undefined;
 	const previewTop = appRoot.querySelector(".preview-transcript")?.scrollTop;
-	const expandedTools = [...appRoot.querySelectorAll<HTMLDetailsElement>(".entry details[open]")].map(
-		details => details.closest("article")?.dataset.entryId,
+	const toolPositions = new Map(
+		[...appRoot.querySelectorAll<HTMLElement>(".transcript[data-scope]")].map(
+			transcript => [transcript.dataset.scope, toolReadingPosition(transcript)] as const,
+		),
 	);
+	const expandedApprovals = [...appRoot.querySelectorAll(".approval-details[open]")].map(details => details.id);
+	const approvalScroll = [...appRoot.querySelectorAll<HTMLElement>(".approval-diff, #interactions")]
+		.filter(element => element.scrollTop > 0)
+		.map(element => [element.id, element.scrollTop] as const);
 	const previousPanel = appRoot.querySelector<HTMLElement>(".project-panel");
 	if (previousPanel?.dataset.panelView === "project")
 		projectScroll.set(previousPanel.dataset.taskFilter ?? "", previousPanel.scrollTop);
@@ -962,10 +1033,14 @@ function render(): void {
 	const skillTop = appRoot.querySelector("#skill-list")?.scrollTop;
 	const jobsTop = appRoot.querySelector(".sidebar")?.scrollTop;
 	appRoot.innerHTML = shell();
-	for (const id of expandedTools) {
-		if (!id) continue;
-		for (const details of appRoot.querySelectorAll<HTMLDetailsElement>(`[data-entry-id="${CSS.escape(id)}"] details`))
-			details.open = true;
+	for (const transcript of appRoot.querySelectorAll<HTMLElement>(".transcript[data-scope]")) {
+		const position = toolPositions.get(transcript.dataset.scope);
+		if (position) restoreToolReadingPosition(transcript, position);
+	}
+	for (const id of expandedApprovals) document.getElementById(id)?.setAttribute("open", "");
+	for (const [id, top] of approvalScroll) {
+		const element = document.getElementById(id);
+		if (element) element.scrollTop = top;
 	}
 	bind();
 	updateReplyStatus();
@@ -1165,11 +1240,11 @@ function shell(): string {
 		<main class="chat" aria-label="工作区">
 			${previewSession ? "" : renderSessionTasks(state.session)}
 			${searchOpen && searchSession ? renderSearch() : ""}
-			<section class="transcript" data-scope="${esc(`${state.epoch}:${runtime?.scope.generation}`)}" aria-label="当前会话">
-				${state.transcript.map(entry => renderEntry(entry)).join("") || '<p class="empty">发送第一条消息开始。</p>'}
+			<section class="transcript" data-scope="${esc(JSON.stringify([state.epoch, runtime?.scope.generation, state.session]))}" aria-label="当前会话">
+				${liveTranscriptContent()}
 			</section>
 			<button type="button" id="latest-message" ${hasNewMessages ? "" : "hidden"}>有新消息 · 回到最新</button>
-			${interactions ? `<section class="interactions" tabindex="-1">${interactions}</section>` : ""}
+			${interactions ? `<section class="interactions" id="interactions" tabindex="-1">${interactions}</section>` : ""}
 			${notices ? `<section class="notices">${notices}</section>` : ""}
 			${
 				runtime?.queuedMessages?.length
@@ -1321,13 +1396,11 @@ function renderPreview(): string {
 	const crossPreset = resume && resume.presetId !== state.session?.presetId;
 	const displayedSources = new Set<string>();
 	const entries =
-		previewPage?.entries
-			.map(entry => {
-				const firstPart = entry.sourceId !== undefined && !displayedSources.has(entry.sourceId);
-				if (entry.sourceId !== undefined) displayedSources.add(entry.sourceId);
-				return renderEntry(entry, previewPage?.focus, firstPart);
-			})
-			.join("") || '<p class="empty">这个会话还没有可显示的记录。</p>';
+		renderTranscript(previewPage?.entries ?? [], entry => {
+			const firstPart = entry.sourceId !== undefined && !displayedSources.has(entry.sourceId);
+			if (entry.sourceId !== undefined) displayedSources.add(entry.sourceId);
+			return renderEntry(entry, previewPage?.focus, firstPart);
+		}) || '<p class="empty">这个会话还没有可显示的记录。</p>';
 	return `<section class="preview-overlay" aria-label="只读预览">
 		<header class="preview-head">
 			<strong>只读预览${title ? `：${esc(title)}` : ""}</strong>
@@ -1343,7 +1416,7 @@ function renderPreview(): string {
 		${renderSessionTasks(previewSession)}
 		${renderFragmentForm()}
 		${renderFragmentFeedback()}
-		<div class="preview-transcript transcript">
+		<div class="preview-transcript transcript" data-scope="${esc(JSON.stringify(["preview", previewSession]))}">
 			${previewPage?.cursor ? `<button id="preview-older" ${previewCommand ? "disabled" : ""}>更早消息</button>` : ""}
 			${entries}
 			${previewPage?.newerCursor ? `<button id="preview-newer" ${previewCommand ? "disabled" : ""}>更新消息</button>` : ""}
@@ -1799,6 +1872,7 @@ function renderTaskForm(): string {
 		case "update":
 			title = form.type === "create" ? "新任务" : "编辑任务";
 			fields = `<label>标题<input id="task-form-title" name="title" value="${esc(form.title)}" required></label>
+				<label>下一步<textarea id="task-form-next-step" name="nextStep" rows="2" maxlength="${MAX_TASK_NEXT_STEP_CHARS}">${esc(form.nextStep)}</textarea></label>
 				<label>描述<textarea id="task-form-description" name="description" rows="2">${esc(form.description)}</textarea></label>
 				<label>验收条件（每行一条）<textarea id="task-form-acceptance" name="acceptance" rows="2">${esc(form.acceptance)}</textarea></label>`;
 			break;
@@ -2050,6 +2124,24 @@ function renderTaskSessions(task: ProjectTaskWire): string {
 			.join("")}`;
 }
 
+function taskStartKey(task: ProjectTaskWire): string {
+	return JSON.stringify([state.projectId, task.id]);
+}
+
+function renderTaskPrimary(task: ProjectTaskWire): string {
+	if (task.stage === "done") return "";
+	const key = taskStartKey(task);
+	const linked = task.sessions.at(-1);
+	const retry = unlinkedTaskSessions.has(key);
+	const unclear = unclearTaskStarts.has(key);
+	if (!linked && (task.waiting || task.stage === "review")) return "";
+	const blocked = linked && linked.presetId === state.session?.presetId ? isRunning(state) : presetSwitchBlocked();
+	const disabled =
+		!canSend() || switchingSession || taskStartPending || blocked || (!linked && projectWriteDisabled());
+	const label = linked ? "继续任务" : retry ? "重试关联会话" : unclear ? "请检查新会话是否已创建" : "开始任务";
+	return `<div class="task-primary"><button class="primary" data-task-primary="${esc(task.id)}" ${disabled || (unclear && !linked) ? "disabled" : ""}>${label}</button></div>`;
+}
+
 function renderProjectTask(task: ProjectTaskWire): string {
 	const evidence = task.evidence.at(-1);
 	const disabled = projectWriteDisabled();
@@ -2061,6 +2153,8 @@ function renderProjectTask(task: ProjectTaskWire): string {
 			${task.focused && !done ? `<span class="badge focus">关注</span>` : ""}
 		</div>
 		${task.waiting && !done ? `<div class="task-waiting">${esc(waitingLabels[task.waiting.kind])} · ${esc(task.waiting.reason)}</div>` : ""}
+		${!done && task.nextStep ? `<p class="task-next-step"><strong>下一步</strong> ${esc(task.nextStep)}</p>` : ""}
+		${renderTaskPrimary(task)}
 		${task.description ? `<p class="task-description">${esc(task.description)}</p>` : ""}
 		${task.acceptance.length ? renderAcceptance(task) : ""}
 		${renderTaskSessions(task)}
@@ -2082,7 +2176,7 @@ function renderProjectTask(task: ProjectTaskWire): string {
 				<button data-task="${esc(task.id)}" data-action="focus" ${disabled}>${task.focused ? "取消关注" : "关注"}</button>
 				<button data-task="${esc(task.id)}" data-action="waiting" ${disabled}>${task.waiting ? "修改等待原因" : "设置等待"}</button>
 				${task.waiting ? `<button data-task="${esc(task.id)}" data-action="clear-waiting" ${disabled}>结束等待</button>` : ""}
-				${task.stage !== "active" ? `<button data-task="${esc(task.id)}" data-action="active" ${disabled}>${task.stage === "review" ? "退回修改" : "开始"}</button>` : ""}
+				${task.stage !== "active" ? `<button data-task="${esc(task.id)}" data-action="active" ${disabled}>${task.stage === "review" ? "退回修改" : "仅标为进行中"}</button>` : ""}
 				${task.stage === "active" ? `<button data-task="${esc(task.id)}" data-action="queued" ${disabled}>放回排队</button>` : ""}
 				${task.stage !== "review" ? `<button data-task="${esc(task.id)}" data-action="review" ${disabled}>送审</button>` : ""}
 				<button data-task="${esc(task.id)}" data-action="accept" ${disabled}>验收</button>`
@@ -2173,6 +2267,7 @@ function submitTaskForm(form: TaskForm): void {
 		const fields = {
 			title: form.title.trim(),
 			description: form.description.trim(),
+			nextStep: form.nextStep.trim(),
 			acceptance: form.acceptance
 				.split("\n")
 				.map(line => line.trim())
@@ -2184,12 +2279,7 @@ function submitTaskForm(form: TaskForm): void {
 	}
 }
 
-function renderEntry(
-	entry: TranscriptEntry,
-	focus?: TranscriptPage["focus"],
-	offerFragment = false,
-	expanded = false,
-): string {
+function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], offerFragment = false): string {
 	const focused = focus?.entryId === entry.id;
 	const fragmentFocused = focus?.sourceId !== undefined && focus.sourceId === entry.sourceId;
 	const attach =
@@ -2197,19 +2287,13 @@ function renderEntry(
 			? `<button class="fragment-attach" data-attach-fragment="${esc(entry.sourceId)}" ${fragmentBusy ? "disabled" : ""}>添加到任务</button>`
 			: "";
 	const truncated = entry.truncated ? `<span class="badge">已截断</span>` : "";
-	const toolLabels = { running: "运行中", succeeded: "成功", failed: "失败" };
-	const tool = entry.tool
-		? `<span class="badge tool-${entry.tool.status ?? "unknown"}">${esc(entry.tool.name)}${entry.tool.status ? ` · ${toolLabels[entry.tool.status]}` : ""}</span>`
-		: "";
 	const matched = focus && focused && focus.start < focus.end;
 	const plain = `<pre class="entry-text">${matched ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>`;
 	let body = plain;
 	if (entry.role === "assistant" && !entry.streaming && !matched)
 		body = `<div class="entry-text markdown">${renderMarkdown(entry.text)}</div>`;
-	else if (entry.role === "tool" && entry.id.endsWith(":result"))
-		body = `<details ${expanded || entry.error ? "open" : ""}><summary>${esc(entry.tool?.summary ?? "工具输出")}</summary>${plain}</details>`;
 	return `<article data-entry-id="${esc(entry.id)}" tabindex="-1" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
-		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${tool}${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
+		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
 		${body}
 	</article>`;
 }
@@ -2230,8 +2314,61 @@ function roleLabel(role: TranscriptEntry["role"]): string {
 	}
 }
 
+const APPROVAL_INLINE_DIFF_LINES = 8;
+
+function renderApprovalDiff(lines: string[], id: string): string {
+	const text = lines
+		.map(line => {
+			const style = line.startsWith("+")
+				? "approval-diff-add"
+				: line.startsWith("-")
+					? "approval-diff-remove"
+					: line.startsWith("@@ ")
+						? "approval-diff-range"
+						: "";
+			return style ? `<span class="${style}">${esc(line)}</span>` : esc(line);
+		})
+		.join("\n");
+	return `<pre class="approval-diff" id="${esc(id)}">${text}</pre>`;
+}
+
+function renderFileApproval(preview: FileApprovalPreview, id: string): string {
+	const operation = {
+		create: "创建文件",
+		overwrite: "覆盖文件",
+		replace: preview.replaceAll ? "替换全部匹配片段" : "替换一个匹配片段",
+	}[preview.operation];
+	const counts =
+		preview.addedLines !== undefined && preview.removedLines !== undefined
+			? `<p class="approval-counts">${preview.replaceAll ? "每个匹配片段 · " : ""}新增 ${preview.addedLines} 行 · 删除 ${preview.removedLines} 行</p>`
+			: "";
+	const lines = preview.diff.replace(/\n$/, "").split("\n");
+	const firstHunk = lines.findIndex(line => line.startsWith("@@ "));
+	const diff = lines.slice(Math.max(0, firstHunk));
+	const rest = diff.slice(APPROVAL_INLINE_DIFF_LINES);
+	return `<h3>允许${operation}？</h3>
+		<p class="approval-target"><code>${esc(preview.target)}</code></p>
+		${counts}
+		${preview.operation === "replace" && firstHunk >= 0 ? '<p class="approval-counts">差异行号相对于匹配片段。</p>' : ""}
+		${preview.truncated ? '<p class="approval-warning">差异预览不完整，未展示的内容也属于本次操作。</p>' : ""}
+		${preview.redacted ? '<p class="approval-warning">预览中的敏感内容已遮盖。</p>' : ""}
+		${preview.hiddenControls ? '<p class="approval-warning">预览中有不可见字符已省略。</p>' : ""}
+		${preview.diff ? renderApprovalDiff(diff.slice(0, APPROVAL_INLINE_DIFF_LINES), `${id}-preview`) : ""}
+		${
+			rest.length
+				? `<details class="approval-details" id="${esc(id)}">
+					<summary id="${esc(id)}-toggle">查看其余 ${rest.length} 行</summary>
+					${renderApprovalDiff(rest, `${id}-more`)}
+				</details>`
+				: ""
+		}`;
+}
+
 function renderInteraction(pending: WorkbenchState["pending"][number]): string {
-	const title = `<h3>${esc(pending.title)}</h3>${pending.detail ? `<pre>${esc(pending.detail)}</pre>` : ""}`;
+	const filePreview = pending.kind === "approval" ? pending.filePreview : undefined;
+	const title = filePreview
+		? renderFileApproval(filePreview, `approval-details-${pending.scope.generation}-${pending.requestId}`)
+		: `<h3>${esc(pending.title)}</h3>${pending.detail ? `<pre>${esc(pending.detail)}</pre>` : ""}`;
 	const request = `data-request="${esc(pending.requestId)}"`;
 	const target = `id="interaction-${esc(pending.requestId)}" tabindex="-1"`;
 	if (pending.kind === "question") {
@@ -2250,7 +2387,7 @@ function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 		pending.kind === "approval"
 			? [
 					{ value: "once", label: "仅本次" },
-					{ value: "session", label: "本会话" },
+					{ value: "session", label: filePreview ? "本会话允许完全相同的请求" : "本会话" },
 					{ value: "deny", label: "拒绝" },
 				]
 			: [
@@ -2258,9 +2395,11 @@ function renderInteraction(pending: WorkbenchState["pending"][number]): string {
 					{ value: "run", label: "本次运行" },
 					{ value: "deny", label: "拒绝" },
 				];
-	return `<div class="interaction" ${target}>${title}<div class="interaction-actions">${decisions
+	return `<div class="interaction${filePreview ? " file-approval" : ""}" ${target}>${title}<div class="interaction-actions">${decisions
 		.map(decision => `<button data-decision="${decision.value}" ${request}>${decision.label}</button>`)
-		.join("")}</div></div>`;
+		.join("")}</div>${
+		filePreview ? '<p class="approval-scope">开始处理你的下一条消息时，本会话许可会失效。</p>' : ""
+	}</div>`;
 }
 
 function manualCommand(partial: Record<string, unknown>, prefix = ""): GuiCommand {
@@ -2861,7 +3000,11 @@ function presetSwitchBlocked(): boolean {
 	);
 }
 
-async function switchSession(key?: SessionKey, preset?: string): Promise<void> {
+async function switchSession(
+	key?: SessionKey,
+	preset?: string,
+	afterSwitch?: (result: CommandResult | undefined) => Promise<void>,
+): Promise<boolean | undefined> {
 	if (switchingSession || !canSend() || submitPending || composing) return;
 	const presetId = preset ?? (key && key.presetId !== state.session?.presetId ? key.presetId : undefined);
 	const blocked = () => (presetId ? presetSwitchBlocked() : isRunning(state));
@@ -2890,16 +3033,89 @@ async function switchSession(key?: SessionKey, preset?: string): Promise<void> {
 				: newSessionCommand(state, context());
 		if (!command) return;
 		const result = await awaitCommand(command, presetId ? 260_000 : 120_000);
-		if (version !== navigationVersion && !presetId) return;
+		if (afterSwitch) await afterSwitch(result);
+		if (version !== navigationVersion && !presetId && !afterSwitch) return;
 		if (result?.ok) {
 			closePreview();
 			closeSearch();
 			sessionMenu = undefined;
 			sessionForm = undefined;
 			sidebarOpen = false;
-		} else if (!result) pushNotice("warning", "切换结果未确认，请检查当前会话。");
+		} else if (!result && !afterSwitch) pushNotice("warning", "切换结果未确认，请检查当前会话。");
+		return result?.ok;
 	} finally {
 		switchingSession = false;
+		render();
+	}
+}
+
+function enterTaskChat(): void {
+	closePreview();
+	activePanel = undefined;
+	render();
+	appRoot.querySelector<HTMLTextAreaElement>("#draft")?.focus({ preventScroll: true });
+}
+
+async function openTaskSession(task: ProjectTaskWire): Promise<void> {
+	if (!canSend() || switchingSession || taskStartPending || composing || task.stage === "done") return;
+	const linked = task.sessions.at(-1);
+	if (linked) {
+		if (sameSession(linked, state.session) || (await switchSession(linked))) enterTaskChat();
+		return;
+	}
+	const projectId = state.projectId;
+	const key = taskStartKey(task);
+	const retry = unlinkedTaskSessions.get(key);
+	if (!projectId || task.waiting || task.stage === "review" || unclearTaskStarts.has(key)) return;
+	if (projectWriteDisabled() || presetSwitchBlocked()) return;
+	taskStartPending = true;
+	projectFeedback = undefined;
+	render();
+	const link = async (session: SessionKey): Promise<boolean> => {
+		unlinkedTaskSessions.set(key, session);
+		if (state.projectId !== projectId) return false;
+		const result = await saveProject({ type: "startSession", taskId: task.id, session });
+		if (result?.ok) {
+			unlinkedTaskSessions.delete(key);
+			return true;
+		}
+		projectFeedback = {
+			error: true,
+			text: `会话已创建，但还没有关联任务。${result?.message ? " " + result.message : ""} 可以重试关联，不会另开一条。`,
+		};
+		return false;
+	};
+	try {
+		if (retry) {
+			if ((await link(retry)) && (sameSession(retry, state.session) || (await switchSession(retry))))
+				enterTaskChat();
+			return;
+		}
+		let linkedNew = false;
+		await switchSession(undefined, undefined, async result => {
+			if (!result) {
+				unclearTaskStarts.add(key);
+				projectFeedback = {
+					error: true,
+					text: "创建结果未确认。请先检查会话列表，找到新会话后手动关联，避免重复创建。",
+				};
+				return;
+			}
+			if (!result.ok) {
+				projectFeedback = { error: true, text: result.message ?? "未能创建会话，任务未变更。" };
+				return;
+			}
+			const session = result.data?.session as SessionKey | undefined;
+			if (!session?.presetId || !session.sessionId) {
+				unclearTaskStarts.add(key);
+				projectFeedback = { error: true, text: "未获得新会话编号。请在会话列表核对，再手动关联任务。" };
+				return;
+			}
+			linkedNew = await link(session);
+		});
+		if (linkedNew) enterTaskChat();
+	} finally {
+		taskStartPending = false;
 		render();
 	}
 }
@@ -3297,7 +3513,8 @@ function bind(): void {
 		void setSideSoul((event.target as HTMLSelectElement).value);
 	});
 	appRoot.querySelector("#create-task")?.addEventListener("click", () => {
-		if (!projectWriteDisabled()) showTaskForm({ type: "create", title: "", description: "", acceptance: "" });
+		if (!projectWriteDisabled())
+			showTaskForm({ type: "create", title: "", description: "", nextStep: "", acceptance: "" });
 	});
 	for (const button of appRoot.querySelectorAll("#reload-project, #retry-project")) {
 		button.addEventListener("click", () => {
@@ -3324,7 +3541,8 @@ function bind(): void {
 		if (taskForm?.type === "accept" && name === "summary") taskForm.summary = value;
 		if (taskForm?.type === "waiting" && name === "reason") taskForm.reason = value;
 		if (taskForm?.type === "create" || taskForm?.type === "update") {
-			if (name === "title" || name === "description" || name === "acceptance") taskForm[name] = value;
+			if (name === "title" || name === "description" || name === "nextStep" || name === "acceptance")
+				taskForm[name] = value;
 		}
 	});
 	taskFormElement?.querySelector("#task-form-kind")?.addEventListener("change", event => {
@@ -3335,6 +3553,12 @@ function bind(): void {
 		event.preventDefault();
 		if (taskForm) submitTaskForm(taskForm);
 	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task-primary]")) {
+		button.addEventListener("click", () => {
+			const task = state.project?.tasks.find(item => item.id === button.dataset.taskPrimary);
+			if (task) void openTaskSession(task);
+		});
+	}
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-task]")) {
 		button.addEventListener("click", () => {
 			if (projectWriteDisabled()) return;
@@ -3362,6 +3586,7 @@ function bind(): void {
 					taskId,
 					title: task.title,
 					description: task.description ?? "",
+					nextStep: task.nextStep ?? "",
 					acceptance: task.acceptance.join("\n"),
 				});
 			else if (action === "waiting")
@@ -3666,7 +3891,15 @@ window.addEventListener("keydown", event => {
 });
 
 appRoot.addEventListener("click", event => {
-	const button = (event.target as Element).closest<HTMLButtonElement>("[data-copy-code]");
+	const target = event.target;
+	if (!(target instanceof Element)) return;
+	const log = target.closest<HTMLButtonElement>("[data-transcript-log]");
+	if (log?.dataset.transcriptLog) {
+		void readJobLog(log.dataset.transcriptLog, log.id);
+		appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
+		return;
+	}
+	const button = target.closest<HTMLButtonElement>("[data-copy-code]");
 	const code = button?.closest(".code-block")?.querySelector("code");
 	if (button && code) {
 		if (!navigator.clipboard) {

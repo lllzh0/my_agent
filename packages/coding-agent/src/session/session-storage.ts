@@ -512,7 +512,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 /**
- * This process's ownership leases by session id, shared by every
+ * This process's ownership leases by lock path, shared by every
  * `FileSessionStorage` instance: managers in one process share one lease per
  * session and only ever contend with other processes. The OS reclaims a lease
  * when its process exits, so a crashed owner never blocks a later claim.
@@ -572,23 +572,38 @@ function readSessionHeaderIdSync(sessionPath: string): string | undefined {
 	return undefined;
 }
 
-/**
- * Take a session's ownership lease without waiting, or `null` while another
- * process holds it. A process writing the session holds it (see
- * `FileSessionStorage.claimSession`) until it exits; `omp gc` probes it to tell
- * whether a session is live. Keyed by the session id from the journal's
- * header, not by the file's path, so every process that reaches the journal
- * (through a symlink, a hard link, or after a move) meets the same lease. Ids
- * read from a file are untrusted: anything but a plain token is hashed so it
- * cannot name a path outside the directory. Throws when the lock cannot be
- * probed. Pass `configRoot` when an offline operation targets a different
- * OMP config root than the calling process.
- */
-export function tryAcquireSessionLease(sessionId: string, configRoot?: string): FileLockHandle | null {
+/** Windows and Linux lock names hash the filesystem path, even when the lock directory doesn't exist. */
+function canonicalSessionOwnersDir(directory: string): string {
+	try {
+		return fs.realpathSync.native(directory);
+	} catch (error) {
+		const parent = path.dirname(directory);
+		if (!isEnoent(error) || parent === directory) throw error;
+		return path.join(canonicalSessionOwnersDir(parent), path.basename(directory));
+	}
+}
+
+function sessionLeasePath(sessionId: string, configRoot?: string): string {
 	const name = /^[A-Za-z0-9_-]{1,128}$/.test(sessionId)
 		? sessionId
 		: `h-${Bun.hash.wyhash(sessionId).toString(16).padStart(16, "0")}`;
-	const lockPath = path.join(testSessionOwnersDir() ?? getSessionOwnersDir(configRoot), name);
+	const directory = testSessionOwnersDir() ?? getSessionOwnersDir(configRoot);
+	const root =
+		process.platform === "win32" || process.platform === "linux" ? canonicalSessionOwnersDir(directory) : directory;
+	return path.join(root, name);
+}
+
+/**
+ * Take a lease without waiting, or return null while another process holds it.
+ * Claims follow the session ID across file moves within its config root.
+ * Pass the target config root for maintenance of a session owned by another preset.
+ * Throws if the native lock cannot be probed.
+ */
+export function tryAcquireSessionLease(sessionId: string, configRoot?: string): FileLockHandle | null {
+	return tryAcquireSessionLeaseAt(sessionLeasePath(sessionId, configRoot));
+}
+
+function tryAcquireSessionLeaseAt(lockPath: string): FileLockHandle | null {
 	// Linux (abstract socket) and Windows (named mutex) locks never touch the
 	// filesystem; elsewhere the lock is a `flock` sidecar in that directory. The
 	// sidecars are empty and never removed: unlinking a flock file can split one
@@ -654,6 +669,13 @@ async function writeLinesToFile(target: string, lines: readonly string[]): Promi
 }
 
 export class FileSessionStorage implements SessionStorage {
+	readonly #sessionOwnerConfigRoot?: string;
+
+	/** An explicit root is used for existing-session maintenance and requires a verifiable lease. */
+	constructor(sessionOwnerConfigRoot?: string) {
+		this.#sessionOwnerConfigRoot = sessionOwnerConfigRoot;
+	}
+
 	#assertExpectedSize(fpath: string, expectedSize: number | null | undefined): void {
 		if (expectedSize === undefined) return;
 		let actualSize: number | null;
@@ -1235,33 +1257,36 @@ export class FileSessionStorage implements SessionStorage {
 	/**
 	 * The lease is an OS lock (abstract socket, named mutex, or `flock` sidecar
 	 * under ~/.omp/run/session-owners), so the kernel drops a dead owner's claim.
-	 * Never throws: a lock that cannot be taken for another reason counts as
-	 * owned, so it never moves a session off its file.
+	 * An explicit owner root refuses missing headers and unavailable locks.
+	 * Default callers retain best-effort behavior if the native lock cannot be probed.
 	 */
 	claimSession(sessionId: string, sessionPath: string): (() => void) | null {
 		const onDisk = readSessionHeaderIdSync(sessionPath);
-		if (onDisk !== undefined && onDisk !== sessionId) return null;
-		let held = sessionLeases.get(sessionId);
-		if (!held) {
-			let lease: FileLockHandle | null;
-			try {
-				lease = tryAcquireSessionLease(sessionId);
-			} catch (err) {
-				logger.debug("Session ownership lease unavailable", { sessionId, error: toError(err).message });
-				return () => {};
+		const configRoot = this.#sessionOwnerConfigRoot;
+		if ((onDisk !== undefined || configRoot !== undefined) && onDisk !== sessionId) return null;
+		let lockPath: string;
+		let claim: { lease: FileLockHandle; holders: number };
+		try {
+			lockPath = sessionLeasePath(sessionId, configRoot);
+			const held = sessionLeases.get(lockPath);
+			if (held) claim = held;
+			else {
+				const lease = tryAcquireSessionLeaseAt(lockPath);
+				if (!lease) return null;
+				claim = { lease, holders: 0 };
+				sessionLeases.set(lockPath, claim);
 			}
-			if (!lease) return null;
-			held = { lease, holders: 0 };
-			sessionLeases.set(sessionId, held);
+		} catch (err) {
+			logger.debug("Session ownership lease unavailable", { sessionId, error: toError(err).message });
+			return configRoot === undefined ? () => {} : null;
 		}
-		const claim = held;
 		claim.holders++;
 		let released = false;
 		return () => {
 			if (released) return;
 			released = true;
 			if (--claim.holders > 0) return;
-			sessionLeases.delete(sessionId);
+			sessionLeases.delete(lockPath);
 			claim.lease.release();
 		};
 	}

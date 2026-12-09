@@ -4,6 +4,7 @@ import { withFileLock } from "@oh-my-pi/pi-utils";
 import {
 	MAX_TASK_FRAGMENTS,
 	MAX_TASK_FRAGMENT_SNIPPET,
+	MAX_TASK_NEXT_STEP_CHARS,
 	type ProjectFragmentRef,
 	type ProjectFragmentWire,
 } from "@z9t/workflow-ui-protocol";
@@ -82,6 +83,13 @@ function requireText(value: string | undefined, label: string): string {
 	return trimmed;
 }
 
+function parseNextStep(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string" || value.length > MAX_TASK_NEXT_STEP_CHARS)
+		throw new ProjectStorageError("invalid", `下一步必须是最多 ${MAX_TASK_NEXT_STEP_CHARS} 字符的文本`);
+	return value.trim() || undefined;
+}
+
 function findTask(snapshot: ProjectSnapshot, taskId: string): ProjectTask {
 	const task = snapshot.tasks.find(candidate => candidate.id === taskId);
 	if (!task) throw new ProjectStorageError("invalid", "项目任务不存在");
@@ -107,11 +115,13 @@ export function applyProjectCommand(
 	const next = structuredClone(snapshot);
 	switch (command.type) {
 		case "create": {
+			const nextStep = parseNextStep(command.nextStep);
 			const task: ProjectTask = {
 				number: snapshot.tasks.reduce((max, item) => Math.max(max, item.number ?? 0), 0) + 1,
 				id: `task-${Bun.randomUUIDv7()}`,
 				title: requireText(command.title, "任务标题"),
 				...(command.description?.trim() ? { description: command.description.trim() } : {}),
+				...(nextStep === undefined ? {} : { nextStep }),
 				stage: "queued",
 				focus: false,
 				acceptance: (command.acceptance ?? []).map(item => item.trim()).filter(Boolean),
@@ -128,6 +138,11 @@ export function applyProjectCommand(
 			const task = findTask(next, command.taskId);
 			if (command.title !== undefined) task.title = requireText(command.title, "任务标题");
 			if (command.description !== undefined) task.description = command.description.trim() || undefined;
+			if (command.nextStep !== undefined) {
+				const nextStep = parseNextStep(command.nextStep);
+				if (nextStep === undefined) delete task.nextStep;
+				else task.nextStep = nextStep;
+			}
 			if (command.acceptance !== undefined)
 				task.acceptance = command.acceptance.map(item => item.trim()).filter(Boolean);
 			touch(task, now);
@@ -158,6 +173,21 @@ export function applyProjectCommand(
 					reason: requireText(command.waiting.reason, "等待原因"),
 				};
 			else task.waiting = undefined;
+			touch(task, now);
+			break;
+		}
+		case "startSession": {
+			const task = findTask(next, command.taskId);
+			if (task.waiting || task.sessions.length || (task.stage !== "queued" && task.stage !== "active"))
+				throw new ProjectStorageError("invalid", "任务已关联会话、正在等待或不处于可开始阶段");
+			requireText(command.session.presetId, "预设 ID");
+			requireText(command.session.sessionId, "会话 ID");
+			task.sessions.push({
+				presetId: command.session.presetId,
+				sessionId: command.session.sessionId,
+				linkedAt: now,
+			});
+			task.stage = "active";
 			touch(task, now);
 			break;
 		}
@@ -240,6 +270,7 @@ function parseTask(value: unknown, index: number): ProjectTask {
 			!task.fragments.every(isFragment))
 	)
 		throw new ProjectStorageError("invalid", `项目文件第 ${index + 1} 个任务片段无效`);
+	if (task.nextStep !== undefined) parseNextStep(task.nextStep);
 	return { ...(task as ProjectTask), focus: task.stage !== "done" && task.focus };
 }
 
@@ -322,14 +353,21 @@ export class ProjectStore {
 		return this.#readFile();
 	}
 
-	/** Applies a user command under the file lock; a stale revision never overwrites another page. */
-	async apply(command: ProjectCommand, expectedRevision: number): Promise<ProjectSnapshot> {
+	/** Keep decisions based on session references atomic with concurrent task edits. */
+	async withLockedSnapshot<T>(use: (snapshot: ProjectSnapshot) => Promise<T>): Promise<T> {
 		await mkdir(this.#dir, { recursive: true });
-		return withFileLock(this.#file(), async () => {
-			const current = await this.#readFile();
+		return withFileLock(this.#file(), async () => use(await this.#readFile()));
+	}
+
+	/** Applies a user command under the file lock; a stale revision never overwrites another page. */
+	async apply(
+		command: ProjectCommand | (() => Promise<ProjectCommand>),
+		expectedRevision: number,
+	): Promise<ProjectSnapshot> {
+		return this.withLockedSnapshot(async current => {
 			if (current.revision !== expectedRevision)
 				throw new ProjectStorageError("conflict", "项目已被其他窗口修改", { current });
-			const next = applyProjectCommand(current, command);
+			const next = applyProjectCommand(current, typeof command === "function" ? await command() : command);
 			if (next !== current)
 				await writeJsonDocument(
 					this.#file(),

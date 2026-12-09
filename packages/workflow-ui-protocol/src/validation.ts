@@ -2,6 +2,7 @@ import {
 	GUI_FORBIDDEN_PAYLOAD_KEYS,
 	GUI_PROTOCOL_VERSION,
 	MAX_SESSION_TITLE_CHARS,
+	MAX_TASK_NEXT_STEP_CHARS,
 	type ApprovalMode,
 	type CodeMode,
 	type GuiCommand,
@@ -458,12 +459,14 @@ export function parseProjectApplyCommand(input: unknown): ProjectApplyCommandWir
 		case "create":
 			requireString(input, "title", "command", MAX_TITLE_CHARS);
 			optionalString(input, "description", "command", MAX_TEXT_CHARS);
+			if (input.nextStep !== "") optionalString(input, "nextStep", "command", MAX_TASK_NEXT_STEP_CHARS);
 			if (input.acceptance !== undefined) requireStringList(input.acceptance, "command.acceptance");
 			return { ...input } as ProjectApplyCommandWire;
 		case "update":
 			requireString(input, "taskId", "command", MAX_ID_CHARS);
 			optionalString(input, "title", "command", MAX_TITLE_CHARS);
 			if (input.description !== "") optionalString(input, "description", "command", MAX_TEXT_CHARS);
+			if (input.nextStep !== "") optionalString(input, "nextStep", "command", MAX_TASK_NEXT_STEP_CHARS);
 			if (input.acceptance !== undefined) requireStringList(input.acceptance, "command.acceptance");
 			return { ...input } as ProjectApplyCommandWire;
 		case "stage":
@@ -481,6 +484,11 @@ export function parseProjectApplyCommand(input: unknown): ProjectApplyCommandWir
 				requireEnum(input.waiting, "kind", "command.waiting", ["user", "approval", "answer", "dependency"]);
 				requireString(input.waiting, "reason", "command.waiting", MAX_TEXT_CHARS);
 			}
+			return { ...input } as ProjectApplyCommandWire;
+		case "startSession":
+			requireOnlyKeys(input, ["type", "taskId", "session"], "command");
+			requireString(input, "taskId", "command", MAX_ID_CHARS);
+			requireSessionRecord(input.session, "command.session");
 			return { ...input } as ProjectApplyCommandWire;
 		case "linkSession":
 		case "unlinkSession":

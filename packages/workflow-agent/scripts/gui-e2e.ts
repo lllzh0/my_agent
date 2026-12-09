@@ -293,7 +293,7 @@ interface BrowserEvidence {
 }
 
 /** Drives the built workbench in a throwaway headless browser profile via CDP. */
-async function browserLeg(url: string, token: string, outDir: string): Promise<BrowserEvidence> {
+async function browserLeg(url: string, token: string, outDir: string, workspace: string): Promise<BrowserEvidence> {
 	if (!browserPath) throw new Error("MY_AGENT_TEST_BROWSER 未设置");
 	const base = url.split("/#")[0]!;
 	const minted = await fetch(`${base}/api/ticket`, {
@@ -739,7 +739,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await verifyTracePanel(cdp);
 		await verifyCodeMode(cdp);
 		await verifyInterruptedReply(cdp);
-		await verifyProjectAcceptance(cdp);
+		await verifyProjectAcceptance(cdp, workspace);
 		await verifySessionCommands(cdp);
 
 		for (const width of [1440, 1024, 768, 390]) {
@@ -973,7 +973,10 @@ async function verifySideChat(cdp: CdpSession): Promise<void> {
 		document.querySelector("#side-form").requestSubmit();
 	})()`);
 	await cdp.waitFor(
-		`[...document.querySelectorAll(".project-panel .interaction pre")].some(node => node.textContent.includes("dual-window-fixture.txt"))`,
+		`[...document.querySelectorAll(".project-panel .file-approval")].some(node =>
+			node.querySelector(".approval-target")?.textContent.includes("dual-window-fixture.txt") &&
+			node.querySelector(".approval-diff")?.textContent.includes("+approved")
+		)`,
 		15_000,
 		"聊天窗显示自己派出的文件审批",
 	);
@@ -1028,6 +1031,7 @@ async function verifyTracePanel(cdp: CdpSession): Promise<void> {
 	const first = "GUI fixture: trace first";
 	const second = "GUI fixture: trace second";
 	await cdp.evaluate(`document.querySelector("[data-panel=runtime]").click()`);
+	await cdp.waitFor(`document.querySelector("#traces-toggle:not(:disabled)")`, 15_000, "轨迹开关可用");
 	if ((await cdp.evaluate<boolean>(`document.querySelector("#traces-toggle").checked`)) !== false)
 		throw new Error("新实例默认开启了轨迹记录");
 	await cdp.evaluate(`document.querySelector("#traces-toggle").click()`);
@@ -1093,9 +1097,11 @@ async function verifyCodeMode(cdp: CdpSession): Promise<void> {
 	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
 	await cdp.waitFor(
 		`(() => {
-		const card = [...document.querySelectorAll(".role-tool details")].find(item => item.querySelector("summary")?.textContent.includes("2 次调用"));
-		return card && card.textContent.includes("find · 完成") && card.textContent.includes("read · 完成")
-			&& card.textContent.includes("GUI_CODE_FIXTURE") && document.querySelector(".session.active .status-idle");
+		const card = [...document.querySelectorAll(".tool-row > details")].find(item => item.querySelector("summary")?.textContent.includes("2 次调用"));
+		if (!card || card.open || !document.querySelector(".session.active .status-idle")) return false;
+		card.querySelector("summary").click();
+		return card.open && card.innerText.includes("find · 完成") && card.innerText.includes("read · 完成")
+			&& card.innerText.includes("GUI_CODE_FIXTURE");
 	})()`,
 		20_000,
 		"Code Mode 卡片有调用明细和实际文件结果",
@@ -1169,7 +1175,13 @@ async function verifyInterruptedReply(cdp: CdpSession): Promise<void> {
 	pass("浏览器: Esc 优先关闭面板，并在聊天中停止回答");
 }
 
-async function verifyProjectAcceptance(cdp: CdpSession): Promise<void> {
+const taskApproval = {
+	prompt: "GUI fixture: write from a project task",
+	file: "workbench-output.txt",
+	content: "verified task output",
+};
+
+async function verifyProjectAcceptance(cdp: CdpSession, workspace: string): Promise<void> {
 	const title = "验收 GUI 任务回路";
 	const criterion = "确认返回任务后可以验收";
 	const setField = (name: string, value: string) =>
@@ -1188,7 +1200,57 @@ async function verifyProjectAcceptance(cdp: CdpSession): Promise<void> {
 		15_000,
 		"保存验收条件",
 	);
-	await cdp.evaluate(`(${card})?.querySelector('[data-action="review"]')?.click()`);
+	const active = 'document.querySelector(".session.active")?.dataset.session';
+	const original = await cdp.evaluate<string>(active);
+	const taskId = await cdp.evaluate<string>(`(${card})?.dataset.projectTask`);
+	const taskLink = `document.querySelector('.chat [data-task-view="${taskId}"]')`;
+	const taskPrimary = `(${card})?.querySelector("[data-task-primary]")`;
+	await cdp.evaluate(`${taskPrimary}.click()`);
+	await cdp.waitFor(
+		`${active} && ${active} !== ${JSON.stringify(original)} && ${taskLink}
+			&& !document.querySelector(".project-panel") && document.querySelector("#draft")?.value === ""
+			&& !document.querySelector(".chat .role-user")`,
+		30_000,
+		"开始任务创建并关联空白会话",
+	);
+	const taskSession = await cdp.evaluate<string>(active);
+	await enterDraft(cdp, taskApproval.prompt);
+	await cdp.evaluate(`document.querySelector("#composer").requestSubmit()`);
+	const preview = `document.querySelector("#interactions .file-approval")`;
+	await cdp.waitFor(
+		`${preview}?.querySelector(".approval-target")?.textContent.includes(${JSON.stringify(taskApproval.file)})
+			&& ${preview}?.querySelector(".approval-diff")?.textContent.includes(${JSON.stringify(`+${taskApproval.content}`)})`,
+		15_000,
+		"任务会话显示待批准的文件和实际差异",
+	);
+	const output = path.join(workspace, taskApproval.file);
+	if (await Bun.file(output).exists()) throw new Error("批准前已经写入任务文件");
+	await cdp.evaluate(`${preview}.querySelector("[data-decision=once]").click()`);
+	const taskReply = `Array.from(document.querySelectorAll(".chat .role-assistant .entry-text"))
+		.some(entry => entry.textContent.trim() === "TASK_CLOSEOUT_OK")`;
+	await cdp.waitFor(
+		`document.querySelector(".session.active .status-idle") && ${taskReply}`,
+		15_000,
+		"批准后任务会话完成写入",
+	);
+	if ((await fs.readFile(output, "utf8")) !== taskApproval.content) throw new Error("任务写入内容与审批差异不一致");
+	await cdp.evaluate(`document.querySelector("#new-session").click()`);
+	await cdp.waitFor(`${active} && ${active} !== ${JSON.stringify(taskSession)}`, 15_000, "离开任务会话");
+	await cdp.evaluate(`document.querySelector("#project-capsule").click()`);
+	await cdp.waitFor(`${taskPrimary}?.textContent.includes("继续任务")`, 15_000, "任务卡保留已关联会话");
+	await cdp.evaluate(`${taskPrimary}.click()`);
+	await cdp.waitFor(
+		`${active} === ${JSON.stringify(taskSession)} && ${taskLink} && !document.querySelector(".project-panel")
+			&& ${taskReply}`,
+		30_000,
+		"从任务卡恢复原会话和审批后的历史",
+	);
+	pass("浏览器: 从任务卡开会话、审批文件差异并恢复原会话");
+	await cdp.evaluate(`${taskLink}.click()`);
+	await cdp.evaluate(`document.querySelector("#all-tasks").click()`);
+	const review = `(${card})?.querySelector('[data-action="review"]:not(:disabled)')`;
+	await cdp.waitFor(review, 15_000, "任务可以送审");
+	await cdp.evaluate(`${review}.click()`);
 	await cdp.waitFor(
 		`document.querySelector('[data-task-group="waiting"] .project-task')?.textContent.includes(${JSON.stringify(title)})
 		&& document.querySelector("#project-capsule")?.textContent.includes("等你 1")`,
@@ -1378,6 +1440,17 @@ async function verifyToolApprovals(
 			"等待本地文件工具审批",
 		);
 		if (event.type !== "interaction") throw new Error("未收到审批请求");
+		const preview = event.payload.filePreview;
+		if (
+			!preview ||
+			preview.operation !== "create" ||
+			!preview.target.endsWith(example.file) ||
+			!preview.diff.includes("+gui fixture output") ||
+			preview.addedLines !== 1 ||
+			preview.removedLines !== 0 ||
+			preview.truncated
+		)
+			throw new Error("新建文件的审批没有携带可核对的差异");
 		const followUps = example.decision === "once" ? ["排队第一条", "排队第二条"] : [];
 		for (const text of followUps) {
 			const queued = await request(client, { type: "chat.submit", target: runtime, text });
@@ -1509,7 +1582,7 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		const { token } = (await exchange.json()) as { token: string };
 		pass("一次性票据兑换会话令牌");
 		if (sessionControlsOnly) {
-			const browser = await browserLeg(instance.url, token, os.tmpdir());
+			const browser = await browserLeg(instance.url, token, os.tmpdir(), instance.workspace);
 			const report = { ok: results.every(result => result.ok), results, browser };
 			console.log(JSON.stringify(report, null, 2));
 			if (reportPath) await Bun.write(reportPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -1837,7 +1910,7 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 			await Bun.sleep(300);
 			const outDir = reportPath ? path.dirname(reportPath) : os.tmpdir();
 			try {
-				browserEvidence = await browserLeg(instance.url, token, outDir);
+				browserEvidence = await browserLeg(instance.url, token, outDir, instance.workspace);
 			} catch (error) {
 				fail("浏览器: 走查", error instanceof Error ? error.message : String(error));
 			}
@@ -1905,6 +1978,10 @@ try {
 			};
 		if (text?.includes("GUI fixture: side chat only")) return { text: "LOCAL_GUI_SIDE_REPLY" };
 		if (text?.includes("GUI fixture: continue chat while waiting")) return { text: "CHAT_DURING_WORK" };
+		if (text?.includes(taskApproval.prompt))
+			return request.messages.at(-1)?.role === "tool"
+				? { text: "TASK_CLOSEOUT_OK" }
+				: { call: { name: "write", arguments: { path: taskApproval.file, content: taskApproval.content } } };
 		if (text?.includes("GUI fixture: dispatch from chat"))
 			return { call: { name: "dispatch_to_main", arguments: { task: "Write dual-window-fixture.txt" } } };
 		if (text?.includes("Write dual-window-fixture.txt"))

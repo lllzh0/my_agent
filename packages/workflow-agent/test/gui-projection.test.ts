@@ -70,12 +70,56 @@ test("assistant text and tool calls pair with tool results", () => {
 	);
 	expect(entries.map(entry => entry.role)).toEqual(["user", "assistant", "tool", "tool"]);
 	expect(entries[2]?.tool).toEqual({ name: "bash", callId: "call-1", status: "succeeded" });
-	expect(entries[3]).toMatchObject({ text: "file.txt", tool: { name: "bash", status: "succeeded" } });
+	expect(entries[3]).toMatchObject({
+		text: "file.txt",
+		tool: { name: "bash", callId: "call-1", status: "succeeded" },
+	});
 	expect(JSON.stringify(entries)).not.toContain("PRIVATE_REASONING");
 	const liveCall = transcriptEntriesFromMessages(
 		messages([{ role: "assistant", content: [{ type: "toolCall", id: "live", name: "bash" }], timestamp: 4 }]),
 	);
 	expect(liveCall[0]?.tool).toEqual({ name: "bash", callId: "live" });
+});
+
+test("the tool result links commands and edits to their actual outcomes", () => {
+	const entries = transcriptEntriesFromMessages(
+		messages([
+			{
+				role: "toolResult",
+				toolCallId: "command",
+				toolName: "bash",
+				content: "完整的命令输出",
+				isError: false,
+				details: {
+					job: {
+						id: "job",
+						command: "node --test tests/example.test.js",
+						status: "failed",
+						exitCode: 1,
+						log: "TAP version 13\nnot ok 1 - validates placement\n# tests 1",
+					},
+				},
+				timestamp: 1,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "edit",
+				toolName: "edit",
+				content: "Successfully edited model.js",
+				isError: false,
+				details: { path: "/fixture/model.js", diff: "-old\n+new", oldText: "unrelated file content" },
+				timestamp: 2,
+			},
+		]),
+	);
+	expect(entries[0]?.tool).toMatchObject({
+		callId: "command",
+		summary: "not ok 1 - validates placement",
+		job: { id: "job", command: "node --test tests/example.test.js", status: "failed", exitCode: 1 },
+	});
+	expect(entries[1]?.tool?.path).toBe("/fixture/model.js");
+	expect(entries[1]?.text).toContain("-old\n+new");
+	expect(JSON.stringify(entries)).not.toContain("unrelated file content");
 });
 
 test("a failed tool result is marked failed on both the call and the result", () => {

@@ -31,6 +31,7 @@ export interface ProjectTask {
 	id: string;
 	title: string;
 	description?: string;
+	nextStep?: string;
 	stage: ProjectStage;
 	focus: boolean;
 	acceptance: string[];
@@ -62,11 +63,12 @@ export interface ProjectSummary {
 }
 
 export type ProjectCommand =
-	| { type: "create"; title: string; description?: string; acceptance?: string[] }
-	| { type: "update"; taskId: string; title?: string; description?: string; acceptance?: string[] }
+	| { type: "create"; title: string; description?: string; nextStep?: string; acceptance?: string[] }
+	| { type: "update"; taskId: string; title?: string; description?: string; nextStep?: string; acceptance?: string[] }
 	| { type: "stage"; taskId: string; stage: Exclude<ProjectStage, "done"> }
 	| { type: "focus"; taskId: string; focus: boolean }
 	| { type: "waiting"; taskId: string; waiting?: ProjectWaiting }
+	| { type: "startSession"; taskId: string; session: SessionKey }
 	| { type: "linkSession"; taskId: string; session: SessionKey }
 	| { type: "unlinkSession"; taskId: string; session: SessionKey }
 	| { type: "attachFragment"; taskId: string; fragment: ProjectFragmentWire }

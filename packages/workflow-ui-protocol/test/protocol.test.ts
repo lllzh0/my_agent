@@ -342,3 +342,25 @@ test("Soul selection accepts only built-in IDs in a runtime chat group", () => {
 	expectProtocolError(() => parseGuiCommand({ ...request, target: workspace }));
 	expectProtocolError(() => parseGuiCommand({ ...request, channelId: "" }));
 });
+
+test("task next-step input is optional, bounded and explicitly clearable", () => {
+	expect(parseProjectApplyCommand({ type: "create", title: "t", nextStep: "核对证据" })).toHaveProperty(
+		"nextStep",
+		"核对证据",
+	);
+	expect(parseProjectApplyCommand({ type: "create", title: "t", nextStep: "" })).toHaveProperty("nextStep", "");
+	expect(parseProjectApplyCommand({ type: "update", taskId: "t", nextStep: "" })).toHaveProperty("nextStep", "");
+	expect(parseProjectApplyCommand({ type: "update", taskId: "t" })).not.toHaveProperty("nextStep");
+	expect(() => parseProjectApplyCommand({ type: "update", taskId: "t", nextStep: 23 })).toThrow(GuiProtocolError);
+	expect(() => parseProjectApplyCommand({ type: "create", title: "t", nextStep: "长".repeat(241) })).toThrow(
+		GuiProtocolError,
+	);
+});
+
+test("starting a task validates its target and exact preset-qualified session", () => {
+	const command = { type: "startSession", taskId: "t", session: { presetId: "p", sessionId: "s" } } as const;
+	expect(parseProjectApplyCommand(command)).toEqual(command);
+	expect(() => parseProjectApplyCommand({ ...command, taskId: "" })).toThrow(GuiProtocolError);
+	expect(() => parseProjectApplyCommand({ ...command, session: { sessionId: "s" } })).toThrow(GuiProtocolError);
+	expect(() => parseProjectApplyCommand({ ...command, stage: "done" })).toThrow(GuiProtocolError);
+});

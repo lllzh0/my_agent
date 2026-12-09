@@ -1,16 +1,35 @@
 # 当前源码交付与验证
 
-更新于 2026-12-08。z9t 0.2.0，基于 OMP 18.10.3 / Bun 1.3.14。当前交付形式为 TUI / 本地浏览器 GUI 源码入口，使用同版本官方原生组件；不需要编译 Rust，不提供独立安装器。
+更新于 2026-12-09。z9t 0.2.0，基于 OMP 18.10.3，需要 Bun 1.3.14 或更新版本。终端和本地浏览器工作台均从源码启动，准备脚本下载同版本的原生组件，无需编译 Rust。可用已安装的 Bun，也可解压后直接运行。独立安装器尚未发布。
+
+## 没有安装 Bun 时
+
+源码准备支持 macOS arm64 和 Windows x64/arm64。下载对应平台的 Bun 可执行文件并解压。把可执行文件所在目录加入当前终端的 `PATH`，这一步仅影响当前终端。下面假设文件放在用户目录的 `tools/bun` 下。 [Bun 安装与直接下载](https://bun.com/docs/installation)
+
+在 Windows PowerShell 中执行。
+
+```powershell
+$env:Path = "$env:USERPROFILE\tools\bun;$env:Path"
+bun --version
+```
+
+在 macOS 的终端中执行。
+
+```sh
+export PATH="$HOME/tools/bun:$PATH"
+bun --version
+```
+
+之后用本节下方的源码启动命令。首次准备需要联网。macOS arm64 已在干净的源码副本里验证便携 Bun 的准备与离线启动，Windows 仍待实机复测。
 
 ## 准备与启动
 
-在仓库根目录运行：
+先克隆源码，再运行准备和离线试用。
 
 ~~~sh
+git clone https://github.com/lllzh0/z9t.git
+cd z9t
 bun run z9t:prepare
-bun run z9t:link
-bun run z9t setup --defaults
-bun run z9t doctor
 bun run z9t --gui --demo
 ~~~
 
@@ -20,16 +39,17 @@ bun run z9t --gui --demo
 
 Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](workflow-agent-windows.md)。doctor 不发模型请求；其依赖失败应先定位，不自动关闭隔离。首次源码加载在当前 Windows 测试机约 46–53 秒，不能把 30 秒测试截止直接解释为模型或 MCP 超时。
 
-使用 `--home`、`--cwd` 指定配置和项目；密钥在用户自己的启动终端设置。退出后使用产品输出的完整恢复命令。命名预设保留 `--preset`，跨预设恢复拒绝，full 不持久化。
+可以用 `--home`、`--cwd` 指定配置和项目。真实模型可先通过 `bun run z9t login` 登录供应商，再去掉 `--demo`。命名预设可由 `--preset` 指定，工作台可从历史会话切换到其所属预设。恢复后的会话会重新按已配置的权限启动，完整授权只在当次运行生效。
 
 ## 当前能力与证据
 
 | 范围 | 状态与证据 |
 | --- | --- |
+| 工作台任务与会话（12-09） | 验证任务卡开新会话、逐次批准文件修改、恢复原会话、送审和保存依据。另用两个实际进程验证跨预设占用保护。macOS 产品测试 763 项通过、17 项跳过，Edge 离线端到端 58 项通过。 [验收用例](verification/local-gui-automated-checks.md) |
 | GUI 源码交付（11-10） | 已同步锁文件、准备入口和工作台构建；无 node_modules/dist 的独立源码目录完成冻结安装、prepare、官方 native 18.10.3 加载和离线浏览器 E2E。首轮归档提取失败及重试如实保留，见 [交付基线](verification/gui-delivery-baseline-2026-11-10.md) |
 | GUI 当前能力 | 流式聊天、历史只读预览、草稿、审批问答、项目任务、任务片段、侧聊与轨迹已实现。任务片段支持跨会话定位和返回。运行时面板支持切换预设，工作进程退出后可自动恢复。 [任务片段验收](verification/gui-task-fragments-2026-11-11.md) · [预设切换与恢复](verification/gui-worker-recovery-preset-2026-11-14.md) |
 | 协作工作台长期记忆（12-08） | 支持项目规则、项目记忆三档与 Markdown 下载，以及经确认模型服务后使用用户偏好和聊天人设。macOS 上完成本机模拟模型与 Edge 验证，Windows 实机待验。 [使用和验证](workflow-agent-memory.md) |
-| 聊天风格与提示词精简（12-08） | 协作分支支持各聊天分组手动切换和恢复风格。主 Agent 与协作成员使用精简后的提示词，派工说明单独生成。产品测试 718 项通过、17 项跳过，macOS Edge 端到端 55 项通过。真实模型风格表现和 Windows 实机待验。 [切换与验证](workflow-agent-memory.md#按聊天分组切换说话风格) |
+| 聊天风格与提示词精简（12-08） | 各聊天分组可手动切换和恢复风格。主 Agent 与协作成员使用精简后的提示词，派工说明单独生成。该批产品测试 718 项通过、17 项跳过，macOS Edge 端到端 55 项通过。真实模型风格表现和 Windows 实机待验。 [切换与验证](workflow-agent-memory.md#按聊天分组切换说话风格) |
 | Code Mode（12-05） | TUI 和 GUI 均可切换关闭、手动、自动三档。独立脚本进程通过已允许的只读工具访问工作区。最终离线回归 136 项通过，修复前的 Auto 版本有 53 项 macOS Edge 端到端证据。最终修复的真实模型和 Windows 实机待复测。 [使用与验证](verification/code-mode-2026-12-05.md) |
 | OMP 回移（12-04） | 模型传输、上下文错误、重试工具历史和 MCP `platforms` 已回移。macOS 产品、GUI 与协议共 704 项通过、17 项跳过，另有模型与会话专项 515 项和 GUI 服务端 25 个检查点。 [回移范围与验证](workflow-agent-upstream-backports.md#2026-12-04-批次) |
 | Windows PDF 与搜索（11-10） | PDF 本地字体路径和 grep 有界并发已修复；相关 31 项、真实 Host 的 620 文件 grep 用例及产品 check 通过。保留原 15 秒上限和权限检查，Mac 共用源码但实机待补，见 [最新验收](verification/windows-pdf-search-2026-11-10.md) |

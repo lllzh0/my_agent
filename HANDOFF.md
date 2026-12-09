@@ -15,7 +15,7 @@ z9t 版本包含双窗口协作、本机长期记忆、精简提示词和按聊�
 | `2a076b0c94` | 回移 OMP 的传输取消和重试、错误分类、会话恢复及 MCP 平台过滤。 |
 | `12e52b5d02` | 完善 GUI 项目任务验收、跨预设打开历史会话和返回任务。 |
 
-核对时，本地工作区另有一批待提交的 GUI 任务卡改动。任务可填写「下一步」，可从任务卡新建并关联会话或继续最后关联的会话。创建和切换会话由用户触发，消息由用户另行发送。GUI 控制器、工作台、项目存储和协议的定向测试共 70 项通过。这批改动的实机和浏览器验收待补。
+浏览器任务卡可填写「下一步」，可从任务卡开新会话或继续最后关联的会话。消息由用户另行发送。对话中的连续读取和搜索会折叠，文件审批直接显示目标和差异。跨预设修改或删除会话时，工作台会检查目标会话是否正被使用。 [工作台用法](packages/workflow-agent/README.md#在当前工作区启动) · [自动化验收](docs/verification/local-gui-automated-checks.md)
 
 2026-11-14 起 Windows 实机在 `win` 分支工作（基线 `7c30c61c7d`）：Windows 夹具与预算复核见 `43145e417b`（test）与 `308c06ed2c`（docs），均为测试夹具改动，产品行为零改动。
 
@@ -36,6 +36,8 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 - `/trace` 记录实际传输尝试和 payload/响应头/首个 SSE 阶段。已捕获连接失败与重试造成长等待的证据；未证明唯一根因，不更改默认 max 思考或连接复用设置。
 
 ## 最新验证与边界
+
+- 2026-12-09 工作台收尾。产品测试 763 项通过、17 项跳过，macOS Edge 离线端到端 58 项通过。用临时项目走通了任务卡开会话、审批文件差异、继续原会话、送审和保存依据。另用解压后的 Bun 在干净的 macOS arm64 源码副本完成准备与离线启动。Windows 实机和真实模型待复测。 [工作台验收](docs/verification/local-gui-automated-checks.md) · [便携 Bun](docs/workflow-agent-delivery.md#没有安装-bun-时)
 
 - 2026-12-09 z9t 改名验证，产品测试 730 项通过、17 项跳过，macOS Edge 离线端到端 55 项通过。另验证了预设的跨进程会话锁、改名后任务与草稿的继承、旧路径再次使用的隔离。Windows 实机和真实模型未在改名批次复测。
 
@@ -76,7 +78,7 @@ Code Mode 的下一步是用相同的 Vite 批量题复测空查找修复，检�
 3. Windows stdio MCP 隔离（上游 srt-win alpha 能力缺口，已有 HTTP MCP / 显式 full 出路）、依赖重装后的 Low 标签（单机环境问题，反应式处理）、win32-arm64 实机验收（已构建、缺硬件）继续单列。真实 Tavily/复杂研究、长期/断网/限流、大历史和真实交接故障继续单列。完成模型连通不等于任务质量或用户验收。
 4. 后续独立范围：侧聊持久化列表、安装包/升级迁移、Tauri/WebView2/高 DPI 桌面封装。
 5. ZCode GUI 参考与 Gen UI 分期方案见 [ZCode 参考调研](docs/verification/local-gui-zcode-reference-2026-11-14.md)。
-6. 在 `codex/team-workbench` 上复测 Windows 工作台的记忆隔离、下载、模型授权及聊天分组风格切换。用真实模型验证说话风格，并对照协作与记忆带来的重复解释、返工和调用成本。 [长期记忆验证](docs/workflow-agent-memory.md#验证记录) · [早期协作设计](docs/workflow-agent-collaboration.md)
+6. 在 Windows 上用最新主线复测工作台的会话管理、记忆隔离、下载、模型授权及聊天分组风格。用真实模型验证说话风格，并对照协作与记忆带来的重复解释、返工和调用成本。 [长期记忆验证](docs/workflow-agent-memory.md#验证记录) · [早期协作设计](docs/workflow-agent-collaboration.md)
 
 ## 开发约束
 
