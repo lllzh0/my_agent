@@ -1,6 +1,7 @@
 import {
 	GUI_FORBIDDEN_PAYLOAD_KEYS,
 	GUI_PROTOCOL_VERSION,
+	MAX_SESSION_TITLE_CHARS,
 	type ApprovalMode,
 	type CodeMode,
 	type GuiCommand,
@@ -100,9 +101,10 @@ function requireSession(value: Record<string, unknown>, path: string): void {
 function requireModel(value: Record<string, unknown>, path: string): void {
 	const raw = value.model;
 	if (!isObject(raw)) fail("bad_field", `${path}.model`, "model 必须是对象");
-	requireOnlyKeys(raw, ["provider", "id", "thinkingLevel"], `${path}.model`);
+	requireOnlyKeys(raw, ["provider", "id", "key", "thinkingLevel"], `${path}.model`);
 	requireString(raw, "provider", `${path}.model`, MAX_ID_CHARS);
 	requireString(raw, "id", `${path}.model`, MAX_ID_CHARS);
+	if (raw.key !== undefined) requireString(raw, "key", `${path}.model`, MAX_ID_CHARS);
 	optionalString(raw, "thinkingLevel", `${path}.model`, MAX_ID_CHARS);
 	requireNoForbiddenKeys(raw, `${path}.model`);
 }
@@ -239,6 +241,33 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 			requireTarget(input, "workspace");
 			requireSession(input, "");
 			break;
+		case "sessions.organize": {
+			requireTarget(input, "workspace");
+			requireSession(input, "");
+			const action = input.action;
+			if (!isObject(action)) fail("bad_field", "action", "会话操作缺失");
+			switch (action.kind) {
+				case "rename":
+					requireOnlyKeys(action, ["kind", "title"], "action");
+					requireString(action, "title", "action", MAX_SESSION_TITLE_CHARS);
+					break;
+				case "pin":
+					requireOnlyKeys(action, ["kind", "pinned"], "action");
+					requireBoolean(action, "pinned", "action");
+					break;
+				case "archive":
+					requireOnlyKeys(action, ["kind", "archived"], "action");
+					requireBoolean(action, "archived", "action");
+					break;
+				case "delete":
+					requireOnlyKeys(action, ["kind", "confirmed"], "action");
+					if (action.confirmed !== true) fail("bad_field", "action.confirmed", "请确认永久删除会话");
+					break;
+				default:
+					fail("bad_field", "action.kind", "未知会话操作");
+			}
+			break;
+		}
 		case "resources.revoke":
 			requireTarget(input, "workspace");
 			requireEnum(input, "kind", "", ["tool", "skill", "mcp"]);

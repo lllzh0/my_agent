@@ -22,6 +22,7 @@ import type {
 	RuntimeSnapshot,
 	RuntimeStatus,
 	SessionKey,
+	SessionOrganizationAction,
 	SessionOutcome,
 	SessionSearchPage,
 	TranscriptMatch,
@@ -46,6 +47,7 @@ export interface WorkspacePort {
 	tracesEnabled(): boolean;
 	newSession(): Promise<void>;
 	activateSession(key: SessionKey): Promise<void>;
+	organizeSession(key: SessionKey, action: SessionOrganizationAction): Promise<void>;
 	readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string): Promise<TranscriptPage>;
 	searchSessions(query: string, cursor?: string, session?: SessionKey): Promise<SessionSearchPage>;
 	selectPreset(presetId: string): Promise<void>;
@@ -245,6 +247,9 @@ export class GuiController {
 				return undefined;
 			case "sessions.activate":
 				await workspace.activateSession(command.session);
+				return undefined;
+			case "sessions.organize":
+				await workspace.organizeSession(command.session, command.action);
 				return undefined;
 			case "presets.select":
 				await workspace.selectPreset(command.presetId);

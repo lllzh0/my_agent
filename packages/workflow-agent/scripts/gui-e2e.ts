@@ -10,7 +10,7 @@
  * protocol (no reuse of an existing profile).
  *
  * Usage:
- *   bun packages/workflow-agent/scripts/gui-e2e.ts [--report <path>] [--keep]
+ *   bun packages/workflow-agent/scripts/gui-e2e.ts [--report <path>] [--keep] [--session-controls]
  * Environment:
  *   MY_AGENT_TEST_BROWSER  optional browser executable for the UI leg
  *   MY_AGENT_E2E_TIMEOUT   optional overall step timeout in ms (default 240000)
@@ -35,6 +35,7 @@ const repo = path.resolve(import.meta.dir, "../../..");
 const launcher = path.join(repo, "packages/workflow-agent/src/launcher.ts");
 const stepTimeout = Number(process.env.MY_AGENT_E2E_TIMEOUT ?? 240_000);
 const keep = process.argv.includes("--keep");
+const sessionControlsOnly = process.argv.includes("--session-controls");
 const reportIndex = process.argv.indexOf("--report");
 const reportPath = reportIndex >= 0 ? nativePath(process.argv[reportIndex + 1] ?? "") : undefined;
 const browserPath = process.env.MY_AGENT_TEST_BROWSER ? nativePath(process.env.MY_AGENT_TEST_BROWSER) : undefined;
@@ -303,8 +304,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 	const ticket = ((await minted.json()) as { ticket: string }).ticket;
 	const browserUrl = `${base}/#ticket=${ticket}`;
 	const evidence: BrowserEvidence = { steps: [], widths: {}, darkMode: false };
-	const port = 9300 + Math.floor(Math.random() * 500);
-	const profile = path.join(os.tmpdir(), `gui-e2e-profile-${Date.now()}`);
+	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "gui-e2e-profile-"));
 	const browser = Bun.spawn(
 		[
 			browserPath,
@@ -312,7 +312,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 			"--disable-gpu",
 			"--no-first-run",
 			"--no-default-browser-check",
-			`--remote-debugging-port=${port}`,
+			"--remote-debugging-port=0",
 			`--user-data-dir=${profile}`,
 			"--window-size=1440,900",
 			"about:blank",
@@ -324,10 +324,17 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		const deadline = Date.now() + 20_000;
 		let targets: { type: string; webSocketDebuggerUrl: string }[] = [];
 		while (Date.now() < deadline) {
-			targets = (await fetch(`http://127.0.0.1:${port}/json/list`)
-				.then(response => response.json())
-				.catch(() => [])) as typeof targets;
-			if (targets.some(target => target.type === "page")) break;
+			const devToolsPort = await Bun.file(path.join(profile, "DevToolsActivePort"))
+				.text()
+				.catch(() => "");
+			const port = Number(devToolsPort.split("\n", 1)[0]);
+			if (port > 0) {
+				const found = await fetch(`http://127.0.0.1:${port}/json/list`)
+					.then(response => response.json() as Promise<typeof targets | null>)
+					.catch(() => null);
+				if (Array.isArray(found)) targets = found;
+				if (targets.some(target => target.type === "page")) break;
+			}
 			await Bun.sleep(250);
 		}
 		const page = targets.find(target => target.type === "page");
@@ -343,6 +350,10 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		);
 		evidence.steps.push({ name: "浏览器: 页面认证与连接", ok: true });
 		pass("浏览器: 页面认证与连接");
+		if (sessionControlsOnly) {
+			await verifySessionCommands(cdp);
+			return evidence;
+		}
 
 		await cdp.evaluate(`(() => {
 			const original = WebSocket.prototype.send;
@@ -729,6 +740,7 @@ async function browserLeg(url: string, token: string, outDir: string): Promise<B
 		await verifyCodeMode(cdp);
 		await verifyInterruptedReply(cdp);
 		await verifyProjectAcceptance(cdp);
+		await verifySessionCommands(cdp);
 
 		for (const width of [1440, 1024, 768, 390]) {
 			await cdp.call("Emulation.setDeviceMetricsOverride", {
@@ -800,6 +812,74 @@ async function enterDraft(cdp: CdpSession, text: string): Promise<void> {
 		draft.dispatchEvent(new Event("input", { bubbles: true }));
 	})()`);
 	await cdp.waitFor(`document.querySelector(".draft-status")?.textContent === "草稿已保存"`, 15_000, "等待草稿写入");
+}
+
+async function verifySessionCommands(cdp: CdpSession): Promise<void> {
+	await cdp.evaluate(
+		`document.querySelector("#close-panel")?.click(); document.querySelector("#close-preview")?.click()`,
+	);
+	const active = 'document.querySelector(".session.active")?.dataset.session';
+	const submit = async (text: string) => {
+		await enterDraft(cdp, text);
+		await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Enter", bubbles: true, cancelable: true,
+		}))`);
+	};
+	const original = await cdp.evaluate<string>(active);
+	await enterDraft(cdp, "/");
+	await cdp.waitFor(`document.querySelector('#slash-list [data-slash="new"]')`, 5_000, "斜杠命令菜单");
+	await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+		key: "ArrowDown", bubbles: true, cancelable: true,
+	}))`);
+	await cdp.waitFor(
+		`document.querySelector('#slash-list [aria-selected="true"] [data-slash="new"]')`,
+		5_000,
+		"方向键切换命令",
+	);
+	await cdp.evaluate(`document.querySelector("#draft").dispatchEvent(new KeyboardEvent("keydown", {
+		key: "Enter", bubbles: true, cancelable: true,
+	}))`);
+	await cdp.waitFor(`${active} && ${active} !== ${JSON.stringify(original)}`, 30_000, "从命令菜单新建会话");
+	await submit("/plan on");
+	await cdp.waitFor('document.querySelector("#plan-toggle").checked', 15_000, "斜杠命令设置计划模式");
+	await submit("/plan off");
+	await cdp.waitFor('!document.querySelector("#plan-toggle").checked', 15_000, "退出计划模式");
+	const session = await cdp.evaluate<string>(active);
+	const row = `document.querySelector('.session[data-session="${session}"]')`;
+	const menu = `document.querySelector('[data-manage-session="${session}"]')`;
+	await submit("/rename GUI 会话管理验收");
+	await cdp.waitFor(`${row}?.textContent.includes("GUI 会话管理验收")`, 15_000, "斜杠命令重命名当前会话");
+	await cdp.waitFor(
+		'!document.querySelector(".transcript .role-user") && document.querySelector("#draft")?.value === ""',
+		10_000,
+		"斜杠命令未进入聊天记录",
+	);
+	pass("浏览器: 斜杠菜单、键盘导航与命令派发");
+
+	const action = async (name: string) => {
+		await cdp.evaluate(`${menu}.click(); document.querySelector('[data-session-action="${name}"]').click()`);
+	};
+	await action("pin");
+	await cdp.waitFor(`${row}?.textContent.includes("已置顶")`, 15_000, "置顶状态");
+	await action("archive");
+	await cdp.waitFor(`!${row}`, 15_000, "归档项移出未归档列表");
+	await cdp.evaluate('document.querySelector("#show-archived-sessions").click()');
+	await cdp.waitFor(row, 5_000, "归档列表仍包含会话");
+	await action("archive");
+	await cdp.waitFor(`!${row}`, 15_000, "会话移出归档列表");
+	await cdp.evaluate('document.querySelector("#show-recent-sessions").click()');
+	await cdp.waitFor(row, 5_000, "恢复到未归档列表");
+	await action("delete");
+	await cdp.evaluate(`document.querySelector('[data-session-action="cancel"]').click()`);
+	await cdp.waitFor(row, 5_000, "取消删除保留会话");
+	await cdp.evaluate(`document.querySelector('[data-session-action="delete"]').click();
+		document.querySelector('[data-session-action="confirm-delete"]').click()`);
+	await cdp.waitFor(
+		`!${row} && ${active} && ${active} !== ${JSON.stringify(session)}`,
+		30_000,
+		"删除当前会话并切到新会话",
+	);
+	pass("浏览器: 会话置顶、归档、恢复、取消与永久删除");
 }
 
 async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
@@ -1428,6 +1508,14 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		if (exchange.status !== 200) throw new Error(`票据交换失败（${exchange.status}）`);
 		const { token } = (await exchange.json()) as { token: string };
 		pass("一次性票据兑换会话令牌");
+		if (sessionControlsOnly) {
+			const browser = await browserLeg(instance.url, token, os.tmpdir());
+			const report = { ok: results.every(result => result.ok), results, browser };
+			console.log(JSON.stringify(report, null, 2));
+			if (reportPath) await Bun.write(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+			if (!report.ok) process.exitCode = 1;
+			return;
+		}
 
 		const socketUrl = `ws://127.0.0.1:${new URL(instance.base).port}/ws`;
 		client = await ProtoClient.connect(socketUrl, token);

@@ -123,6 +123,7 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 			command.type !== "chat.submit" &&
 			command.type !== "sessions.activate" &&
 			command.type !== "sessions.new" &&
+			command.type !== "sessions.organize" &&
 			command.type !== "sidechat.submit"
 		)
 			return this.#client.execute(command);

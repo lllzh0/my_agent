@@ -45,14 +45,25 @@ export interface SessionKey {
 export interface ModelSelection {
 	provider: string;
 	id: string;
+	key?: string;
 	thinkingLevel?: string;
 }
+
+export const MAX_SESSION_TITLE_CHARS = 120;
+
+export type SessionOrganizationAction =
+	| { kind: "rename"; title: string }
+	| { kind: "pin"; pinned: boolean }
+	| { kind: "archive"; archived: boolean }
+	| { kind: "delete"; confirmed: true };
 
 export interface SessionSummary {
 	key: SessionKey;
 	title: string;
 	updatedAt: number;
 	active: boolean;
+	pinned?: boolean;
+	archived?: boolean;
 	outcome?: SessionOutcome;
 }
 
@@ -391,6 +402,7 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string; session?: SessionKey }
 		| { type: "sessions.new"; target: WorkspaceScope }
 		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }
+		| { type: "sessions.organize"; target: WorkspaceScope; session: SessionKey; action: SessionOrganizationAction }
 		| { type: "resources.read"; target: WorkspaceScope }
 		| { type: "resources.revoke"; target: WorkspaceScope; kind: "tool" | "skill" | "mcp"; key: string }
 		| { type: "traces.list"; target: WorkspaceScope }

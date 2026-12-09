@@ -170,6 +170,64 @@ button.primary {
 	flex-direction: column;
 	gap: 0.35rem;
 }
+.session-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: start;
+	gap: 0.25rem;
+}
+.session-item,
+.session {
+	min-width: 0;
+}
+.session .title {
+	max-width: 100%;
+}
+.session-menu-button {
+	padding: 0.25rem 0.5rem;
+}
+.session-filters,
+.session-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+}
+.session-filters button[aria-pressed="true"],
+.session-menu-button[aria-expanded="true"] {
+	border-color: var(--accent);
+	background: var(--panel-2);
+}
+.session-actions {
+	margin: 0.2rem 0 0.35rem;
+	padding: 0.4rem;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--panel);
+}
+.session-actions button {
+	padding: 0.25rem 0.45rem;
+	font-size: 0.78rem;
+}
+.session-actions p,
+.session-actions input {
+	flex-basis: 100%;
+	min-width: 0;
+	font-size: 0.8rem;
+}
+.session-actions p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.session-actions input {
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg);
+	color: var(--text);
+	padding: 0.35rem;
+}
+.session-actions .danger {
+	color: var(--danger);
+}
 .session {
 	width: 100%;
 	text-align: left;
@@ -903,6 +961,9 @@ button.primary {
 .skill-menu ul {
 	max-height: min(12rem, 24vh);
 	overflow: auto;
+}
+.slash-menu ul {
+	max-height: min(20rem, 35vh);
 }
 .skill-menu li[aria-selected="true"] button {
 	border-color: var(--accent);

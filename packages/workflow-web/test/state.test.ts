@@ -77,6 +77,14 @@ function open(): WorkbenchState {
 	return applyEvent(initialState(), event({ type: "snapshot", payload: snapshot, seq: 4 }));
 }
 
+test("workbench commands stay local while a path is still a valid chat prompt", () => {
+	const state = open();
+	expect(submitCommand(state, "/model", context)).toBeUndefined();
+	expect(submitCommand(state, "/unknown-command", context)).toBeUndefined();
+	expect(submitCommand(state, "/src/main.ts", context)).toMatchObject({ type: "chat.submit", text: "/src/main.ts" });
+	expect(submitCommand(state, "/team list", context)).toMatchObject({ type: "chat.submit", text: "/team list" });
+});
+
 test("a snapshot establishes epoch, workspace, runtime and pending state", () => {
 	const state = open();
 	expect(state.status).toBe("open");

@@ -3,6 +3,7 @@ import {
 	isChatSoul,
 	MAX_PERSONAL_MEMORY_CHARS,
 	MAX_PROJECT_MEMORY_CHARS,
+	MAX_SESSION_TITLE_CHARS,
 	PERSONAL_MEMORY_KINDS,
 	PROJECT_MEMORY_MODES,
 } from "@z9t/workflow-ui-protocol";
@@ -24,6 +25,7 @@ import type {
 	ProjectTaskWire,
 	RuntimeScope,
 	SessionKey,
+	SessionOrganizationAction,
 	SessionSearchHit,
 	SessionSearchPage,
 	TranscriptMatch,
@@ -44,6 +46,7 @@ import {
 	isRunning,
 	mainDraftKey,
 	newSessionCommand,
+	organizeSessionCommand,
 	orderedProjectTasks,
 	presetSelectCommand,
 	projectApplyCommand,
@@ -66,6 +69,7 @@ import {
 } from "./state";
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 import { escapeHtml as esc, renderMarkdown } from "./markdown";
+import { parseWorkbenchSlash, slashSuggestions, WORKBENCH_COMMANDS, type WorkbenchCommand } from "./slash-commands";
 
 type PanelId = "project" | "memory" | "sidechat" | "trace" | "runtime" | "jobs";
 
@@ -109,6 +113,13 @@ let state: WorkbenchState = initialState();
 let socket: WebSocket | undefined;
 let token = "";
 let draft = "";
+let showArchivedSessions = false;
+let sessionMenu: SessionKey | undefined;
+let sessionForm: { kind: "rename"; title: string } | { kind: "delete" } | undefined;
+let sessionOrganizationPending = false;
+let slashHelpOpen = false;
+let slashHidden = false;
+let slashIndex = 0;
 let submitPending: { commandId: string; text: string; key: DraftKeyWire | undefined } | undefined;
 let unconfirmedSession: SessionKey | undefined;
 let readerCommand: string | undefined;
@@ -733,8 +744,13 @@ function hydrateTranscript(): void {
 }
 
 function submit(): void {
-	if (submitPending || switchingSession || state.runtime?.chatWorkRunning || !canSend()) return;
 	const text = draft;
+	const slash = parseWorkbenchSlash(text);
+	if (slash) {
+		runWorkbenchCommand(slash.name || "help", slash.args, true);
+		return;
+	}
+	if (submitPending || switchingSession || state.runtime?.chatWorkRunning || !canSend()) return;
 	const command = submitCommand(state, text, context());
 	if (!command) {
 		if (!text.trim()) pushNotice("warning", "草稿为空。");
@@ -1032,6 +1048,8 @@ function syncDrawerFocus(): void {
 
 function closeSidebar(): void {
 	sidebarOpen = false;
+	sessionMenu = undefined;
+	sessionForm = undefined;
 	closeSearch();
 	render();
 	appRoot.querySelector<HTMLElement>("#toggle-sidebar")?.focus({ preventScroll: true });
@@ -1043,6 +1061,24 @@ function closePanel(): void {
 	activePanel = undefined;
 	render();
 	if (panelOpener) document.getElementById(panelOpener)?.focus({ preventScroll: true });
+}
+
+function openWorkbenchPanel(panel: PanelId, opener?: string): void {
+	cancelTaskFragmentRead();
+	if (opener) panelOpener = opener;
+	activePanel = panel;
+	if (panel === "trace" && !traceList.length) void loadTraces();
+	if (panel === "memory") refreshMemoryPanel();
+	render();
+	appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
+}
+
+function openCurrentHistory(opener: string): void {
+	if (!state.session) return;
+	activePanel = undefined;
+	previewOpener = opener;
+	openPreview(state.session);
+	render();
 }
 
 function closeHistory(): void {
@@ -1073,10 +1109,13 @@ function shell(): string {
 	const runtime = state.runtime;
 	const running = isRunning(state);
 	const progress = projectProgress(state.project);
-	const sessions =
+	const sessions: WorkbenchState["sessions"] =
 		runtime && !state.sessions.some(item => sameSession(item.key, runtime.session))
 			? [{ key: runtime.session, title: "新会话", updatedAt: 0, active: true }, ...state.sessions]
 			: state.sessions;
+	const visibleSessions = sessions
+		.filter(item => !!item.archived === showArchivedSessions)
+		.sort((left, right) => Number(!!right.pinned) - Number(!!left.pinned));
 	const interactions = runtimePending(state)
 		.filter(item => activePanel !== "sidechat" || item.sideChannelId !== sideChannelId)
 		.map(renderInteraction)
@@ -1113,10 +1152,14 @@ function shell(): string {
 			<button type="button" id="close-sidebar">关闭会话栏</button>
 			<button id="new-session" class="primary" ${switchingSession || !canSend() ? "disabled" : ""}>＋ 新会话</button>
 			<h2>会话</h2>
+			<div class="session-filters" aria-label="会话筛选">
+				<button type="button" id="show-recent-sessions" aria-pressed="${!showArchivedSessions}">未归档</button>
+				<button type="button" id="show-archived-sessions" aria-pressed="${showArchivedSessions}">已归档</button>
+			</div>
 			<label class="session-search-label" for="session-search">搜索会话</label>
 			<input id="session-search" type="search" maxlength="200" value="${esc(searchQuery)}" placeholder="标题或正文" ${control ? "" : "disabled"} />
 			${searchOpen && !searchSession && narrowLayout?.matches ? renderSearch() : ""}
-			<ul class="sessions">${sessions.map(renderSession).join("") || '<li class="empty">还没有会话</li>'}</ul>
+			<ul class="sessions">${visibleSessions.map(renderSession).join("") || `<li class="empty">${showArchivedSessions ? "还没有归档会话" : "还没有会话"}</li>`}</ul>
 			<div class="jobs">${jobs}</div>
 		</aside>
 		<main class="chat" aria-label="工作区">
@@ -1144,15 +1187,18 @@ function shell(): string {
 				<button type="button" id="running-jobs" hidden></button>
 			</div>
 			<form class="composer" id="composer">
+				${renderWorkbenchCommands()}
 				${renderSkills()}
 				<div class="composer-field">
 					<label for="draft">工作区</label>
 					<textarea id="draft" rows="3" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
-						aria-controls="skill-list" placeholder="输入任务，$ 选择技能，Shift+Enter 换行"></textarea>
+						aria-controls="${visibleWorkbenchCommands().length ? "slash-list" : "skill-list"}"
+						placeholder="输入任务，/ 命令，$ 技能，Shift+Enter 换行"></textarea>
 				</div>
 				<div class="composer-actions">
 					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
+					<button type="button" id="open-commands" aria-expanded="${visibleWorkbenchCommands().length > 0}" ${canSend() ? "" : "disabled"}>命令</button>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
 					<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
 				${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
@@ -1177,11 +1223,83 @@ function shell(): string {
 function renderSession(item: WorkbenchState["sessions"][number]): string {
 	const badge = sessionBadge(item, state);
 	const active = sameSession(item.key, state.runtime?.session);
-	return `<li><button id="session-${esc(encodeURIComponent(item.key.presetId))}-${esc(encodeURIComponent(item.key.sessionId))}" class="session ${active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}">
+	const menuOpen = sameSession(item.key, sessionMenu);
+	const id = `session-${encodeURIComponent(item.key.presetId)}-${encodeURIComponent(item.key.sessionId)}`;
+	return `<li class="session-item"><div class="session-row"><button id="${esc(id)}" class="session ${active ? "active" : ""}" data-preset="${esc(item.key.presetId)}" data-session="${esc(item.key.sessionId)}" ${active ? 'aria-current="true"' : ""}>
 		<span class="title">${esc(item.title)}</span>
 		<span class="session-badge status-${badge.kind}"><span aria-hidden="true"></span>${badge.label}</span>
+		${item.pinned ? '<span class="when">已置顶</span>' : ""}
 		${item.updatedAt ? `<span class="when">${new Date(item.updatedAt).toLocaleString()}</span>` : ""}
-	</button></li>`;
+	</button><button type="button" class="session-menu-button" id="${esc(id)}-menu" data-manage-preset="${esc(item.key.presetId)}" data-manage-session="${esc(item.key.sessionId)}" aria-label="管理会话 ${esc(item.title)}" aria-expanded="${menuOpen}" ${canSend() ? "" : "disabled"}>⋯</button></div>
+	${menuOpen ? renderSessionActions(item, active) : ""}</li>`;
+}
+
+function renderSessionActions(item: WorkbenchState["sessions"][number], active: boolean): string {
+	const disabled = sessionOrganizationPending || !canSend() ? "disabled" : "";
+	if (sessionForm?.kind === "rename")
+		return `<form id="rename-session-form" class="session-actions" aria-label="重命名会话">
+			<input id="session-title-input" aria-label="会话标题" maxlength="${MAX_SESSION_TITLE_CHARS}" value="${esc(sessionForm.title)}" required ${disabled}/>
+			<button type="submit" ${disabled}>保存</button>
+			<button type="button" data-session-action="cancel" ${disabled}>取消</button>
+		</form>`;
+	if (sessionForm?.kind === "delete")
+		return `<div class="session-actions" role="group" aria-label="确认删除会话">
+			<p>永久删除「${esc(item.title)}」的聊天和附件？${active ? "工作台会先新建会话。" : ""}</p>
+			<button type="button" class="danger" data-session-action="confirm-delete" ${disabled}>永久删除</button>
+			<button type="button" data-session-action="cancel" ${disabled}>取消</button>
+		</div>`;
+	return `<div class="session-actions" role="group" aria-label="会话操作">
+		${active ? "" : `<button type="button" data-session-action="continue" ${disabled}>继续会话</button>`}
+		<button type="button" data-session-action="rename" ${disabled}>重命名</button>
+		<button type="button" data-session-action="pin" ${disabled}>${item.pinned ? "取消置顶" : "置顶"}</button>
+		<button type="button" data-session-action="archive" ${disabled}>${item.archived ? "移出归档" : "归档"}</button>
+		<button type="button" class="danger" data-session-action="delete" ${disabled}>删除…</button>
+	</div>`;
+}
+
+function renameSession(key: SessionKey): void {
+	const item = state.sessions.find(session => sameSession(session.key, key));
+	activePanel = undefined;
+	sidebarOpen = true;
+	showArchivedSessions = !!item?.archived;
+	sessionMenu = key;
+	sessionForm = { kind: "rename", title: item?.title ?? "" };
+	render();
+	const input = appRoot.querySelector<HTMLInputElement>("#session-title-input");
+	input?.focus();
+	input?.select();
+}
+
+async function organizeSession(key: SessionKey, action: SessionOrganizationAction): Promise<void> {
+	if (!canSend() || sessionOrganizationPending || switchingSession) return;
+	const command = organizeSessionCommand(state, key, action, context());
+	if (!command) return;
+	const deletingActive = action.kind === "delete" && sameSession(state.session, key);
+	sessionOrganizationPending = true;
+	if (deletingActive) switchingSession = true;
+	render();
+	try {
+		if (deletingActive && !(await flushDraft())) {
+			pushNotice("warning", "草稿尚未保存，未发出删除命令。");
+			return;
+		}
+		const result = await awaitCommand(command, deletingActive ? 120_000 : 20_000);
+		if (result?.ok) {
+			sessionMenu = undefined;
+			sessionForm = undefined;
+			if (action.kind === "delete") {
+				if (sameSession(previewSession, key)) closePreview();
+				closeSearch();
+				pushNotice("success", "会话已删除。");
+			} else if (action.kind === "archive") {
+				pushNotice("success", action.archived ? "会话已归档。" : "会话已移出归档。");
+			}
+		} else if (!result) pushNotice("warning", "会话操作结果未确认，请检查会话列表。");
+	} finally {
+		sessionOrganizationPending = false;
+		if (deletingActive) switchingSession = false;
+		render();
+	}
 }
 
 function taskLabel(task: ProjectTaskWire): string {
@@ -1281,6 +1399,7 @@ function renderSearch(): string {
 }
 
 function currentSkills() {
+	if (slashHelpOpen || parseWorkbenchSlash(draft)) return [];
 	return skillHidden ? [] : skillOptions(state.resources, draft, skillCursor);
 }
 
@@ -1302,6 +1421,162 @@ function renderSkills(): string {
 			<summary id="skill-summary">完整说明 · $${esc(selected.key)}</summary><p>${esc(selected.description ?? "")}</p>
 		</details>
 	</div>`;
+}
+
+function visibleWorkbenchCommands(): readonly WorkbenchCommand[] {
+	if (!canSend() || slashHidden || switchingSession) return [];
+	return slashHelpOpen ? WORKBENCH_COMMANDS : slashSuggestions(draft);
+}
+
+function renderWorkbenchCommands(): string {
+	const items = visibleWorkbenchCommands();
+	if (!items.length) return "";
+	const selected = Math.min(slashIndex, items.length - 1);
+	return `<div class="skill-menu slash-menu">
+		<ul id="slash-list" role="listbox" aria-label="工作台命令" aria-activedescendant="slash-${selected}">
+			${items
+				.map(
+					(item, index) => `<li id="slash-${index}" role="option" aria-selected="${index === selected}">
+					<button type="button" data-slash="${item.name}"><strong>/${item.name}${"argument" in item ? ` ${esc(item.argument)}` : ""}</strong>
+					<span>${esc(item.description)}</span></button>
+				</li>`,
+				)
+				.join("")}
+		</ul>
+	</div>`;
+}
+
+function runWorkbenchCommand(name: string, args = "", consume = false): void {
+	if (!canSend() || switchingSession) return;
+	const item = WORKBENCH_COMMANDS.find(command => command.name === name);
+	if (!item) {
+		pushNotice("warning", `工作台没有 /${name} 命令。输入 /help 查看可用命令。`);
+		return;
+	}
+	const usage = () => pushNotice("warning", `用法 /${item.name}${"argument" in item ? ` ${item.argument}` : ""}`);
+	if (args && !("argument" in item)) return usage();
+	const finish = () => {
+		if (consume) {
+			draft = "";
+			draftDirty = true;
+			scheduleDraftSave();
+		}
+		slashHelpOpen = false;
+		slashHidden = false;
+		slashIndex = 0;
+	};
+	const dispatch = (command: GuiCommand | undefined) => {
+		if (!command) {
+			pushNotice("warning", "当前会话无法使用这条命令。");
+			return;
+		}
+		if (send(command)) finish();
+		render();
+	};
+	switch (item.name) {
+		case "help":
+			finish();
+			slashHelpOpen = true;
+			render();
+			appRoot.querySelector<HTMLElement>("#draft")?.focus();
+			break;
+		case "new":
+			finish();
+			showArchivedSessions = false;
+			void switchSession();
+			break;
+		case "resume":
+			finish();
+			activePanel = undefined;
+			showArchivedSessions = false;
+			sidebarOpen = true;
+			closePreview();
+			closeSearch();
+			if (args) updateSearch(args);
+			else render();
+			appRoot.querySelector<HTMLElement>("#session-search")?.focus();
+			break;
+		case "rename":
+			if (!state.session || args.length > MAX_SESSION_TITLE_CHARS) return usage();
+			finish();
+			if (args) void organizeSession(state.session, { kind: "rename", title: args });
+			else renameSession(state.session);
+			break;
+		case "pin":
+		case "archive": {
+			if (!state.session) return;
+			const current = state.sessions.find(session => sameSession(session.key, state.session));
+			finish();
+			void organizeSession(
+				state.session,
+				item.name === "pin" ? { kind: "pin", pinned: !current?.pinned } : { kind: "archive", archived: true },
+			);
+			break;
+		}
+		case "history":
+			finish();
+			openCurrentHistory("draft");
+			break;
+		case "find":
+			finish();
+			findInSession();
+			break;
+		case "model": {
+			if (!args) {
+				finish();
+				openWorkbenchPanel("runtime", "draft");
+				appRoot.querySelector<HTMLElement>("#model-select")?.focus();
+				break;
+			}
+			const model = state.models.find(candidate => candidate.key === args);
+			const matching = model ? [model] : state.models.filter(candidate => candidate.id === args);
+			if (matching.length !== 1) {
+				pushNotice("warning", "未找到唯一模型。使用 /model 打开列表，或输入完整连接 key。");
+				break;
+			}
+			const { provider, id, key } = matching[0]!;
+			dispatch(selectModelCommand(state, { provider, id, key }, context()));
+			break;
+		}
+		case "plan":
+			if (args && args !== "on" && args !== "off") return usage();
+			dispatch(setPlanCommand(state, args ? args === "on" : !state.runtime?.plan, context()));
+			break;
+		case "code-mode":
+		case "permissions":
+			if (!args) {
+				finish();
+				openWorkbenchPanel("runtime", "draft");
+				appRoot
+					.querySelector<HTMLElement>(item.name === "code-mode" ? "#code-mode-select" : "#permissions")
+					?.focus();
+			} else if (item.name === "code-mode") {
+				if (args !== "off" && args !== "on" && args !== "auto") return usage();
+				dispatch(setCodeModeCommand(state, args, context()));
+			} else {
+				if (args !== "manual" && args !== "auto" && args !== "full") return usage();
+				dispatch(setPermissionsCommand(state, args, context()));
+			}
+			break;
+		case "stop":
+			dispatch(isRunning(state) ? stopCommand(state, context()) : undefined);
+			break;
+		case "trace":
+			finish();
+			openWorkbenchPanel("trace", "draft");
+			break;
+		case "team": {
+			if (submitPending) return;
+			const command = submitCommand(state, `/team ${args || "list"}`, context());
+			if (command && send(command)) {
+				if (consume) submitPending = { commandId: command.commandId, text: draft, key: draftKey };
+				slashHelpOpen = false;
+				slashHidden = true;
+				render();
+			}
+			break;
+		}
+	}
 }
 
 function panelTabs(inPanel = false): string {
@@ -1645,7 +1920,7 @@ function renderJobLog(): string {
 
 function renderRuntimePanel(): string {
 	const runtime = state.runtime;
-	const modelKey = runtime?.model ? `${runtime.model.provider}/${runtime.model.id}` : "";
+	const modelKey = runtime?.model ? (runtime.model.key ?? `${runtime.model.provider}/${runtime.model.id}`) : "";
 	const models = state.models
 		.map(
 			model =>
@@ -2619,6 +2894,8 @@ async function switchSession(key?: SessionKey, preset?: string): Promise<void> {
 		if (result?.ok) {
 			closePreview();
 			closeSearch();
+			sessionMenu = undefined;
+			sessionForm = undefined;
 			sidebarOpen = false;
 		} else if (!result) pushNotice("warning", "切换结果未确认，请检查当前会话。");
 	} finally {
@@ -2657,7 +2934,85 @@ function updateSkillCursor(textarea: HTMLTextAreaElement): void {
 	skillHidden = false;
 }
 
+function bindSessionOrganization(): void {
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-manage-session]")) {
+		button.addEventListener("click", () => {
+			const key = { presetId: button.dataset.managePreset!, sessionId: button.dataset.manageSession! };
+			sessionMenu = sameSession(sessionMenu, key) ? undefined : key;
+			sessionForm = undefined;
+			render();
+		});
+	}
+	for (const [selector, archived] of [
+		["#show-recent-sessions", false],
+		["#show-archived-sessions", true],
+	] as const) {
+		appRoot.querySelector(selector)?.addEventListener("click", () => {
+			showArchivedSessions = archived;
+			sessionMenu = undefined;
+			sessionForm = undefined;
+			render();
+		});
+	}
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-session-action]")) {
+		button.addEventListener("click", () => {
+			const key = sessionMenu;
+			if (!key || sessionOrganizationPending || !canSend()) return;
+			const item = state.sessions.find(session => sameSession(session.key, key));
+			switch (button.dataset.sessionAction) {
+				case "continue":
+					void switchSession(key);
+					break;
+				case "rename":
+					renameSession(key);
+					break;
+				case "pin":
+					void organizeSession(key, { kind: "pin", pinned: !item?.pinned });
+					break;
+				case "archive":
+					void organizeSession(key, { kind: "archive", archived: !item?.archived });
+					break;
+				case "delete":
+					sessionForm = { kind: "delete" };
+					render();
+					appRoot.querySelector<HTMLElement>('[data-session-action="cancel"]')?.focus();
+					break;
+				case "confirm-delete":
+					if (sessionForm?.kind === "delete") void organizeSession(key, { kind: "delete", confirmed: true });
+					break;
+				case "cancel":
+					sessionForm = undefined;
+					render();
+					break;
+			}
+		});
+	}
+	const input = appRoot.querySelector<HTMLInputElement>("#session-title-input");
+	const updateTitle = () => {
+		if (input && sessionForm?.kind === "rename") sessionForm.title = input.value;
+	};
+	input?.addEventListener("input", updateTitle);
+	input?.addEventListener("compositionstart", () => {
+		composing = true;
+	});
+	input?.addEventListener("compositionend", () => {
+		composing = false;
+		updateTitle();
+		if (renderPending) {
+			renderPending = false;
+			render();
+		}
+	});
+	appRoot.querySelector("#rename-session-form")?.addEventListener("submit", event => {
+		event.preventDefault();
+		if (composing || !sessionMenu || sessionForm?.kind !== "rename") return;
+		const title = sessionForm.title.trim();
+		if (title) void organizeSession(sessionMenu, { kind: "rename", title });
+	});
+}
+
 function bind(): void {
+	bindSessionOrganization();
 	appRoot.querySelector("#reply-jump")?.addEventListener("click", jumpToReplyActivity);
 	appRoot.querySelector("#running-jobs")?.addEventListener("click", () => {
 		const job = runningJobs().at(-1);
@@ -2834,18 +3189,12 @@ function bind(): void {
 	});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-panel]")) {
 		button.addEventListener("click", () => {
-			cancelTaskFragmentRead();
 			const panel = button.dataset.panel as PanelId;
 			if (activePanel === panel) {
 				closePanel();
 				return;
 			}
-			if (!button.closest(".project-panel")) panelOpener = button.id;
-			activePanel = panel;
-			if (activePanel === "trace" && !traceList.length) void loadTraces();
-			if (activePanel === "memory") refreshMemoryPanel();
-			render();
-			appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
+			openWorkbenchPanel(panel, button.closest(".project-panel") ? undefined : button.id);
 		});
 	}
 	if (activePanel === "memory") bindMemoryPanel();
@@ -2880,7 +3229,7 @@ function bind(): void {
 		const key = (event.target as HTMLSelectElement).value;
 		const model = state.models.find(candidate => candidate.key === key);
 		if (!model || !state.runtime) return;
-		const command = selectModelCommand(state, { provider: model.provider, id: model.id }, context());
+		const command = selectModelCommand(state, { provider: model.provider, id: model.id, key: model.key }, context());
 		if (command) send(command);
 	});
 	appRoot.querySelector("#thinking-level")?.addEventListener("change", event => {
@@ -2889,7 +3238,7 @@ function bind(): void {
 		if (!canSend() || !model || !state.runtime?.thinkingLevels?.includes(level)) return;
 		const command = selectModelCommand(
 			state,
-			{ provider: model.provider, id: model.id, thinkingLevel: level },
+			{ provider: model.provider, id: model.id, key: model.key, thinkingLevel: level },
 			context(),
 		);
 		if (command) send(command);
@@ -3026,6 +3375,7 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#new-session")?.addEventListener("click", () => {
+		showArchivedSessions = false;
 		void switchSession();
 	});
 	appRoot.querySelector("#take-control")?.addEventListener("click", () => {
@@ -3054,11 +3404,7 @@ function bind(): void {
 		});
 	}
 	appRoot.querySelector("#open-history")?.addEventListener("click", () => {
-		if (!state.session) return;
-		activePanel = undefined;
-		previewOpener = "open-history";
-		openPreview(state.session);
-		render();
+		openCurrentHistory("open-history");
 	});
 	appRoot.querySelector("#close-preview")?.addEventListener("click", closeHistory);
 	appRoot.querySelector("#preview-activate")?.addEventListener("click", () => {
@@ -3090,6 +3436,19 @@ function bind(): void {
 		if (command) send(command);
 	});
 	const textarea = appRoot.querySelector<HTMLTextAreaElement>("#draft");
+	appRoot.querySelector("#open-commands")?.addEventListener("click", () => {
+		const open = visibleWorkbenchCommands().length !== 0;
+		slashHelpOpen = !open;
+		slashHidden = open;
+		slashIndex = 0;
+		render();
+		appRoot.querySelector<HTMLElement>("#draft")?.focus();
+	});
+	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-slash]")) {
+		button.addEventListener("click", () =>
+			runWorkbenchCommand(button.dataset.slash!, "", !!parseWorkbenchSlash(draft)),
+		);
+	}
 	const rememberSelection = () => {
 		if (textarea && typeof textarea.selectionStart === "number")
 			mainSelection = [textarea.selectionStart, textarea.selectionEnd];
@@ -3099,9 +3458,12 @@ function bind(): void {
 	textarea?.addEventListener("input", () => {
 		draft = textarea.value;
 		updateSkillCursor(textarea);
+		slashHelpOpen = false;
+		slashHidden = false;
+		slashIndex = 0;
 		draftDirty = true;
 		scheduleDraftSave();
-		if (currentSkills().length || appRoot.querySelector(".skill-menu")) render();
+		if (visibleWorkbenchCommands().length || currentSkills().length || appRoot.querySelector(".skill-menu")) render();
 	});
 	textarea?.addEventListener("click", () => {
 		updateSkillCursor(textarea);
@@ -3109,6 +3471,32 @@ function bind(): void {
 	});
 	textarea?.addEventListener("keydown", event => {
 		if (event.isComposing || composing || event.keyCode === 229) return;
+		const commands = visibleWorkbenchCommands();
+		if (commands.length && !event.shiftKey) {
+			switch (event.key) {
+				case "Escape":
+					event.preventDefault();
+					slashHidden = true;
+					slashHelpOpen = false;
+					render();
+					return;
+				case "ArrowDown":
+				case "ArrowUp":
+					event.preventDefault();
+					slashIndex = (slashIndex + commands.length + (event.key === "ArrowDown" ? 1 : -1)) % commands.length;
+					render();
+					document.getElementById(`slash-${slashIndex}`)?.scrollIntoView({ block: "nearest" });
+					return;
+				case "Enter":
+					event.preventDefault();
+					runWorkbenchCommand(
+						commands[Math.min(slashIndex, commands.length - 1)]!.name,
+						"",
+						!!parseWorkbenchSlash(draft),
+					);
+					return;
+			}
+		}
 		const skills = currentSkills();
 		if (skills.length && event.key === "Escape") {
 			event.preventDefault();
@@ -3134,7 +3522,12 @@ function bind(): void {
 		draftDirty = true;
 		scheduleDraftSave();
 		updateSkillCursor(textarea);
-		if (renderPending || currentSkills().length || appRoot.querySelector(".skill-menu")) {
+		if (
+			renderPending ||
+			visibleWorkbenchCommands().length ||
+			currentSkills().length ||
+			appRoot.querySelector(".skill-menu")
+		) {
 			renderPending = false;
 			render();
 		}
@@ -3216,6 +3609,13 @@ window.addEventListener("keydown", event => {
 		return;
 	}
 	if (shortcuts.escape(event) && !event.repeat) {
+		if (sessionMenu && !sessionOrganizationPending) {
+			event.preventDefault();
+			sessionMenu = undefined;
+			sessionForm = undefined;
+			render();
+			return;
+		}
 		const selector = searchOpen
 			? "#close-search"
 			: activePanel

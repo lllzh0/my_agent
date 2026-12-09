@@ -16,6 +16,9 @@ import chatWorkRequest from "../prompts/chat-work-request.md" with { type: "text
 import chatWorkDelivery from "../prompts/chat-work-delivery.md" with { type: "text" };
 import { buildSkillPromptMessage } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { setSessionArchived, setSessionPinned } from "@oh-my-pi/pi-coding-agent/session/session-pins";
+import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
 import type {
 	ChatSoul,
 	CommandResult,
@@ -35,6 +38,7 @@ import type {
 	CodeMode,
 	RuntimeStatus,
 	SessionKey,
+	SessionOrganizationAction,
 	SessionOutcome,
 	TranscriptMatch,
 	SessionSummary,
@@ -71,6 +75,7 @@ import {
 	readTaskFragment,
 	readTranscriptPage,
 	resolveSessionFile,
+	workspaceSessionAgentDir,
 	workspaceSessionRoot,
 	type SessionRoot,
 } from "./history";
@@ -321,7 +326,7 @@ class WorkerRuntime implements RuntimePort {
 	model(): ModelSelection | undefined {
 		const choice = this.#host.state.models?.current();
 		const thinkingLevel = this.#host.session.configuredThinkingLevel();
-		return choice ? { provider: choice.provider, id: choice.id, thinkingLevel } : undefined;
+		return choice ? { provider: choice.provider, id: choice.id, key: choice.key, thinkingLevel } : undefined;
 	}
 
 	thinkingLevels(): string[] {
@@ -572,7 +577,7 @@ class WorkerRuntime implements RuntimePort {
 	async selectModel(model: ModelSelection): Promise<void> {
 		const models = this.#host.state.models;
 		if (!models) throw new Error("当前运行没有模型控制器");
-		const key = `${model.provider}/${model.id}`;
+		const key = model.key ?? `${model.provider}/${model.id}`;
 		if (model.thinkingLevel !== undefined) {
 			if (key !== models.current().key) throw new Error("模型已切换，请重新选择思考强度");
 			const session = this.#host.session;
@@ -581,6 +586,9 @@ class WorkerRuntime implements RuntimePort {
 			this.#host.state.sessions?.assertIdle();
 			session.setThinkingLevel(level, false);
 		} else {
+			const choice = models.list().find(item => item.key === key);
+			if (!choice || choice.provider !== model.provider || choice.id !== model.id)
+				throw new Error("模型连接已变化，请重新选择");
 			try {
 				await models.select(key, undefined, { remember: true });
 			} finally {
@@ -788,6 +796,76 @@ class WorkerWorkspace implements WorkspacePort {
 		)
 			throw new Error("会话不属于有效预设");
 		return this.#root(presetId);
+	}
+
+	async organizeSession(key: SessionKey, action: SessionOrganizationAction): Promise<void> {
+		if (
+			action.kind === "rename" &&
+			key.presetId === this.#presetId() &&
+			key.sessionId === this.#host.state.sessionId
+		) {
+			if (!(await this.#host.session.setSessionName(action.title, "user"))) throw new Error("无法重命名当前会话");
+			return;
+		}
+		const root = await this.#readableSessionRoot(key.presetId);
+		const file = await resolveSessionFile(root, key.sessionId);
+		const agentDir = workspaceSessionAgentDir(this.#host.state.home, key.presetId);
+		switch (action.kind) {
+			case "rename": {
+				const manager = await SessionManager.open(file, root.sessionDir, undefined, {
+					throwIfMissing: true,
+					suppressBreadcrumb: true,
+				});
+				try {
+					if (
+						manager.getSessionId() !== key.sessionId ||
+						(await realpath(manager.getCwd())) !== this.#host.state.cwd
+					)
+						throw new Error("会话已发生变化，请重新打开会话列表");
+					manager.requireExclusiveWriter();
+					if (!(await manager.setSessionName(action.title, "user"))) throw new Error("无法重命名会话");
+				} finally {
+					await manager.close();
+				}
+				break;
+			}
+			case "pin":
+				await setSessionPinned(key.sessionId, action.pinned, agentDir);
+				break;
+			case "archive":
+				await setSessionArchived(key.sessionId, action.archived, agentDir);
+				break;
+			case "delete":
+				await this.#deleteSession(key, file);
+				break;
+		}
+	}
+
+	async #deleteSession(key: SessionKey, file: string): Promise<void> {
+		const project = await (await this.#stores()).project.read();
+		const matches = (session: SessionKey | undefined) =>
+			session?.presetId === key.presetId && session.sessionId === key.sessionId;
+		if (
+			project.tasks.some(
+				task =>
+					task.sessions.some(matches) ||
+					task.fragments?.some(fragment => matches(fragment.session)) ||
+					task.evidence.some(evidence => matches(evidence.session)),
+			)
+		)
+			throw new Error("会话仍关联项目任务或验收证据。可以先归档，或移除关联后删除。");
+		if (matches(this.scope())) {
+			this.#host.state.sessions?.assertIdle();
+			await this.newSession();
+		}
+		const storage = new FileSessionStorage();
+		const release = storage.claimSession(key.sessionId, file);
+		if (!release) throw new Error("会话正在其他窗口中使用，或已经变化。关闭该会话后可重试。");
+		try {
+			await storage.deleteSessionWithArtifacts(file);
+		} finally {
+			release();
+		}
 	}
 
 	async readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string) {
@@ -1326,7 +1404,8 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 				if (
 					message.command.type === "sessions.new" ||
 					message.command.type === "sessions.activate" ||
-					message.command.type === "sessions.list"
+					message.command.type === "sessions.list" ||
+					message.command.type === "sessions.organize"
 				)
 					await emitSessions();
 				break;

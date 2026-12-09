@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { listSessionsReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import { loadSessionMessagesReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-loader";
+import { loadArchivedSessionIds, loadPinnedSessionIds } from "@oh-my-pi/pi-coding-agent/session/session-pins";
 import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
 import {
 	MAX_TASK_FRAGMENT_SNIPPET,
@@ -12,6 +13,7 @@ import {
 	type TranscriptPage,
 } from "@z9t/workflow-ui-protocol";
 import { sessionStateDirectory } from "../runtime/session-state";
+import { productAgentDir } from "../config/paths";
 import { digest, readJson, record } from "../storage";
 import { MAX_ENTRY_CHARS, sessionSummaries, transcriptEntriesFromMessages } from "./projection";
 
@@ -38,6 +40,10 @@ export function workspaceSessionRoot(home: string, cwd: string, presetId: string
 		blobRoots: [],
 		scope: { home, cwd, presetId },
 	};
+}
+
+export function workspaceSessionAgentDir(home: string, presetId: string): string {
+	return presetId === "legacy" ? productAgentDir(home) : path.join(home, "omp", "presets", presetId, "agent");
 }
 
 export interface TranscriptRequest {
@@ -129,7 +135,15 @@ export async function listSessions(
 	presetId: string,
 	activeSessionId?: string,
 ): Promise<SessionSummary[]> {
-	return (await listSessionFiles(root, presetId, activeSessionId)).map(item => item.summary);
+	const summaries = (await listSessionFiles(root, presetId, activeSessionId)).map(item => item.summary);
+	if (!root.scope || !summaries.length) return summaries;
+	const agentDir = workspaceSessionAgentDir(root.scope.home, presetId);
+	const [pinned, archived] = await Promise.all([loadPinnedSessionIds(agentDir), loadArchivedSessionIds(agentDir)]);
+	return summaries.map(summary => ({
+		...summary,
+		...(pinned.has(summary.key.sessionId) && { pinned: true }),
+		...(archived.has(summary.key.sessionId) && { archived: true }),
+	}));
 }
 
 /** Activation never trusts a browser path. */

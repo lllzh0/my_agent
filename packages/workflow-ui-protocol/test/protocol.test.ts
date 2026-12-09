@@ -116,6 +116,30 @@ test("rejects unknown commands instead of guessing", () => {
 	);
 });
 
+test("session organization requires a workspace, a session key and a bounded action", () => {
+	const change = {
+		...command({ type: "sessions.list", target: workspace }),
+		type: "sessions.organize",
+		session: { presetId: "default", sessionId: "s1" },
+		action: { kind: "rename", title: "调查结果" },
+	};
+	expect(parseGuiCommand(change)).toMatchObject({ type: "sessions.organize", action: change.action });
+	expectProtocolError(() => parseGuiCommand({ ...change, target: runtime }), "bad_target");
+	expectProtocolError(() => parseGuiCommand({ ...change, action: { kind: "rename", title: "   " } }), "bad_field");
+	expectProtocolError(
+		() => parseGuiCommand({ ...change, action: { kind: "archive", archived: "false" } }),
+		"bad_field",
+	);
+	expectProtocolError(() => parseGuiCommand({ ...change, action: { kind: "delete" } }), "bad_field");
+	expect(parseGuiCommand({ ...change, action: { kind: "delete", confirmed: true } })).toMatchObject({
+		action: { kind: "delete", confirmed: true },
+	});
+	expectProtocolError(
+		() => parseGuiCommand({ ...change, session: { ...change.session, path: "E:/foreign/session.jsonl" } }),
+		"bad_field",
+	);
+});
+
 test("rejects a runtime command carrying a workspace target and vice versa", () => {
 	expectProtocolError(
 		() => parseGuiCommand(command({ type: "chat.submit", target: workspace, text: "hi" } as never)),

@@ -17,11 +17,13 @@ import type {
 	RuntimeScope,
 	RuntimeSnapshot,
 	SessionKey,
+	SessionOrganizationAction,
 	SessionSummary,
 	TranscriptEntry,
 	UiStateUpdateWire,
 	WorkspaceUiStateWire,
 } from "@z9t/workflow-ui-protocol";
+import { parseWorkbenchSlash } from "./slash-commands";
 
 /** Mirrors GUI_PROTOCOL_VERSION; the client only builds commands it understands. */
 const PROTOCOL_VERSION = 1 as const;
@@ -222,7 +224,8 @@ export function runtimeScope(state: WorkbenchState): RuntimeScope | undefined {
 
 export function submitCommand(state: WorkbenchState, text: string, context: CommandContext): GuiCommand | undefined {
 	const scope = runtimeScope(state);
-	if (!scope || !text.trim()) return undefined;
+	const slash = parseWorkbenchSlash(text);
+	if (!scope || !text.trim() || (slash && slash.name !== "team")) return undefined;
 	return { ...meta(context), type: "chat.submit", target: scope, text };
 }
 
@@ -274,6 +277,22 @@ export function activateSessionCommand(
 		type: "sessions.activate",
 		target: { kind: "workspace", projectId: state.projectId },
 		session: key,
+	};
+}
+
+export function organizeSessionCommand(
+	state: WorkbenchState,
+	session: SessionKey,
+	action: SessionOrganizationAction,
+	context: CommandContext,
+): GuiCommand | undefined {
+	if (!state.projectId) return undefined;
+	return {
+		...meta(context),
+		type: "sessions.organize",
+		target: { kind: "workspace", projectId: state.projectId },
+		session,
+		action,
 	};
 }
 

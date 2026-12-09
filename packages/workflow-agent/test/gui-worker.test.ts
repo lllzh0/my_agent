@@ -6,6 +6,8 @@ import {
 	GUI_PROTOCOL_VERSION,
 	type GuiCommand,
 	type PersonalMemoryView,
+	type ProjectSnapshotWire,
+	type SessionOrganizationAction,
 	type SideChatReplyWire,
 	type SideChatWorkWire,
 } from "@z9t/workflow-ui-protocol";
@@ -26,6 +28,95 @@ test("a replacement worker cannot inherit the launcher session from a different 
 		else process.env.MY_AGENT_GUI_RESUME = previous;
 	}
 });
+
+test(
+	"the GUI worker can organize an inactive session and refuses to delete a task-linked original",
+	async () => {
+		const f = await fixture();
+		const client = GuiWorkerClient.spawn({ home: f.home, cwd: f.cwd, demo: true, readyTimeoutMs: HOST_TEST_TIMEOUT });
+		try {
+			const scope = await client.waitReady();
+			const original = { presetId: scope.runtime.presetId, sessionId: scope.runtime.sessionId };
+			const meta = () =>
+				({
+					v: GUI_PROTOCOL_VERSION,
+					commandId: Bun.randomUUIDv7(),
+					controllerId: "workbench",
+					target: scope.workspace,
+				}) as const;
+			const organize = (action: SessionOrganizationAction) =>
+				client.execute({ ...meta(), type: "sessions.organize", session: original, action });
+			const initialTitle = await organize({ kind: "rename", title: "初始会话" });
+			expect(initialTitle.ok, initialTitle.message).toBe(true);
+			const opened = await client.execute({ ...meta(), type: "sessions.new" });
+			expect(opened.ok, opened.message).toBe(true);
+			const renamed = await organize({ kind: "rename", title: "历史会话" });
+			expect(renamed.ok, renamed.message).toBe(true);
+			const pinned = await organize({ kind: "pin", pinned: true });
+			expect(pinned.ok, pinned.message).toBe(true);
+			const archived = await organize({ kind: "archive", archived: true });
+			expect(archived.ok, archived.message).toBe(true);
+			const list = (await client.snapshot()).workspace.sessions;
+			expect(list.find(session => session.key.sessionId === original.sessionId)).toMatchObject({
+				title: "历史会话",
+				active: false,
+				pinned: true,
+				archived: true,
+			});
+			const project = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 0,
+				command: { type: "create", title: "保留关联原文" },
+			});
+			expect(project.ok, project.message).toBe(true);
+			const taskId = (project.data?.project as ProjectSnapshotWire | undefined)?.tasks[0]?.id;
+			if (!taskId) throw new Error("验收任务没有返回 ID");
+			const linked = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 1,
+				command: { type: "linkSession", taskId, session: original },
+			});
+			expect(linked.ok, linked.message).toBe(true);
+			const refused = await organize({ kind: "delete", confirmed: true });
+			expect(refused.ok).toBe(false);
+			expect(refused.message).toContain("关联");
+			const read = await client.execute({ ...meta(), type: "sessions.read", session: original });
+			expect(read.ok, read.message).toBe(true);
+			const unlinked = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 2,
+				command: { type: "unlinkSession", taskId, session: original },
+			});
+			expect(unlinked.ok, unlinked.message).toBe(true);
+			const current = (await client.snapshot()).runtime?.session;
+			const deleted = await organize({ kind: "delete", confirmed: true });
+			expect(deleted.ok, deleted.message).toBe(true);
+			const afterDelete = await client.snapshot();
+			expect(afterDelete.runtime?.session).toEqual(current);
+			expect(afterDelete.workspace.sessions.some(item => item.key.sessionId === original.sessionId)).toBe(false);
+			const missing = await client.execute({ ...meta(), type: "sessions.read", session: original });
+			expect(missing.ok).toBe(false);
+			if (!current) throw new Error("删除历史会话后缺少当前会话");
+			const deletedCurrent = await client.execute({
+				...meta(),
+				type: "sessions.organize",
+				session: current,
+				action: { kind: "delete", confirmed: true },
+			});
+			expect(deletedCurrent.ok, deletedCurrent.message).toBe(true);
+			const replacement = await client.snapshot();
+			expect(replacement.runtime?.session.sessionId).not.toBe(current.sessionId);
+			expect(replacement.workspace.sessions.some(item => item.key.sessionId === current.sessionId)).toBe(false);
+		} finally {
+			await client.close();
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
 
 test(
 	"worker client performs a real handshake, snapshot and command roundtrip",

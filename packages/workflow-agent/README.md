@@ -30,6 +30,10 @@ Code Mode 在一次脚本里串联 `find`、`grep` 和 `read`。终端用 `/code
 
 在浏览器聊天区打开「历史消息」，在已保存的用户或助手消息上点「添加到任务」，选择现有任务并点「保存片段」。任务卡按原文时间排列片段，点击片段可在只读预览中定位，点击「返回任务」恢复任务卡的滚动位置和焦点。「移除」仅删除关联。原文离开当前分支或已删除时，任务卡仍可查看摘要。 [任务片段验收](../../docs/verification/gui-task-fragments-2026-11-11.md)
 
+工作区输入 `/` 或点「命令」打开命令菜单，方向键选择，Enter 执行，Esc 关闭。可直接输入 `/new`、`/resume 搜索词`、`/model`、`/rename 标题` 和 `/plan on`，或用 `/help` 查看全部工作台命令。
+
+会话行右侧的「⋯」可继续、重命名、置顶、归档或删除。在「已归档」中可移出归档，搜索也能找到归档会话。永久删除需确认，当前会话删除前会先打开新会话。会话仍被任务、片段或验收证据引用时，可以归档，或取消关联后再删除。
+
 新增原生 Windows 准备与 PowerShell 命令适配，Windows 隔离为上游 alpha 后端，需要人主动进行一次系统账户/WFP 安装；不会因未安装而降级执行。2026-10-30 已修复本机 helper 继承 Low 标签导致的 `.acl-init.lock` 拒绝访问及 PowerShell 工作目录回退，原产品路径真实隔离专项通过，见 [最新验收](../../docs/verification/windows-isolation-2026-10-30.md)；完整 Windows 产品回归仍待补齐。本地 stdio MCP 的隔离 stdin 尚不可用，普通权限启动前拒绝；HTTP MCP 和显式 full 路径保留。先阅读 [Windows 使用说明与验证边界](../../docs/workflow-agent-windows.md)。此前真实 OpenCode Go / DeepSeek V4.1 Flash `max` 最小调用链见历史记录，下述 macOS 环境也是此前验收基线。
 
 此前完整验收环境：Bun 1.3.14、macOS arm64、OMP 18.10.3。完成对应平台的源码准备后，在仓库根目录运行：

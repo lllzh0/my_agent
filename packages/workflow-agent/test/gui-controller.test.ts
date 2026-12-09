@@ -81,6 +81,7 @@ function fixture(overrides: { allows?: boolean; goal?: boolean; withRuntime?: bo
 		activateSession: async key => {
 			calls.activated.push(key);
 		},
+		organizeSession: async () => undefined,
 		readSession: async (key, cursor) => ({
 			v: 1,
 			session: key,

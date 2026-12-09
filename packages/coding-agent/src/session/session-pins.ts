@@ -7,10 +7,7 @@ import { replaceFileAtomically } from "../utils/atomic-file";
 import type { SessionInfo } from "./session-listing";
 
 const PINS_FILENAME = "session-pins.json";
-
-function pinsPath(agentDir: string): string {
-	return path.join(agentDir, PINS_FILENAME);
-}
+const ARCHIVES_FILENAME = "session-archives.json";
 
 /**
  * Read the global set of pinned session ids (`~/.omp/session-pins.json`). Pins
@@ -19,14 +16,28 @@ function pinsPath(agentDir: string): string {
  * warning rather than breaking the resume picker.
  */
 export async function loadPinnedSessionIds(agentDir: string = getAgentDir()): Promise<Set<string>> {
+	return readSessionIds(path.join(agentDir, PINS_FILENAME)).catch(error => {
+		logger.warn("Failed to read session pins", { error });
+		return new Set<string>();
+	});
+}
+
+export function loadArchivedSessionIds(agentDir: string): Promise<Set<string>> {
+	return readSessionIds(path.join(agentDir, ARCHIVES_FILENAME)).catch(error => {
+		logger.warn("Failed to read session archives", { error });
+		return new Set<string>();
+	});
+}
+
+async function readSessionIds(file: string): Promise<Set<string>> {
 	try {
-		const pins: unknown = JSON.parse(await fs.readFile(pinsPath(agentDir), "utf-8"));
-		if (!Array.isArray(pins)) return new Set();
-		return new Set(pins.filter((id): id is string => typeof id === "string"));
-	} catch (err) {
-		if (isEnoent(err)) return new Set();
-		logger.warn("Failed to read session pins", { error: err });
-		return new Set();
+		const ids: unknown = JSON.parse(await Bun.file(file).text());
+		if (!Array.isArray(ids) || !ids.every(id => typeof id === "string"))
+			throw new Error(`会话标记文件格式无效：${path.basename(file)}`);
+		return new Set(ids);
+	} catch (error) {
+		if (isEnoent(error)) return new Set();
+		throw error;
 	}
 }
 
@@ -41,21 +52,40 @@ export async function loadPinnedSessionIds(agentDir: string = getAgentDir()): Pr
  * an empty set. The replace preserves the destination across Windows
  * EPERM/EEXIST rename failures (`replaceFileAtomically`).
  */
-export async function toggleSessionPin(sessionId: string, agentDir: string = getAgentDir()): Promise<boolean> {
-	const filePath = pinsPath(agentDir);
-	await fs.mkdir(agentDir, { recursive: true });
+export function toggleSessionPin(sessionId: string, agentDir: string = getAgentDir()): Promise<boolean> {
+	return updateSessionIds(path.join(agentDir, PINS_FILENAME), sessionId, pinned => !pinned);
+}
+
+export function setSessionPinned(sessionId: string, pinned: boolean, agentDir: string): Promise<boolean> {
+	return updateSessionIds(path.join(agentDir, PINS_FILENAME), sessionId, () => pinned);
+}
+
+export function setSessionArchived(sessionId: string, archived: boolean, agentDir: string): Promise<boolean> {
+	return updateSessionIds(path.join(agentDir, ARCHIVES_FILENAME), sessionId, () => archived);
+}
+
+async function updateSessionIds(
+	filePath: string,
+	sessionId: string,
+	update: (current: boolean) => boolean,
+): Promise<boolean> {
+	await fs.mkdir(path.dirname(filePath), { recursive: true });
 	return withFileLock(filePath, async () => {
-		const pinned = await loadPinnedSessionIds(agentDir);
-		if (!pinned.delete(sessionId)) pinned.add(sessionId);
+		const ids = await readSessionIds(filePath);
+		const current = ids.has(sessionId);
+		const next = update(current);
+		if (next === current) return next;
+		if (next) ids.add(sessionId);
+		else ids.delete(sessionId);
 		const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
 		try {
-			await fs.writeFile(tmpPath, JSON.stringify([...pinned], null, "\t"), { encoding: "utf-8", mode: 0o600 });
+			await Bun.write(tmpPath, JSON.stringify([...ids], null, "\t"), { mode: 0o600 });
 			await replaceFileAtomically(tmpPath, filePath);
 		} catch (error) {
 			await fs.rm(tmpPath, { force: true }).catch(() => {});
 			throw error;
 		}
-		return pinned.has(sessionId);
+		return next;
 	});
 }
 
