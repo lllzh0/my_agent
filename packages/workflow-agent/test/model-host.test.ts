@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 test(
-	"direct /model switches endpoints and a missing key leaves the selected connection usable",
+	"direct /model remembers the selected endpoint after restart and ignores a failed switch",
 	async () => {
 		const f = await fixture();
 		const second = await fixture();
@@ -27,6 +27,16 @@ test(
 			expect(f.requests).toHaveLength(0);
 			expect(second.requests).toHaveLength(1);
 			expect(second.requestHeaders[0].authorization).toBe("Bearer fake-second-key");
+			const restarted = await f.run();
+			expect(restarted.code, restarted.stderr).toBe(0);
+			expect(f.requests).toHaveLength(0);
+			expect(second.requests).toHaveLength(2);
+			expect(second.requestHeaders.at(-1)?.authorization).toBe("Bearer fake-second-key");
+			delete f.config.models;
+			const fallback = await f.run();
+			expect(fallback.code, fallback.stderr).toBe(0);
+			expect(f.requests).toHaveLength(1);
+			expect(second.requests).toHaveLength(2);
 		} finally {
 			await f.close();
 			await second.close();

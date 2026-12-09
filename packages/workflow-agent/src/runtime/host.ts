@@ -222,7 +222,31 @@ export async function openHost(options: HostOptions): Promise<Host> {
 					}),
 				};
 			}
-			models = new ProductModels(state, settings, nativeHost ? { native: nativeHost } : demo?.port);
+			const preferenceFile = path.join(agentDir, "model-default.json");
+			const configuredDefault = config.model
+				? (config.model.key ?? `${config.model.provider}/${config.model.id}`)
+				: null;
+			const saved = demo
+				? undefined
+				: await readJson(preferenceFile)
+						.then(value => (value === undefined ? undefined : record(value, "启动默认模型")))
+						.catch(error => {
+							logger.warn("Failed to read the saved default model", { error: String(error) });
+							return undefined;
+						});
+			models = new ProductModels(state, settings, {
+				native: nativeHost,
+				demoPort: demo?.port,
+				preference: demo
+					? undefined
+					: {
+							key:
+								saved?.configuredDefault === configuredDefault && typeof saved.model === "string"
+									? saved.model
+									: undefined,
+							save: model => atomicJson(preferenceFile, { model, configuredDefault }),
+						},
+			});
 			state.models = models;
 			settings.setModelRole("default", `${models.activeModel().provider}/${models.activeModel().id}`);
 			const bindReviewer = (binding: ModelBinding) =>

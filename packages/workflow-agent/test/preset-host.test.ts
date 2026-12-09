@@ -33,7 +33,7 @@ function remote(name: string) {
 const names = (request: WireRequest) => (request.tools ?? []).map(tool => tool.function.name).sort();
 
 test(
-	"a named preset can send a request using the product-wide native login",
+	"a named preset keeps the selected model from the shared native login after restart",
 	async () => {
 		const f = await fixture();
 		try {
@@ -60,9 +60,19 @@ test(
 				path.join(f.home, "presets/a/preset.json"),
 				JSON.stringify({ ...builtinPreset("bare"), id: "a" }),
 			);
-			const result = await f.run({ preset: "a", action: "submit", command: "NATIVE_PRESET_PROBE" });
+			const result = await f.run({
+				preset: "a",
+				action: "commands",
+				commands: ["/model deepseek-v4-flash"],
+				promptAfterCommands: "NATIVE_PRESET_SELECTED",
+			});
 			expect(result.code, result.stderr).toBe(0);
 			expect(f.requestHeaders.at(-1)?.authorization).toBe("Bearer saved-native-key");
+			expect(f.requests.at(-1)?.model).toBe("deepseek-v4-flash");
+			const restarted = await f.run({ preset: "a", action: "submit", command: "NATIVE_PRESET_RESTART" });
+			expect(restarted.code, restarted.stderr).toBe(0);
+			expect(restarted.result.stateSessionId).not.toBe(result.result.stateSessionId);
+			expect(f.requests.at(-1)?.model).toBe("deepseek-v4-flash");
 		} finally {
 			await f.close();
 		}

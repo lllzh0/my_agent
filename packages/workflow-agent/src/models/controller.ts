@@ -57,6 +57,7 @@ export interface ProductModelsOptions {
 	demoPort?: number;
 	/** Use OMP's native registry/auth instead of explicit API-key connections. */
 	native?: NativeModelHost;
+	preference?: { key?: string; save(key: string): Promise<void> };
 }
 
 /** Shown whenever no usable model is configured, instead of a product-specific provider. */
@@ -270,6 +271,7 @@ export class ProductModels {
 	#reviewer?: (binding: ModelBinding) => Reviewer;
 	#root: BoundRegistry | undefined;
 	#native?: NativeModelHost;
+	#preference?: ProductModelsOptions["preference"];
 	#unsubscribeSession?: () => void;
 	#demoKey?: string;
 	#blocked = false;
@@ -288,6 +290,7 @@ export class ProductModels {
 		const resolved: ProductModelsOptions = typeof options === "number" ? { demoPort: options } : (options ?? {});
 		this.#state = state;
 		this.#settings = settings;
+		this.#preference = resolved.preference;
 		this.#demoKey = resolved.demoPort === undefined ? undefined : DEMO_API_KEY;
 		if (resolved.native) {
 			const native = resolved.native;
@@ -318,7 +321,8 @@ export class ProductModels {
 		if (new Set(keys).size !== keys.length) throw new Error("模型连接 key 重复");
 		if (this.#configs.some(config => config.authPath))
 			throw new Error("本入口暂只使用密钥环境变量，不直接导入旧 Pi 凭据文件；请移除 model.authPath。");
-		this.#active = this.bind({ model: keys[0] });
+		const preferred = this.list().find(choice => choice.configured && choice.key === this.#preference?.key);
+		this.#active = this.bind({ model: preferred?.key ?? keys[0] });
 		this.#root = new BoundRegistry(this.#request(this.#active), settings);
 		this.registry = this.#root;
 		this.auth = this.#root.authStorage;
@@ -374,10 +378,13 @@ export class ProductModels {
 			.sort((a, b) => a.key.localeCompare(b.key));
 	}
 	#nativeDefaultKey(): string {
+		const choices = this.#nativeChoices();
+		const saved = this.#preference?.key;
+		if (saved && choices.some(choice => choice.key === saved)) return saved;
 		const preference = this.#state.config.model;
 		if (preference) {
 			const preferred = `${preference.provider}/${preference.id}`;
-			if (this.#nativeChoices().some(choice => choice.key === preferred)) return preferred;
+			if (choices.some(choice => choice.key === preferred)) return preferred;
 		}
 		// Reuse OMP's own default-model ranking (provider defaults, concrete auth)
 		// instead of picking the alphabetically first authenticated model.
@@ -386,7 +393,7 @@ export class ProductModels {
 			native.registry.hasConcreteAuth(provider),
 		);
 		if (pick) return `${pick.provider}/${pick.id}`;
-		const first = this.#nativeChoices()[0];
+		const first = choices[0];
 		if (!first) throw new Error(NO_MODEL_MESSAGE);
 		return first.key;
 	}
@@ -547,39 +554,46 @@ export class ProductModels {
 			throw new Error("目标仍在执行；先用 /goal pause 暂停，再切换模型。");
 		if (this.#state.jobs.hasActiveJobs) throw new Error("后台任务仍在运行或等待批准；先停止任务再切换模型。");
 	}
-	async select(key: string, effort?: ConfiguredThinkingLevel): Promise<void> {
+	async select(key: string, effort?: ConfiguredThinkingLevel, { remember = false } = {}): Promise<void> {
 		this.#state.liveResources?.assertSubmissionAllowed();
 		this.assertSubmissionAllowed();
 		this.#assertIdle();
-		if (this.#mode === "native") {
-			const next = this.#bindNative({ model: key, effort });
-			const session = this.#session!;
-			this.busy = true;
-			this.#pending = (async () => {
-				try {
-					await session.setModelTemporary(next.model, next.effort);
-				} catch (error) {
-					throw new Error(`模型切换失败，已保留原模型：${error instanceof Error ? error.message : String(error)}`);
-				} finally {
-					this.busy = false;
-					this.#pending = undefined;
-				}
-				this.#active = next;
-				this.rebindReviewer();
-			})();
-			return this.#pending;
-		}
 		const next = this.bind({ model: key, effort });
 		let reviewer: Reviewer | undefined;
 		try {
-			reviewer = this.#reviewer?.(next);
+			if (this.#mode !== "native") reviewer = this.#reviewer?.(next);
 		} catch {
 			next.dispose();
 			throw new Error("新模型审核器初始化失败，原连接已保留。");
 		}
 		this.busy = true;
-		this.#pending = this.#switch(next, reviewer);
-		return this.#pending;
+		this.#pending = this.#applySelection(next, reviewer, remember);
+		try {
+			await this.#pending;
+		} finally {
+			this.busy = false;
+			this.#pending = undefined;
+		}
+	}
+	async #applySelection(next: ModelBinding, reviewer: Reviewer | undefined, remember: boolean): Promise<void> {
+		if (this.#mode === "native") {
+			try {
+				await this.#session!.setModelTemporary(next.model, next.effort);
+			} catch (error) {
+				throw new Error(`模型切换失败，已保留原模型：${error instanceof Error ? error.message : String(error)}`);
+			}
+			this.#active = next;
+			this.rebindReviewer();
+		} else {
+			await this.#switch(next, reviewer);
+		}
+		if (remember && this.#preference) {
+			try {
+				await this.#preference.save(next.choice.key);
+			} catch (error) {
+				throw new Error("模型已切换，但无法保存下次启动的默认模型。", { cause: error });
+			}
+		}
 	}
 	async #switch(next: ModelBinding, reviewer?: Reviewer): Promise<void> {
 		const session = this.#session!;
@@ -603,9 +617,6 @@ export class ProductModels {
 				next.dispose();
 			}
 			throw new Error("模型切换失败，已恢复原模型、凭据和思考强度。");
-		} finally {
-			this.busy = false;
-			this.#pending = undefined;
 		}
 		this.#active = next;
 		if (reviewer) this.#state.policy.setReviewer(reviewer);

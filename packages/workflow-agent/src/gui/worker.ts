@@ -580,7 +580,14 @@ class WorkerRuntime implements RuntimePort {
 			if (!level) throw new Error("当前模型不支持该思考强度");
 			this.#host.state.sessions?.assertIdle();
 			session.setThinkingLevel(level, false);
-		} else await models.select(key);
+		} else {
+			try {
+				await models.select(key, undefined, { remember: true });
+			} finally {
+				this.#changed();
+			}
+			return;
+		}
 		this.#changed();
 	}
 
