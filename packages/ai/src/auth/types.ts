@@ -346,6 +346,8 @@ export type AuthStorageOptions = {
 	 * - Default: checks environment variable first, then treats as literal
 	 */
 	configValueResolver?: (config: string) => Promise<string | undefined>;
+	/** Whether ambient provider environment variables participate in credential resolution. Defaults to true. */
+	allowEnvFallback?: boolean;
 	/**
 	 * Optional callback fired when AuthStorage automatically disables a
 	 * credential because something detected it as no longer usable (see

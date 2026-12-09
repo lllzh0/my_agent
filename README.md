@@ -13,6 +13,15 @@ bun run z9t --gui --demo
 
 在浏览器打开终端打印的地址。`--demo` 使用本地模拟模型。想在终端里试用，运行 `bun run z9t --demo`。原 `bun run agent` 和 `bun run agent:prepare` 仍可使用。
 
+装成全局命令后，可以在任意目录直接用 `z9t` 启动：
+
+```sh
+bun run z9t:link
+z9t --help
+```
+
+命令写入 Bun 全局 bin（默认 `~/.bun/bin`，Windows 同时生成 `z9t.cmd` 供 cmd/PowerShell 使用）。移动仓库后需重新运行 `bun run z9t:link`；`bun run z9t:link --uninstall` 可移除。
+
 源码位于 GitHub。已有的本地克隆可继续使用，也可以更新 `origin` 到新地址。 [lllzh0/z9t](https://github.com/lllzh0/z9t)
 
 - [完整用法和旧数据兼容](packages/workflow-agent/README.md)

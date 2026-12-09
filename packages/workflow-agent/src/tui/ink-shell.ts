@@ -148,7 +148,7 @@ export class InkShell {
 						description: "Ctrl+O",
 					},
 					{ value: "trace", label: "模型请求轨迹", description: "查看 / 对比本地记录" },
-					{ value: "model", label: "模型连接", description: "选择已配置模型" },
+					{ value: "model", label: "模型连接", description: "选择或切换本会话模型" },
 					{
 						value: "permissions",
 						label: "授权方式",

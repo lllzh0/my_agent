@@ -1,21 +1,45 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { sandboxCapabilities } from "../processes/sandbox-status";
 import { getBundledModel, isGeneratedProvider } from "@oh-my-pi/pi-catalog/models";
 import { loadConfig } from "../config/config";
+import { productAuthDbPath } from "../config/paths";
 import { mcpRunsOnCurrentPlatform, parseMcpConfig } from "../mcp/config";
 import { record } from "../storage";
 import productPackage from "../../package.json" with { type: "json" };
 import ompPackage from "../../../coding-agent/package.json" with { type: "json" };
 import { recentDiagnostics } from "./errors";
 
+/** The local store can be checked even when no model or auth broker is reachable. */
+export async function nativeCredentialStatus(home: string) {
+	let localCredentialAvailable: boolean | null = false;
+	const dbPath = productAuthDbPath(home);
+	try {
+		await fs.stat(dbPath);
+		localCredentialAvailable = SqliteAuthCredentialStore.hasActiveCredentials(dbPath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") localCredentialAvailable = null;
+	}
+	return {
+		localCredentialAvailable,
+		...(localCredentialAvailable === null
+			? { nextStep: "无法读取本地凭据库，请检查数据目录后重试。" }
+			: localCredentialAvailable
+				? {}
+				: { nextStep: "未找到本地登录凭据。请用与启动相同的 --home 运行 z9t login（或 bun run z9t login）。" }),
+	};
+}
+
 /** Export only explicit metadata fields; raw configuration and history stay local. */
 export async function diagnosticReport(home: string, cwd = process.cwd()) {
 	let configuration: unknown;
 	try {
 		const config = await loadConfig(home);
-		const model = isGeneratedProvider(config.model.provider)
-			? getBundledModel(config.model.provider, config.model.id)
+		const model = config.model
+			? isGeneratedProvider(config.model.provider)
+				? getBundledModel(config.model.provider, config.model.id)
+				: undefined
 			: undefined;
 		const mcp = { configured: 0, disabled: 0, invalid: 0 };
 		const selected = [
@@ -43,11 +67,14 @@ export async function diagnosticReport(home: string, cwd = process.cwd()) {
 		}
 		configuration = {
 			status: "valid",
-			model: {
-				recognized: !!model,
-				...(model ? { provider: model.provider, id: model.id } : {}),
-				credentialAvailable: !!process.env[config.model.apiKeyEnv],
-			},
+			model: config.model
+				? {
+						mode: "connections",
+						recognized: !!model,
+						...(model ? { provider: model.provider, id: model.id } : {}),
+						credentialAvailable: !!process.env[config.model.apiKeyEnv]?.trim(),
+					}
+				: { mode: "omp-native", ...(await nativeCredentialStatus(home)) },
 			search: { provider: config.search.provider, credentialAvailable: !!process.env[config.search.apiKeyEnv] },
 			resources: {
 				instructions: config.resources.instructions.length,

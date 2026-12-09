@@ -7,13 +7,14 @@
  * the next session sees the models the credential unlocked.
  */
 import * as readline from "node:readline";
+import * as path from "node:path";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai";
+import type { DiscoverAuthStorageOptions } from "@oh-my-pi/pi-ai/auth-broker/discover";
 import { APP_NAME, getAgentDbPath, getProjectDir } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
-import { resolveAuthBrokerConfig } from "../session/auth-broker-config";
 import { formatLoginIdentity, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
 
 /**
@@ -22,13 +23,17 @@ import { formatLoginIdentity, pickOAuthProvider, runTerminalOAuthLogin } from ".
  * An unknown/unavailable provider, a cancelled selection or prompt, and a
  * failed OAuth flow print `Login failed: …` to stderr and set exit code 1.
  */
-export async function runLoginCommand(provider: string | undefined): Promise<void> {
+export async function runLoginCommand(
+	provider: string | undefined,
+	options: Pick<DiscoverAuthStorageOptions, "localDbPath" | "authStorageOptions"> = {},
+): Promise<void> {
 	const cwd = getProjectDir();
 	const settings = await Settings.init({ cwd });
-	const authStorage = await discoverAuthStorage(undefined, { settings });
+	const authStorage = await discoverAuthStorage(undefined, { ...options, settings });
 	const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 	try {
-		const modelRegistry = new ModelRegistry(authStorage);
+		const modelsPath = options.localDbPath ? path.join(path.dirname(options.localDbPath), "models.yml") : undefined;
+		const modelRegistry = new ModelRegistry(authStorage, modelsPath);
 		// Extensions may register OAuth providers; load them so they are listed.
 		await loadCliExtensionProviders(modelRegistry, settings, cwd);
 
@@ -51,12 +56,7 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 
 		const who = formatLoginIdentity(identity);
 		process.stdout.write(chalk.green(`\nLogged in to ${info.name}${who ? ` as ${who}` : ""}\n`));
-		const broker = await resolveAuthBrokerConfig();
-		process.stdout.write(
-			chalk.dim(
-				broker ? `Credentials saved to auth broker ${broker.url}\n` : `Credentials saved to ${getAgentDbPath()}\n`,
-			),
-		);
+		process.stdout.write(chalk.dim(`Credentials saved to ${authStorage.sourceLabel ?? getAgentDbPath()}\n`));
 	} catch (error) {
 		process.stderr.write(chalk.red(`Login failed: ${error instanceof Error ? error.message : String(error)}\n`));
 		process.exitCode = 1;

@@ -29,6 +29,8 @@ Windows 的锁文件、工作台构建、系统 tar 和测试修正见 [交付�
 - macOS arm64 Seatbelt、Windows x64 原生命令适配；Windows 使用独立 sandbox-runtime 0.0.81 alpha，Mac 保留 0.0.50，共享业务代码。
 - PDF 字体目录转换为 pdfjs 接受的本地路径；grep 按排序路径进行最多 16 文件并发，保留逐次授权、稳定分页和原 15 秒上限。Win/Mac 共用实现，本批运行证据在 Windows。
 - 本地 GUI：`bun run z9t --gui`；流式聊天/停止、会话历史与只读预览、审批问答、按会话草稿、项目任务与人工验收、只读侧聊、模型/权限/计划/资源管理、请求轨迹。服务只监听 `127.0.0.1`，一次性票据、控制租约、世代校验、命令去重和重连均已接线；浏览器会话凭证通过 sessionStorage 支持刷新，模型密钥不交给浏览器。
+- 全局命令：`bun run z9t:link` 把 `z9t` 安装到 Bun 全局 bin（默认 `~/.bun/bin`，Windows 同时生成 `z9t.cmd`），任意目录的 bash/PowerShell 可直接运行；移动仓库后重跑，`--uninstall` 移除。
+- 模型配置：同一数据目录的原生登录跨命名预设共享（`z9t login [provider]`、终端内 `/login` / `/logout`）。原生模式不会回退到环境变量密钥，`/model` 可搜索并切换模型，`doctor` 离线报告本地凭据状态。显式 API-key 连接继续由 `config.json` 的 `model` / `models` 和 `apiKeyEnv` 管理。 [登录与旧配置切换](packages/workflow-agent/README.md#配置真实服务)
 - 项目任务按 `queued / active / review / done` 保存，最多关注三项；完成须人工验收和非空依据。任务支持关联整个会话，也可从只读历史手动收录分散的已保存消息。任务卡按原文时间排列片段，可跳转原文、返回阅读位置或移除关联。
 - Code Mode 默认关闭。TUI 用 `/code-mode off|on|auto`，GUI 在「运行时」面板切换。脚本可串联预设已允许的 `find`、`grep`、`read`。Auto 优先在首次请求或普通搜索后做一次批处理，证据正文最多 4 KiB，查空后最多修正一次。 [操作与实测记录](docs/verification/code-mode-2026-12-05.md)
 - `/trace` 记录实际传输尝试和 payload/响应头/首个 SSE 阶段。已捕获连接失败与重试造成长等待的证据；未证明唯一根因，不更改默认 max 思考或连接复用设置。

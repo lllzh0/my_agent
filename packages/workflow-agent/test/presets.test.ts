@@ -78,7 +78,7 @@ test("A/B compilation excludes ambient resources, unused model connections and M
 		expect(first.config.resources.appendSystem).toEqual([]);
 		expect(Object.keys(first.config.mcpServers)).toEqual(["a"]);
 		expect(second.config.mcpServers).toEqual({});
-		expect(second.config.model.apiKeyEnv).toBe("OTHER_KEY");
+		expect(second.config.model!.apiKeyEnv).toBe("OTHER_KEY");
 		expect(second.config.models).toEqual([]);
 		expect(first.sessionDir).not.toBe(second.sessionDir);
 		expect(first.agentDir).not.toBe(second.agentDir);

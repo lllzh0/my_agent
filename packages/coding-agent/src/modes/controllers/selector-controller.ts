@@ -2098,7 +2098,8 @@ export class SelectorController {
 					0,
 				),
 			);
-			block.addChild(new Text(theme.fg("dim", `Credentials saved to ${getAgentDbPath()}`), 1, 0));
+			const store = this.ctx.session.modelRegistry.authStorage.sourceLabel ?? getAgentDbPath();
+			block.addChild(new Text(theme.fg("dim", `Credentials saved to ${store}`), 1, 0));
 			this.ctx.present(block);
 			return true;
 		} catch (error: unknown) {
@@ -2138,7 +2139,8 @@ export class SelectorController {
 					0,
 				),
 			);
-			block.addChild(new Text(theme.fg("dim", `Credential removed from ${getAgentDbPath()}`), 1, 0));
+			const store = this.ctx.session.modelRegistry.authStorage.sourceLabel ?? getAgentDbPath();
+			block.addChild(new Text(theme.fg("dim", `Credential removed from ${store}`), 1, 0));
 			if (remainingSource) {
 				block.addChild(
 					new Text(theme.fg("warning", `${providerId} is still authenticated via ${remainingSource}`), 1, 0),

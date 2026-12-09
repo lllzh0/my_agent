@@ -147,6 +147,7 @@ export interface KeyCascadeDeps {
 	affinity: SessionAffinity;
 	/** LimitsApi.rotate, injected to avoid a cascade↔rotation import cycle. */
 	rotate: LimitsApi["rotate"];
+	allowEnvFallback?: boolean;
 	sourceLabel?: string;
 }
 
@@ -204,6 +205,10 @@ export class KeyCascade implements KeysApi {
 		return Boolean(getEnvApiKey(provider));
 	}
 
+	#envApiKey(provider: string): string | undefined {
+		return this.#deps.allowEnvFallback === false ? undefined : getEnvApiKey(provider);
+	}
+
 	/**
 	 * Classify where a provider's auth comes from, following the same precedence
 	 * as {@link KeyCascade.get}: runtime override → config override →
@@ -217,17 +222,21 @@ export class KeyCascade implements KeysApi {
 		if (this.#deps.overrides.runtimeKey(provider) !== undefined) return { kind: "runtime", concrete: true };
 		if (this.#deps.overrides.configKey(provider) !== undefined) return { kind: "config", concrete: true };
 		const bearing = this.#getAuthBearingCredentials(provider);
-		const concrete = bearing.length > 0 || this.#envConcrete(provider);
 		if (bearing.some(credential => credential.type === "oauth")) return { kind: "oauth", concrete: true };
 		if (bearing.some(credential => credential.type === "api_key" && credential.source === "login")) {
 			return { kind: "api_key", concrete: true };
 		}
 		if (this.#deps.overrides.fallbackKey(provider) !== undefined) return { kind: "config", concrete: true };
 		if (
-			(env === "dedicated" && this.#hasDedicatedEnvAuth(provider)) ||
-			(env === "aliases" && (this.#hasDedicatedEnvAuth(provider) || Boolean(getEnvApiKey(provider))))
+			this.#deps.allowEnvFallback !== false &&
+			((env === "dedicated" && this.#hasDedicatedEnvAuth(provider)) ||
+				(env === "aliases" && (this.#hasDedicatedEnvAuth(provider) || Boolean(getEnvApiKey(provider)))))
 		) {
-			return { kind: "env", envVar: getEnvApiKeyName(provider), concrete };
+			return {
+				kind: "env",
+				envVar: getEnvApiKeyName(provider),
+				concrete: bearing.length > 0 || this.#envConcrete(provider),
+			};
 		}
 		if (bearing.some(credential => credential.type === "api_key")) return { kind: "api_key", concrete: true };
 		return undefined;
@@ -298,7 +307,7 @@ export class KeyCascade implements KeysApi {
 		const fallbackKey = this.#deps.overrides.fallbackKey(provider);
 		if (fallbackKey !== undefined) return this.#deps.overrides.resolve(fallbackKey);
 
-		const envKey = getEnvApiKey(provider);
+		const envKey = this.#envApiKey(provider);
 		if (envKey) return envKey;
 
 		const apiKeySelection = this.#deps.selector.selectByType(provider, "api_key");
@@ -432,7 +441,7 @@ export class KeyCascade implements KeysApi {
 		const fallbackKey = this.#deps.overrides.fallbackKey(provider);
 		if (fallbackKey !== undefined) return this.#deps.overrides.resolve(fallbackKey);
 
-		const envKey = getEnvApiKey(provider);
+		const envKey = this.#envApiKey(provider);
 		if (envKey) return envKey;
 		const apiKeySelection = await this.#deps.selector.selectApiKey(
 			provider,
@@ -560,7 +569,7 @@ export class KeyCascade implements KeysApi {
 		);
 		if (loginApiKeySource) return loginApiKeySource;
 		if (this.#deps.overrides.fallbackKey(provider) !== undefined) return "provider config (fallback)";
-		if (getEnvApiKey(provider)) return `env (over ${baseLabel})`;
+		if (this.#envApiKey(provider)) return `env (over ${baseLabel})`;
 		const apiKeySource = describeStored(
 			"api_key",
 			credential => credential.type !== "api_key" || credential.source !== "login",

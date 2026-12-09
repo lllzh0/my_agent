@@ -7,12 +7,13 @@ import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-refere
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import { modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { ModelRegistry, type ContextWindowTiers } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { pickDefaultAvailableModel } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import type { ApiKeyResolverModel, ApiKeyResolverOptions } from "@oh-my-pi/pi-coding-agent/config/api-key-resolver";
 import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
-import { defaultConfig, validateModelConfig, MODEL_APIS, type ModelConfig } from "../config/config";
+import { validateModelConfig, MODEL_APIS, type ModelConfig } from "../config/config";
 import type { Reviewer } from "../policy/policy";
 import type { RunState } from "../runtime/state";
 
@@ -42,6 +43,32 @@ interface RequestBinding {
 	key: string;
 	apiKey: ApiKeyResolver;
 }
+
+/** Shared OMP model registry and credential store handed to the native model mode. */
+export interface NativeModelHost {
+	authStorage: AuthStorage;
+	registry: ModelRegistry;
+	/** Defaults to true: disposing ProductModels closes the shared auth storage. */
+	ownsAuth?: boolean;
+}
+
+export interface ProductModelsOptions {
+	/** Local mock-model server port (`--demo`). Keeps the closed explicit binding. */
+	demoPort?: number;
+	/** Use OMP's native registry/auth instead of explicit API-key connections. */
+	native?: NativeModelHost;
+}
+
+/** Shown whenever no usable model is configured, instead of a product-specific provider. */
+const NO_MODEL_MESSAGE =
+	"未配置可用模型。请用与启动相同的 --home 运行 z9t login（或 bun run z9t login），登录后重新启动。--demo 可离线试用。";
+
+/** Demo binding metadata: the mock server reuses the bundled model descriptor with a local baseUrl. */
+const DEMO_MODEL: ModelConfig = { provider: "opencode-go", id: "deepseek-v4.1-flash", apiKeyEnv: "Z9T_DEMO_API_KEY" };
+const DEMO_API_KEY = "offline-local-placeholder";
+
+/** True when the model layer is OMP's native registry instead of explicit connections. */
+export type ModelMode = "connections" | "native" | "demo";
 
 function matches(expected: Model, actual: ApiKeyResolverModel & { api?: Api }): boolean {
 	return (
@@ -235,12 +262,15 @@ function validateEffort(model: Model, effort?: ConfiguredThinkingLevel): void {
 export class ProductModels {
 	#state: RunState;
 	#settings: Settings;
+	#mode: ModelMode;
 	#configs: ModelConfig[];
 	#requests = new WeakMap<ModelBinding, RequestBinding>();
 	#active: ModelBinding;
 	#session?: AgentSession;
 	#reviewer?: (binding: ModelBinding) => Reviewer;
-	#root: BoundRegistry;
+	#root: BoundRegistry | undefined;
+	#native?: NativeModelHost;
+	#unsubscribeSession?: () => void;
 	#demoKey?: string;
 	#blocked = false;
 	#closed = false;
@@ -249,17 +279,41 @@ export class ProductModels {
 	readonly registry: ModelRegistry;
 	readonly auth: AuthStorage;
 	readonly getApiKey: NonNullable<CreateAgentSessionOptions["getApiKey"]> = model => {
-		if (!this.#root.hasConfiguredAuth(model)) throw new Error("请求模型与明确连接不一致");
-		return this.#root.resolver(model);
+		if (this.#mode === "native") return this.#nativeResolver(model);
+		const binding = this.#active;
+		if (!binding || !binding.registry.hasConfiguredAuth(model)) throw new Error("请求模型与明确连接不一致");
+		return binding.registry.resolver(model);
 	};
-	constructor(state: RunState, settings: Settings, demoPort?: number) {
+	constructor(state: RunState, settings: Settings, options?: number | ProductModelsOptions) {
+		const resolved: ProductModelsOptions = typeof options === "number" ? { demoPort: options } : (options ?? {});
 		this.#state = state;
 		this.#settings = settings;
-		this.#demoKey = demoPort ? "offline-local-placeholder" : undefined;
-		this.#configs = demoPort
-			? [{ ...defaultConfig().model, name: "离线演示", baseUrl: `http://127.0.0.1:${demoPort}/v1` }]
-			: [state.config.model, ...(state.config.models ?? [])];
-		this.#configs = this.#configs.map(config => validateModelConfig(structuredClone(config), "model"));
+		this.#demoKey = resolved.demoPort === undefined ? undefined : DEMO_API_KEY;
+		if (resolved.native) {
+			const native = resolved.native;
+			this.#mode = "native";
+			this.#native = { ...native, ownsAuth: native.ownsAuth !== false };
+			this.#configs = [];
+			this.registry = native.registry;
+			this.auth = native.authStorage;
+			this.#active = this.bind({ model: this.#nativeDefaultKey() });
+			return;
+		}
+		this.#mode = resolved.demoPort === undefined ? "connections" : "demo";
+		const configs =
+			resolved.demoPort === undefined
+				? state.config.model
+					? [state.config.model, ...(state.config.models ?? [])]
+					: undefined
+				: [
+						{
+							...DEMO_MODEL,
+							name: "离线演示",
+							baseUrl: `http://127.0.0.1:${resolved.demoPort}/v1`,
+						},
+					];
+		if (!configs) throw new Error("配置中没有显式模型连接；原生登录模式需要传入 OMP 模型注册表。");
+		this.#configs = configs.map(config => validateModelConfig(structuredClone(config), "model"));
 		const keys = this.#configs.map(config => config.key ?? `${config.provider}/${config.id}`);
 		if (new Set(keys).size !== keys.length) throw new Error("模型连接 key 重复");
 		if (this.#configs.some(config => config.authPath))
@@ -272,15 +326,137 @@ export class ProductModels {
 	#request(binding: ModelBinding): RequestBinding {
 		return this.#requests.get(binding)!;
 	}
+	get mode(): ModelMode {
+		return this.#mode;
+	}
 
 	list(): readonly ModelChoice[] {
-		return this.#configs.map(config => ({
-			key: config.key ?? `${config.provider}/${config.id}`,
-			label: config.name ?? `${config.provider}/${config.id}`,
-			provider: config.provider,
-			id: config.id,
-			configured: !!(this.#demoKey ?? process.env[config.apiKeyEnv])?.trim(),
-		}));
+		if (this.#mode !== "native") {
+			return this.#configs.map(config => ({
+				key: config.key ?? `${config.provider}/${config.id}`,
+				label: config.name ?? `${config.provider}/${config.id}`,
+				provider: config.provider,
+				id: config.id,
+				configured: !!(this.#demoKey ?? process.env[config.apiKeyEnv])?.trim(),
+			}));
+		}
+		return this.#nativeChoices();
+	}
+	/**
+	 * Models usable in native mode. Restricted to credentials this product
+	 * manages itself — stored `z9t login`/OAuth rows, or explicit keys in this
+	 * product's models.yml. Ambient provider env vars (`OPENAI_API_KEY`,
+	 * `MINIMAX_API_KEY`, …) usually belong to other tools on the machine; showing
+	 * those models would let `/model` switch to a subscription the user never
+	 * added here.
+	 */
+	#nativeAvailable(): Model[] {
+		const native = this.#native!;
+		const managed = new Map<string, boolean>();
+		return native.registry.getAvailable("chat").filter(model => {
+			let allowed = managed.get(model.provider);
+			if (allowed === undefined) {
+				allowed = native.authStorage.keys.source(model.provider, { env: "none" }) !== undefined;
+				managed.set(model.provider, allowed);
+			}
+			return allowed;
+		});
+	}
+	#nativeChoices(): ModelChoice[] {
+		return this.#nativeAvailable()
+			.map(model => ({
+				key: `${model.provider}/${model.id}`,
+				label: model.name ? `${model.name} (${model.provider}/${model.id})` : `${model.provider}/${model.id}`,
+				provider: model.provider,
+				id: model.id,
+				configured: true,
+			}))
+			.sort((a, b) => a.key.localeCompare(b.key));
+	}
+	#nativeDefaultKey(): string {
+		const preference = this.#state.config.model;
+		if (preference) {
+			const preferred = `${preference.provider}/${preference.id}`;
+			if (this.#nativeChoices().some(choice => choice.key === preferred)) return preferred;
+		}
+		// Reuse OMP's own default-model ranking (provider defaults, concrete auth)
+		// instead of picking the alphabetically first authenticated model.
+		const native = this.#native!;
+		const pick = pickDefaultAvailableModel(this.#nativeAvailable(), provider =>
+			native.registry.hasConcreteAuth(provider),
+		);
+		if (pick) return `${pick.provider}/${pick.id}`;
+		const first = this.#nativeChoices()[0];
+		if (!first) throw new Error(NO_MODEL_MESSAGE);
+		return first.key;
+	}
+	#nativeBinding(model: Model, effort?: ConfiguredThinkingLevel): ModelBinding {
+		const native = this.#native!;
+		validateEffort(model, effort);
+		const choice: ModelChoice = {
+			key: `${model.provider}/${model.id}`,
+			label: model.name ? `${model.name} (${model.provider}/${model.id})` : `${model.provider}/${model.id}`,
+			provider: model.provider,
+			id: model.id,
+			configured: true,
+		};
+		const apiKey = this.#nativeResolver(model);
+		return {
+			choice,
+			model,
+			apiKey,
+			registry: native.registry,
+			auth: native.authStorage,
+			effort,
+			getApiKey: request => this.#nativeResolver(request),
+			dispose: () => {},
+		};
+	}
+	#nativeResolver(model: Model): ApiKeyResolver {
+		const { authStorage, registry } = this.#native!;
+		const resolve = registry.resolver(model);
+		return async context => {
+			const credential = await resolve(context);
+			if (authStorage.keys.source(model.provider, { env: "none" }) !== undefined && credential !== undefined)
+				return credential;
+			if (context.error === undefined)
+				throw new Error(
+					`模型 ${model.provider}/${model.id} 当前没有可用凭据。请用 /login 重新登录、用 /model 切换模型，或在终端运行 z9t login 后重启。`,
+				);
+			return undefined;
+		};
+	}
+	#bindNative(selection?: ModelSelection): ModelBinding {
+		const choices = this.#nativeChoices();
+		const key = selection?.model ?? choices[0]?.key;
+		if (!key) throw new Error(NO_MODEL_MESSAGE);
+		// Accept the full `provider/id` key, a unique bare model id, or a unique
+		// substring so `/model deepseek-v4-flash` works without the provider prefix.
+		const wanted = key.toLowerCase();
+		const exact = choices.find(choice => choice.key.toLowerCase() === wanted);
+		let choice = exact;
+		if (!choice) {
+			const ids = choices.filter(candidate => candidate.id.toLowerCase() === wanted);
+			if (ids.length > 1)
+				throw new Error(
+					`模型 ${key} 有多个匹配：${ids.map(match => match.key).join("、")}；请用完整 provider/id。`,
+				);
+			choice = ids[0];
+		}
+		if (!choice) {
+			const partial = choices.filter(candidate => candidate.key.toLowerCase().includes(wanted));
+			if (partial.length > 1)
+				throw new Error(
+					`模型 ${key} 有多个匹配：${partial.map(match => match.key).join("、")}；请用完整 provider/id。`,
+				);
+			choice = partial[0];
+		}
+		if (!choice) throw new Error(`未找到可用模型 ${key}；用 /model 打开选择器，或运行 z9t login 后重试。`);
+		const model = this.#nativeAvailable().find(
+			candidate => candidate.provider === choice.provider && candidate.id === choice.id,
+		);
+		if (!model) throw new Error(`模型 ${key} 不在当前模型目录中。`);
+		return this.#nativeBinding(model, selection?.effort);
 	}
 	current(): ModelChoice {
 		return { ...this.#active.choice };
@@ -293,6 +469,7 @@ export class ProductModels {
 	}
 	bind(selection?: ModelSelection): ModelBinding {
 		if (this.#closed) throw new Error("模型连接已关闭");
+		if (this.#mode === "native") return this.#bindNative(selection);
 		const key = selection?.model ?? this.current().key;
 		const choice = this.list().find(choice => choice.key === key);
 		if (!choice) throw new Error(`未配置模型连接 ${key}`);
@@ -326,6 +503,21 @@ export class ProductModels {
 	attach(session: AgentSession, reviewer: (binding: ModelBinding) => Reviewer): void {
 		this.#session = session;
 		this.#reviewer = reviewer;
+		if (this.#mode !== "native") return;
+		this.#unsubscribeSession = session.subscribe(event => {
+			if (event.type === "model_changed") this.#syncNativeSession();
+		});
+		this.#syncNativeSession();
+	}
+	#syncNativeSession(): void {
+		const session = this.#session;
+		const model = session?.model;
+		if (!model) return;
+		const key = `${model.provider}/${model.id}`;
+		const effort = session!.configuredThinkingLevel();
+		if (this.#active && this.#active.choice.key === key && this.#active.effort === effort) return;
+		this.#active = this.#nativeBinding(model, effort);
+		this.rebindReviewer();
 	}
 	rebindReviewer(): void {
 		if (this.#reviewer) this.#state.policy.setReviewer(this.#reviewer(this.#active));
@@ -359,6 +551,24 @@ export class ProductModels {
 		this.#state.liveResources?.assertSubmissionAllowed();
 		this.assertSubmissionAllowed();
 		this.#assertIdle();
+		if (this.#mode === "native") {
+			const next = this.#bindNative({ model: key, effort });
+			const session = this.#session!;
+			this.busy = true;
+			this.#pending = (async () => {
+				try {
+					await session.setModelTemporary(next.model, next.effort);
+				} catch (error) {
+					throw new Error(`模型切换失败，已保留原模型：${error instanceof Error ? error.message : String(error)}`);
+				} finally {
+					this.busy = false;
+					this.#pending = undefined;
+				}
+				this.#active = next;
+				this.rebindReviewer();
+			})();
+			return this.#pending;
+		}
 		const next = this.bind({ model: key, effort });
 		let reviewer: Reviewer | undefined;
 		try {
@@ -378,11 +588,11 @@ export class ProductModels {
 		const previousModel = session.model ?? previous.model;
 		const previousEffort = session.configuredThinkingLevel();
 		try {
-			this.#root.setBinding(this.#request(next));
+			this.#root!.setBinding(this.#request(next));
 			await session.setModel(next.model, "default", { persist: false });
 			session.setThinkingLevel(next.effort, false);
 		} catch {
-			this.#root.setBinding(previousRequest);
+			this.#root!.setBinding(previousRequest);
 			try {
 				if (session.model !== previousModel) await session.setModel(previousModel, "default", { persist: false });
 				session.setThinkingLevel(previousEffort, false);
@@ -403,8 +613,13 @@ export class ProductModels {
 	}
 	async dispose(): Promise<void> {
 		this.#closed = true;
+		this.#unsubscribeSession?.();
 		await this.#pending?.catch(() => {});
+		if (this.#mode === "native") {
+			if (this.#native?.ownsAuth) this.#native.authStorage.close();
+			return;
+		}
 		this.#active.dispose();
-		this.#root.close();
+		this.#root?.close();
 	}
 }

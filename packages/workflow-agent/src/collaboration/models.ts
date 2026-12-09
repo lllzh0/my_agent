@@ -21,14 +21,15 @@ export function collaborationModelResolver(
 		const config = getConfigs().find(
 			config => (config.key ?? `${config.provider}/${config.id}`) === binding.choice.key,
 		);
-		if (!config) throw new Error(`未配置模型连接 ${binding.choice.key}`);
 		return {
 			model: binding.choice.key,
 			provider: binding.model.provider,
 			id: binding.model.id,
 			api: binding.model.api,
 			baseUrl: binding.model.baseUrl,
-			apiKeyEnv: config.apiKeyEnv,
+			// Native OMP login mode has no explicit connection record; the frozen
+			// identity is the model itself, and the shared registry resolves the key.
+			apiKeyEnv: config?.apiKeyEnv ?? "",
 		};
 	};
 	return {

@@ -180,18 +180,26 @@ export async function compilePreset(
 	const definition = validatePreset(input);
 	const id = definition.id;
 	const config = structuredClone(base);
-	const candidates = [base.model, ...(base.models ?? [])];
-	const selected = definition.model ?? {
-		default: base.model.key ?? `${base.model.provider}/${base.model.id}`,
-		allowed: [base.model.key ?? `${base.model.provider}/${base.model.id}`],
-	};
-	const models = selected.allowed.map(key => {
-		const model = candidates.find(item => (item.key ?? `${item.provider}/${item.id}`) === key);
-		if (!model) throw new Error(`预设引用的模型连接不存在：${key}`);
-		return structuredClone(model);
-	});
-	config.model = models.find(item => (item.key ?? `${item.provider}/${item.id}`) === selected.default)!;
-	config.models = models.filter(item => item !== config.model);
+	const candidates = base.model ? [base.model, ...(base.models ?? [])] : [];
+	if (!candidates.length) {
+		// Native OMP login mode: credentials live in the agent store, so a preset
+		// inherits them instead of pinning explicit API-key connections.
+		if (definition.model) throw new Error("原生登录模式不支持预设绑定模型连接；请在启动后用 /model 选择模型。");
+		delete config.model;
+		delete config.models;
+	} else {
+		const selected = definition.model ?? {
+			default: candidates[0].key ?? `${candidates[0].provider}/${candidates[0].id}`,
+			allowed: [candidates[0].key ?? `${candidates[0].provider}/${candidates[0].id}`],
+		};
+		const models = selected.allowed.map(key => {
+			const model = candidates.find(item => (item.key ?? `${item.provider}/${item.id}`) === key);
+			if (!model) throw new Error(`预设引用的模型连接不存在：${key}`);
+			return structuredClone(model);
+		});
+		config.model = models.find(item => (item.key ?? `${item.provider}/${item.id}`) === selected.default)!;
+		config.models = models.filter(item => item !== config.model);
+	}
 	config.resources = {
 		instructions: [],
 		skills: [],

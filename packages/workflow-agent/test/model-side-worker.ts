@@ -36,10 +36,15 @@ const server = Bun.serve({
 process.env.PRODUCT_SIDE_KEY = "offline-side-key";
 const config = defaultConfig();
 config.model = {
-	...config.model,
+	provider: "local-fixture",
+	id: "test-model",
 	key: "a",
 	baseUrl: `http://127.0.0.1:${server.port}/v1`,
 	apiKeyEnv: "PRODUCT_SIDE_KEY",
+	api: "openai-completions",
+	input: ["text"],
+	contextWindow: 32000,
+	maxTokens: 4096,
 };
 config.models = [{ ...config.model, key: "b", baseUrl: `http://127.0.0.1:${server.port}/second/v1` }];
 await fs.mkdir(options.cwd, { recursive: true });

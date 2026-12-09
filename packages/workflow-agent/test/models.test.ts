@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { defaultConfig, validateConfig } from "../src/config/config";
+import { defaultConfig, validateConfig, type ModelConfig } from "../src/config/config";
+
+const baseModel: ModelConfig = { provider: "opencode-go", id: "deepseek-v4.1-flash", apiKeyEnv: "OPENCODE_API_KEY" };
+
+function explicitConfig() {
+	return { ...defaultConfig(), model: { ...baseModel } };
+}
 
 describe("explicit model configuration", () => {
 	test("rejects duplicate connection keys instead of silently replacing endpoints", () => {
-		const config = defaultConfig();
-		const input = { ...config, models: [{ ...config.model, baseUrl: "http://127.0.0.1:4321/v1" }] };
+		const input = {
+			...explicitConfig(),
+			models: [{ ...baseModel, baseUrl: "http://127.0.0.1:4321/v1" }],
+		};
 		expect(() => validateConfig(input)).toThrow("重复");
 	});
 	test("validates extra connection credentials and metadata", () => {
@@ -16,14 +24,18 @@ describe("explicit model configuration", () => {
 			{ input: ["video"] },
 			{ thinking: { mode: "effort", efforts: ["unknown"] } },
 		]) {
-			const config = defaultConfig();
+			const config = explicitConfig();
 			expect(() => validateConfig({ ...config, models: [{ ...config.model, key: "extra", ...extra }] })).toThrow();
 		}
 	});
 });
 
-test("legacy configuration remains valid while malformed metadata cannot enter bindings", () => {
-	expect(validateConfig(defaultConfig()).models).toBeUndefined();
+test("connection-less configuration is valid and belongs to native login mode", () => {
+	expect(validateConfig(defaultConfig()).model).toBeUndefined();
+	expect(() => validateConfig({ ...defaultConfig(), models: [{ ...baseModel }] })).toThrow("model");
+});
+
+test("malformed metadata cannot enter explicit connections", () => {
 	for (const extra of [
 		{ thinking: { mode: "effort", efforts: [] } },
 		{ thinking: { mode: "effort", efforts: ["high", "low"] } },
@@ -33,6 +45,6 @@ test("legacy configuration remains valid while malformed metadata cannot enter b
 		{ baseUrl: "https://example.com/v1?key=secret" },
 	])
 		expect(() =>
-			validateConfig({ ...defaultConfig(), models: [{ ...defaultConfig().model, key: "extra", ...extra }] }),
+			validateConfig({ ...explicitConfig(), models: [{ ...baseModel, key: "extra", ...extra }] }),
 		).toThrow();
 });

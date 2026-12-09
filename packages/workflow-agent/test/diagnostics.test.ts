@@ -48,8 +48,10 @@ test(
 			},
 		});
 		try {
-			const config = defaultConfig();
-			config.model.apiKeyEnv = "DIAGNOSTIC_TEST_KEY";
+			const config = {
+				...defaultConfig(),
+				model: { provider: "opencode-go", id: "deepseek-v4.1-flash", apiKeyEnv: "DIAGNOSTIC_TEST_KEY" },
+			};
 			config.resources.instructions = [path.join(f.cwd, "PRIVATE_INSTRUCTION.md")];
 			config.resources.skills = [path.join(f.cwd, "PRIVATE_MISSING_SKILL")];
 			config.mcpServers = { fixture: { url: `http://127.0.0.1:${server.port}/mcp` } };
@@ -94,8 +96,10 @@ test("diagnostic model identifiers come only from the bundled catalog, including
 	const f = await diagnosticFixture();
 	try {
 		for (const provider of ["private-token-with-no-prefix", "opencode-go"]) {
-			const config = defaultConfig();
-			config.model.provider = provider;
+			const config = {
+				...defaultConfig(),
+				model: { provider, id: "deepseek-v4.1-flash", apiKeyEnv: "DIAGNOSTIC_TEST_KEY" },
+			};
 			for (const id of [
 				"/Users/private-team/project-PRIVATE_MODEL_BODY",
 				"/Users/private-team/project\nPRIVATE_MODEL_BODY",

@@ -2,14 +2,16 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession, type CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
+import { createAgentSession, discoverAuthStorage, type CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
+import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { cfgToolsApproval } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { ProductReview } from "../review/runner";
-import { ProductModels, type ModelBinding } from "../models/controller";
-import { loadConfig } from "../config/config";
+import { ProductModels, type ModelBinding, type NativeModelHost } from "../models/controller";
+import { loadConfig, explicitConnections } from "../config/config";
+import { productAgentDir, productAuthDbPath } from "../config/paths";
 import { Policy, contained, filterManagedSkillRoots, type Approver, type ApprovalMode } from "../policy/policy";
 import { createReviewer } from "../policy/reviewer";
 import { atomicJson, readJson, record } from "../storage";
@@ -81,10 +83,12 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		options.preset && options.preset !== "legacy" ? await resolvePreset(home, cwd, options.preset, base) : undefined;
 	const config = preset?.config ?? base;
 	const light = preset?.light ?? options.light === true;
-	if (config.model.authPath)
+	if (config.model?.authPath)
 		throw new Error("本入口暂只使用密钥环境变量，不直接导入旧 Pi 凭据文件；请移除 model.authPath。");
+	const explicit = explicitConnections(config);
 	const resources = await loadResources(config, cwd, light);
-	const agentDir = preset?.agentDir ?? path.join(home, "omp/agent");
+	const sharedAgentDir = productAgentDir(home);
+	const agentDir = preset?.agentDir ?? sharedAgentDir;
 	const sessionDir = preset?.sessionDir ?? path.join(home, "sessions");
 	await fs.mkdir(agentDir, { recursive: true });
 	await fs.mkdir(sessionDir, { recursive: true });
@@ -172,6 +176,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		const demo = options.demo ? startDemo() : undefined;
 		let created: CreateAgentSessionResult | undefined;
 		let sessions: ProductSessions | undefined;
+		let nativeAuth: NativeModelHost["authStorage"] | undefined;
 		try {
 			state.access = new TemporaryAccess(policy);
 			state.skillAccess = new TemporarySkills(state, base, state.access);
@@ -202,7 +207,22 @@ export async function openHost(options: HostOptions): Promise<Host> {
 					"goal.enabled": !light,
 				},
 			});
-			models = new ProductModels(state, settings, demo?.port);
+			let nativeHost: NativeModelHost | undefined;
+			if (!demo && !explicit) {
+				nativeAuth = await discoverAuthStorage(sharedAgentDir, {
+					localDbPath: productAuthDbPath(home),
+					settings,
+					cwd,
+					authStorageOptions: { allowEnvFallback: false },
+				});
+				nativeHost = {
+					authStorage: nativeAuth,
+					registry: new ModelRegistry(nativeAuth, path.join(sharedAgentDir, "models.yml"), {
+						settings,
+					}),
+				};
+			}
+			models = new ProductModels(state, settings, nativeHost ? { native: nativeHost } : demo?.port);
 			state.models = models;
 			settings.setModelRole("default", `${models.activeModel().provider}/${models.activeModel().id}`);
 			const bindReviewer = (binding: ModelBinding) =>
@@ -226,7 +246,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 					collaborationModelResolver(
 						models!,
 						() => created?.session.configuredThinkingLevel(),
-						() => [state.config.model, ...(state.config.models ?? [])],
+						() => explicit ?? [],
 					),
 				);
 				team.setRunner(nativeRunner(() => state, team, toolContext, settings));
@@ -562,7 +582,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 				try {
 					await closeSessionRuntime(activeRuntime);
 				} finally {
-					await models?.dispose();
+					if (models) await models.dispose();
+					else nativeAuth?.close();
 					await state.traces?.close();
 					demo?.stop(true);
 				}

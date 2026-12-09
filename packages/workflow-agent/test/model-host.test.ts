@@ -2,26 +2,34 @@ import { expect, test } from "bun:test";
 import { fixture, HOST_TEST_TIMEOUT } from "./helpers";
 
 test(
-	"/model switches only explicit endpoints and reports missing credentials without requests",
+	"direct /model switches endpoints and a missing key leaves the selected connection usable",
 	async () => {
 		const f = await fixture();
+		const second = await fixture();
 		try {
 			f.config.models = [
-				{ ...f.config.model, key: "second", name: "Second endpoint" },
-				{ ...f.config.model, key: "missing", apiKeyEnv: "ABSENT_PRODUCT_MODEL_KEY" },
+				{
+					...f.config.model!,
+					key: "second",
+					baseUrl: second.config.model!.baseUrl,
+					apiKeyEnv: "PRODUCT_TEST_KEY_B",
+				},
+				{ ...f.config.model!, key: "missing", apiKeyEnv: "ABSENT_PRODUCT_MODEL_KEY" },
 			];
 			const run = await f.run({
 				action: "commands",
-				commands: ["/model", "/model second", "/model missing", "/usage"],
+				commands: ["/model second", "/model missing"],
 				promptAfterCommands: "after-model-switch",
 			});
-			expect(run.code).toBe(0);
-			expect(run.result.displays.find((view: { title: string }) => view.title === "模型连接")).toBeDefined();
+			expect(run.code, run.stderr).toBe(0);
 			expect(run.result.notifications.join(" ")).toContain("second");
 			expect(run.result.notifications.join(" ")).toContain("ABSENT_PRODUCT_MODEL_KEY");
-			expect(f.requests.length).toBe(1);
+			expect(f.requests).toHaveLength(0);
+			expect(second.requests).toHaveLength(1);
+			expect(second.requestHeaders[0].authorization).toBe("Bearer fake-second-key");
 		} finally {
 			await f.close();
+			await second.close();
 		}
 	},
 	HOST_TEST_TIMEOUT,
@@ -32,7 +40,7 @@ test(
 	async () => {
 		const f = await fixture();
 		try {
-			f.config.models = [{ ...f.config.model, key: "second" }];
+			f.config.models = [{ ...f.config.model!, key: "second" }];
 			const run = await f.run({ action: "input", command: "/model second", inputSource: "extension" });
 			expect(run.code).toBe(0);
 			expect(run.result.notifications.join(" ")).toContain("只能由用户");
@@ -53,9 +61,9 @@ for (const scenario of ["pre", "post", "rollback", "transition"] as const)
 			try {
 				f.config.models = [
 					{
-						...f.config.model,
+						...f.config.model!,
 						key: "second",
-						baseUrl: second.config.model.baseUrl,
+						baseUrl: second.config.model!.baseUrl,
 						apiKeyEnv: "PRODUCT_TEST_KEY_B",
 					},
 				];
@@ -103,7 +111,12 @@ test(
 		const second = await fixture();
 		try {
 			f.config.models = [
-				{ ...f.config.model, key: "second", baseUrl: second.config.model.baseUrl, apiKeyEnv: "PRODUCT_TEST_KEY_B" },
+				{
+					...f.config.model!,
+					key: "second",
+					baseUrl: second.config.model!.baseUrl,
+					apiKeyEnv: "PRODUCT_TEST_KEY_B",
+				},
 			];
 			second.reviewReply("allow");
 			second.callTool("bash", { command: "printf B_REVIEW_APPROVED" });
@@ -131,7 +144,7 @@ test(
 		const f = await fixture();
 		try {
 			f.config.model = {
-				...f.config.model,
+				...f.config.model!,
 				provider: "product-local-fixture",
 				input: ["text"],
 				id: "custom-wire-id",

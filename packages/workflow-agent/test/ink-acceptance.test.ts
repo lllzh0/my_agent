@@ -666,8 +666,8 @@ macPresetTest(
 	"real Mac Ink same-terminal A/B/resume A isolates resources, tools, history, journals and resets full grants",
 	async () => {
 		const f = await fixture();
-		f.config.model.key = "coding";
-		f.config.models = [{ ...f.config.model, key: "review" }];
+		f.config.model!.key = "coding";
+		f.config.models = [{ ...f.config.model!, key: "review" }];
 		await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.config));
 		const configBefore = await Bun.file(path.join(f.home, "config.json")).text();
 		for (const id of ["a", "b"]) {
@@ -732,7 +732,7 @@ macPresetTest(
 			await ui.wait(() => f.requests.length === 4 && ui.idle(), "resumed A turn");
 			await ui.capture("mac-same-terminal-a-resumed");
 			expect(f.requestHeaders[3]?.sessionId).toBe(aId);
-			expect(f.requests[3]?.model).toBe(f.config.model.id);
+			expect(f.requests[3]?.model).toBe(f.config.model!.id);
 			const wire: { reasoning_effort?: string } = JSON.parse(JSON.stringify(f.requests[3]));
 			expect(wire.reasoning_effort).toBe("max");
 			const bRequest = JSON.stringify(f.requests[2]);

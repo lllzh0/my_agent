@@ -72,6 +72,7 @@
 	"scripts": {
 		"z9t": "bun packages/workflow-agent/src/launcher.ts",
 		"z9t:prepare": "bun packages/workflow-agent/scripts/prepare.ts",
+		"z9t:link": "bun packages/workflow-agent/scripts/link-cli.ts",
 		"z9t:sandbox": "bun packages/workflow-agent/scripts/windows-sandbox.ts",
 		"agent": "bun packages/workflow-agent/src/launcher.ts",
 		"agent:prepare": "bun packages/workflow-agent/scripts/prepare.ts",

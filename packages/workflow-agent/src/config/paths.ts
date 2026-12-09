@@ -24,3 +24,12 @@ export function resolveProductCwd(explicit?: string, env: NodeJS.ProcessEnv = pr
 export function productPathEnv(home: string, cwd: string): Record<string, string> {
 	return { Z9T_HOME: home, Z9T_CWD: cwd, MY_AGENT_HOME: home, MY_AGENT_CWD: cwd };
 }
+
+/** Native login and its model catalog are shared by all presets in a product home. */
+export function productAgentDir(home: string): string {
+	return path.join(home, "omp", "agent");
+}
+
+export function productAuthDbPath(home: string): string {
+	return path.join(productAgentDir(home), "agent.db");
+}

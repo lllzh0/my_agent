@@ -43,6 +43,8 @@ export interface ResolveAuthBrokerConfigOptions {
 
 export interface DiscoverAuthStorageOptions {
 	agentDir?: string;
+	/** Explicit SQLite path for hosts that keep credentials outside OMP's path resolver. */
+	localDbPath?: string;
 	configValueResolver?: (config: string) => Promise<string | undefined>;
 	cachePath?: string;
 	sourceLabel?: string;
@@ -369,6 +371,7 @@ export interface OpenAuthCredentialStoreOptions {
 	/** Broker to connect to; `null` opens the local SQLite store under `agentDir`. */
 	brokerConfig: AuthBrokerClientConfig | null;
 	agentDir?: string;
+	localDbPath?: string;
 	cachePath?: string;
 	sourceLabel?: string;
 	/** Programmatic pool for SDK hosts. Takes precedence over the environment file. */
@@ -452,7 +455,7 @@ export async function openAuthCredentialStore(
 		return { store, sourceLabel: options.sourceLabel ?? `broker ${brokerConfig.url}` };
 	}
 
-	const dbPath = getAgentDbPath(options.agentDir ?? getAgentDir());
+	const dbPath = options.localDbPath ?? getAgentDbPath(options.agentDir ?? getAgentDir());
 	const store = await SqliteAuthCredentialStore.open(dbPath);
 	return { store, sourceLabel: options.sourceLabel ?? `local ${dbPath}` };
 }
@@ -476,6 +479,7 @@ export async function discoverAuthStorage(options: DiscoverAuthStorageOptions = 
 	const { store, sourceLabel } = await openAuthCredentialStore({
 		brokerConfig,
 		agentDir,
+		localDbPath: options.localDbPath,
 		cachePath: options.cachePath,
 		sourceLabel: options.sourceLabel,
 		accountPool: options.accountPool,

@@ -1,4 +1,5 @@
 import { getModelPricingStatus } from "@oh-my-pi/pi-catalog/models";
+import { EXPLICIT_MODEL_LOGIN_HINT } from "../config/config";
 import type { ExtensionAPI, ExtensionContext, InputEventResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { parseSkillInvocation } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
@@ -46,7 +47,9 @@ const commands: SlashCommand[] = [
 		argumentHint: "[问题]",
 		allowArgs: true,
 	},
-	{ name: "model", description: "查看或切换本会话显式模型连接", argumentHint: "[key] [思考强度]", allowArgs: true },
+	{ name: "model", description: "选择或切换本会话模型", argumentHint: "[key] [思考强度]", allowArgs: true },
+	{ name: "login", description: "登录模型供应商（复用 OMP /login）", argumentHint: "[provider]", allowArgs: true },
+	{ name: "logout", description: "退出已登录的模型供应商", argumentHint: "[provider]", allowArgs: true },
 	{ name: "effort", description: "查看或设置本会话思考强度", argumentHint: "[强度]", allowArgs: true },
 	{ name: "retry", aliases: ["redo"], description: "重试上一轮失败或中断的回答" },
 	{ name: "undo", description: "撤销最近一轮未恢复的文件工具修改，保留聊天" },
@@ -187,6 +190,20 @@ export async function handleProductCommand(
 	const parsed = parseProductCommand(text);
 	if (!parsed) return;
 	const { name, args } = parsed;
+	// OMP's native /login and /logout own the OAuth + API-key flows, provider
+	// pickers and credential persistence; hand those commands back unchanged.
+	if (name === "login" || name === "logout") {
+		if (state.models?.mode !== "native") {
+			ctx.ui.notify(
+				state.models?.mode === "demo"
+					? "离线演示使用模拟模型。退出演示后可运行 z9t login。"
+					: EXPLICIT_MODEL_LOGIN_HINT,
+				"info",
+			);
+			return { handled: true };
+		}
+		return { text: text.trim() };
+	}
 	const command = commands.find(command => command.name === name || command.aliases?.includes(name));
 	if (!command) {
 		ctx.ui.notify("此命令尚未接入产品入口；使用 /help 查看支持的命令。", "info");

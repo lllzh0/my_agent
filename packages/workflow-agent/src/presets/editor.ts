@@ -230,6 +230,10 @@ export async function editPreset(
 				);
 				if (selected) definition.tools = selected;
 			} else if (choice === "模型连接") {
+				if (!base.model) {
+					await ui.select("原生登录模式下预设不绑定模型连接；启动后用 /model 选择模型。", ["返回"]);
+					continue;
+				}
 				const keys = [base.model, ...(base.models ?? [])].map(
 					model => model.key ?? `${model.provider}/${model.id}`,
 				);

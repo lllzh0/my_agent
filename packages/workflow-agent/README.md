@@ -62,6 +62,17 @@ bun run z9t --demo --print --prompt '你好'
 
 `--cwd` 指定模型工具和终端状态栏使用的工作目录。优先顺序是 `--cwd`、`Z9T_CWD`、兼容的 `MY_AGENT_CWD`、启动目录。`--light` 不加载选定的工作流指令、技能或工具，适合纯问答。`--print` 没有交互批准者，默认拒绝需人工批准的动作；显式选择 `--permissions auto` 或 `--permissions full` 时按该模式执行。
 
+## 把 z9t 装成全局命令
+
+完成一次 `bun run z9t:prepare` 后，在仓库根目录运行：
+
+```sh
+bun run z9t:link
+z9t --help
+```
+
+它把 `z9t` 写进 Bun 的全局 bin（默认 `~/.bun/bin`，需该目录在 `PATH` 中），之后可以在任意目录的 bash 里直接运行 `z9t`、`z9t --gui`、`z9t doctor` 等，工作目录沿用当前所在目录。Windows 同时生成 `z9t.cmd`，供 cmd 和 PowerShell 使用。移动仓库后重跑一次 `bun run z9t:link`；`bun run z9t:link --uninstall` 移除命令。全局 bin 里已有别的 `z9t`（npm 或包管理器安装）时脚本会拒绝覆盖，确认替换可加 `--force`。
+
 ## 工作目录改名后继续使用旧会话
 
 如果实际改了工作目录名，先退出该工作区的终端和浏览器工作台，再搬移目录。以下命令应从 z9t 源码根目录运行。`--home` 使用之前存放 z9t 配置和会话的目录，`--from` 和 `--cwd` 都填写绝对路径。
@@ -79,23 +90,27 @@ bun run z9t relocate-workspace --home /旧数据目录 --from /旧工作目录 -
 
 ## 配置真实服务
 
-```sh
-bun run z9t setup --defaults
-bun run z9t doctor
-```
-
-数据目录保存 `config.json`、会话、资源清单、来源、任务和恢复记录。可以用 `--home /绝对路径` 指定，其次读取 `Z9T_HOME` 和兼容的 `MY_AGENT_HOME`。均未设置时，已有 `~/.my-agent-omp` 的用户继续在原目录读写，新用户使用 `~/.z9t`。`setup --defaults` 保存当前有效配置，首次运行时使用默认值。
-
-在自己的终端设置环境变量，密钥不要发送到聊天中：
+模型默认复用 OMP 的登录与密钥机制，不再绑定某个测试供应商。用本产品的登录命令准备凭据：
 
 ```sh
-export OPENCODE_API_KEY='你的 OpenCode Go 密钥'
-export TAVILY_API_KEY='你的 Tavily 密钥'
-bun run z9t doctor
-bun run z9t --cwd /你的项目目录
+z9t login                  # 交互选择供应商并登录（OAuth 或粘贴 API key），凭据写入本产品数据目录
+z9t login deepseek         # 直接指定供应商
 ```
 
-默认模型配置为 `provider: opencode-go`、`id: deepseek-v4.1-flash`；搜索为 Tavily。配置只保存密钥的环境变量名。`doctor` 仅检查配置、运行时与依赖，不发送模型或搜索请求，也不证明真实连通性。已有 OpenCode Go / DeepSeek V4.1 Flash max 的最小链路和辅助式代码任务证据；地区、长期额度、Tavily 真实账号及更广任务质量仍待验证，见 [当前交付](../../docs/workflow-agent-delivery.md)。
+同一个数据目录内，默认会话和命名预设共用原生登录。用了 `--home` 的用户，在登录、检查和启动时指定同一个目录。退出原生登录后，当前模型若失去可用凭据，请在终端会话内用 `/login` 重新登录或用 `/model` 切换。浏览器工作台可在终端登录后重启。原生模式不会自动使用终端里为其他工具设置的供应商环境变量。搜索仍用 Tavily，可设置 `TAVILY_API_KEY`。
+
+然后检查并启动：
+
+```sh
+z9t doctor
+z9t --cwd /你的项目目录
+```
+
+`doctor` 离线检查配置、凭据和运行依赖。原生模式下，`model.localCredentialAvailable` 表示本地凭据库是否有未禁用的记录。远程凭据代理、供应商连通性和密钥是否过期需要另行验证。启动后用 `/model` 打开模型选择器，或用 `/model <provider/id>` 直接切换当前会话的模型。终端会话内可用 `/login`、`/logout` 管理登录。
+
+数据目录保存 `config.json`、会话、资源清单、来源、任务和恢复记录。可以用 `--home /绝对路径` 指定，其次读取 `Z9T_HOME` 和兼容的 `MY_AGENT_HOME`。均未设置时，已有 `~/.my-agent-omp` 的用户继续在原目录读写，新用户使用 `~/.z9t`。`setup --defaults` 保存当前有效配置（不写入模型凭据）。
+
+已有显式连接的用户可继续使用 `config.json` 的 `model` / `models`，并设置 `apiKeyEnv` 指定的环境变量。要在同一数据目录切换到原生登录，先在 `config.json` 中移除 `model` 和 `models`，再运行 `z9t login`。原来绑定显式连接的预设仍需要该连接配置。依赖这些预设和会话时，可保留原配置，用 `z9t login --home <新数据目录>` 和 `z9t --home <新数据目录>` 开始使用原生登录。
 
 OpenCode Go 要求的 `x-opencode-session` 已由 OMP 自动附加：同一会话的工具调用和恢复沿用同一个 ID，新会话使用新 ID，轻量模式也会携带。当前客户端 `User-Agent` 为 `omp/18.10.3`。无需在配置中手填固定请求头；官方要求和实际请求验证见 [OpenCode Go 请求头核对](../../docs/workflow-agent-opencode-go.md)。
 
@@ -103,7 +118,7 @@ OpenCode Go 要求的 `x-opencode-session` 已由 OMP 自动附加：同一会�
 
 不使用 Tavily 时可以不设置 `TAVILY_API_KEY`，改用下文的 Exa MCP。内置 `web_search` 仍调用 Tavily，不会自动换后端。
 
-模型候选、读取范围和命令联网域名通过配置文件编辑，重启生效；已配置的模型可用 `/model` 在本会话切换。旧 `model.authPath` 凭据文件、模型 OAuth 登录和第三方代码扩展尚未接入；遇到这类启用配置会明确拒绝启动。MCP 可通过菜单配置，单个服务配置无效只影响该服务；轻量模式不连接任何 MCP。
+显式模型候选、读取范围和命令联网域名通过配置文件编辑，重启生效。旧 `model.authPath` 凭据文件和第三方代码扩展尚未接入；遇到这类启用配置会明确拒绝启动。MCP 可通过菜单配置，单个服务配置无效只影响该服务；轻量模式不连接任何 MCP。
 
 ## 显式选择资源
 
@@ -259,6 +274,6 @@ MY_AGENT_SANDBOX_TEST=1 bun test packages/workflow-agent/test
 
 ## 模型、新会话、差异审查和 MCP 证据
 
-本轮新增功能的配置、限制和离线验收方法见 [第一阶段日常功能](../../docs/workflow-agent-daily-use.md)。`/model` 只列出配置明确给出的连接，不读取原生登录或自动发现模型；相同 provider/id 的不同地址或密钥使用不同 `key`。未知模型必须显式声明 API、地址、上下文/输出限制和输入能力；其费用显示为未知，不能把估算为零理解为免费。
+早期功能的配置、限制和离线验收见 [第一阶段日常功能](../../docs/workflow-agent-daily-use.md)。使用显式连接时，相同 provider/id 的不同地址或密钥使用不同 `key`。未知模型必须声明 API、地址、上下文/输出限制和输入能力，其费用状态为未知。
 
 `/diff` 和 `/review` 会列出凭据、链接、二进制、大文件、超出范围或上限的内容；有遗漏时不能当作完整项目审查。自动收集差异即使在 full 下也只检查工作区内安全路径。Git 过滤器不执行，重命名按删除和新增展示。`/review` 仅提供读取和搜索工具，没有命令、写入、MCP 或联网工具。

@@ -133,7 +133,7 @@ async function verifiedManifest(
 ): Promise<Record<string, unknown> | undefined> {
 	const preset = presetId ? await resolvePreset(home, newCwd, presetId, base) : undefined;
 	const config = preset?.config ?? base;
-	if (!samePreset(manifest.preset, preset?.identity) || config.model.authPath) return;
+	if (!samePreset(manifest.preset, preset?.identity) || config.model?.authPath) return;
 	const oldConfig = structuredClone(config);
 	const oldPath = (target: string) => mapped(target, to, from);
 	// Only the preset compiler turns workspace references into absolute config

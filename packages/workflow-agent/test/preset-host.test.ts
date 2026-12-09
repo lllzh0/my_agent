@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
+import { SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-storage";
 import { builtinPreset, type PresetDefinition } from "../src/presets/presets";
 import { fixture, HOST_TEST_TIMEOUT, type WireRequest } from "./helpers";
 
@@ -32,12 +33,50 @@ function remote(name: string) {
 const names = (request: WireRequest) => (request.tools ?? []).map(tool => tool.function.name).sort();
 
 test(
+	"a named preset can send a request using the product-wide native login",
+	async () => {
+		const f = await fixture();
+		try {
+			const baseUrl = f.config.model!.baseUrl;
+			delete f.config.model;
+			const agentDir = path.join(f.home, "omp", "agent");
+			await Bun.write(
+				path.join(agentDir, "models.yml"),
+				JSON.stringify({
+					providers: { deepseek: { baseUrl } },
+				}),
+			);
+			const store = await SqliteAuthCredentialStore.open(path.join(agentDir, "agent.db"));
+			try {
+				await store.upsertAuthCredential("deepseek", {
+					type: "api_key",
+					key: "saved-native-key",
+					source: "login",
+				});
+			} finally {
+				store.close();
+			}
+			await Bun.write(
+				path.join(f.home, "presets/a/preset.json"),
+				JSON.stringify({ ...builtinPreset("bare"), id: "a" }),
+			);
+			const result = await f.run({ preset: "a", action: "submit", command: "NATIVE_PRESET_PROBE" });
+			expect(result.code, result.stderr).toBe(0);
+			expect(f.requestHeaders.at(-1)?.authorization).toBe("Bearer saved-native-key");
+		} finally {
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
+
+test(
 	"named cold recovery restores the saved connection key, effort and plan without inheriting another default",
 	async () => {
 		const f = await fixture();
 		try {
-			f.config.model.key = "primary";
-			f.config.models = [{ ...f.config.model, key: "second", apiKeyEnv: "PRODUCT_TEST_KEY_B" }];
+			f.config.model!.key = "primary";
+			f.config.models = [{ ...f.config.model!, key: "second", apiKeyEnv: "PRODUCT_TEST_KEY_B" }];
 			await Bun.write(
 				path.join(f.home, "presets/a/preset.json"),
 				JSON.stringify({
@@ -92,8 +131,8 @@ test(
 		const a = remote("A");
 		const b = remote("B");
 		try {
-			f.config.model.key = "primary";
-			f.config.models = [{ ...f.config.model, key: "second", apiKeyEnv: "PRODUCT_TEST_KEY_B" }];
+			f.config.model!.key = "primary";
+			f.config.models = [{ ...f.config.model!, key: "second", apiKeyEnv: "PRODUCT_TEST_KEY_B" }];
 			f.config.permissions.allowNetwork = true;
 			f.config.mcpServers = { a: { url: a.url }, b: { url: b.url }, unused: { url: "http://127.0.0.1:9/mcp" } };
 			const ambient = path.join(f.cwd, "ambient.md");

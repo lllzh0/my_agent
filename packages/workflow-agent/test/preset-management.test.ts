@@ -370,7 +370,7 @@ test(
 					path.join(f.cwd, "skillset", name, "SKILL.md"),
 					`---\nname: ${name}\ndescription: Explicit candidate\n---\nLOCAL_SKILL_${name}`,
 				);
-			f.base.models = [{ ...f.base.model, key: "secondary", apiKeyEnv: "UNUSED_SECONDARY_KEY" }];
+			f.base.models = [{ ...f.base.model!, key: "secondary", apiKeyEnv: "UNUSED_SECONDARY_KEY" }];
 			f.base.mcpServers.docs = { type: "http", url: `http://127.0.0.1:${server.port}/mcp` };
 			await Bun.write(path.join(f.home, "config.json"), JSON.stringify(f.base));
 			const script = scripted(

@@ -60,9 +60,11 @@ export async function presetCommand(
 		definition: resolved.definition,
 		effective: {
 			light: resolved.light,
-			modelKeys: [resolved.config.model, ...(resolved.config.models ?? [])].map(
-				model => model.key ?? `${model.provider}/${model.id}`,
-			),
+			modelKeys: resolved.config.model
+				? [resolved.config.model, ...(resolved.config.models ?? [])].map(
+						model => model.key ?? `${model.provider}/${model.id}`,
+					)
+				: [],
 			resources: resolved.config.resources,
 			tools: resolved.definition.tools,
 			mcpServers: Object.keys(resolved.config.mcpServers),

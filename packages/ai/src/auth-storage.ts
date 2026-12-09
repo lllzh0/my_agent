@@ -65,6 +65,7 @@ export * from "./auth/types";
 
 /** Store-bound credential modules; rebuilt as a unit by {@link AuthStorage.replaceStore}. */
 interface AuthStorageModules {
+	sourceLabel?: string;
 	pool: CredentialPool;
 	keys: KeyCascade;
 	oauth: OAuthAccounts;
@@ -102,6 +103,10 @@ export class AuthStorage {
 	/** Stored credential rows, change/disable events, broker snapshot. */
 	get credentials(): CredentialsApi {
 		return this.#modules.pool;
+	}
+	/** Display label for the active credential store. */
+	get sourceLabel(): string | undefined {
+		return this.#modules.sourceLabel;
 	}
 	/** Provider auth cascade and key overrides. */
 	get keys(): KeysApi {
@@ -236,11 +241,13 @@ export class AuthStorage {
 			selector,
 			affinity,
 			rotate: (provider, sessionId, rotateOptions) => limits.rotate(provider, sessionId, rotateOptions),
+			allowEnvFallback: options.allowEnvFallback,
 			sourceLabel,
 		});
 		const oauth = new OAuthAccounts({ pool, overrides, policies, selector, affinity, refresher });
 
 		return {
+			sourceLabel,
 			pool,
 			keys,
 			oauth,

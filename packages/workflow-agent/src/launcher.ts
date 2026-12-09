@@ -8,7 +8,7 @@ import { CODE_WORKER_ARG } from "./code-mode/runner";
 import { serveCodeWorker } from "./code-mode/worker";
 import { CLI_OPTIONS } from "./cli-options";
 import { launchPreset } from "./presets/defaults";
-import { productPathEnv, resolveProductCwd, resolveProductHome } from "./config/paths";
+import { productAgentDir, productPathEnv, resolveProductCwd, resolveProductHome } from "./config/paths";
 import { quoteCommand } from "./processes/quote";
 import { HandoffInbox, type HandoffSession, type PresetTarget } from "./presets/handoff-protocol";
 import { processHandoffPeer, receiveHandoff, superviseHandoffs, type HandoffPeer } from "./presets/handoff-supervisor";
@@ -185,10 +185,11 @@ try {
 			process.removeListener("SIGINT", interrupt);
 		}
 	} else {
+		const sharedAgentDir = productAgentDir(home);
 		const configRoot =
-			selectedPreset && selectedPreset !== "legacy"
+			positionals[0] !== "login" && selectedPreset && selectedPreset !== "legacy"
 				? path.join(home, "omp", "presets", selectedPreset)
-				: path.join(home, "omp");
+				: path.dirname(sharedAgentDir);
 		const childArgs = process.argv.slice(2);
 		if (selectedPreset && !values.preset) {
 			const separator = childArgs.indexOf("--");

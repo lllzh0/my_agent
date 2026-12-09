@@ -4,8 +4,8 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { sandboxCapabilities } from "./processes/sandbox-status";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
-import { loadConfig, saveConfig, recoverConfig } from "./config/config";
-import { resolveProductCwd, resolveProductHome } from "./config/paths";
+import { EXPLICIT_MODEL_LOGIN_HINT, loadConfig, saveConfig, recoverConfig } from "./config/config";
+import { productAuthDbPath, resolveProductCwd, resolveProductHome } from "./config/paths";
 import { openHost } from "./runtime/host";
 import { redact, record } from "./storage";
 import { mcpRunsOnCurrentPlatform, parseMcpConfig } from "./mcp/config";
@@ -16,13 +16,14 @@ import { initializeProductInput } from "./tui/startup-input";
 import { createSkillAutocompleteProvider } from "./tui/skill-input";
 import { InkShell } from "./tui/ink-shell";
 import { SessionDrafts } from "./tui/session-drafts";
-import { diagnosticReport, saveDiagnosticReport } from "./diagnostics/report";
+import { diagnosticReport, nativeCredentialStatus, saveDiagnosticReport } from "./diagnostics/report";
 import { classifyError, ModelRequestError } from "./diagnostics/errors";
 import type { ApprovalMode } from "./policy/policy";
 import { resolvePreset } from "./presets/presets";
 import { CLI_OPTIONS } from "./cli-options";
 import { HandoffConnection } from "./presets/handoff-client";
 import { postmortem } from "@oh-my-pi/pi-utils";
+import { runLoginCommand } from "@oh-my-pi/pi-coding-agent/cli/login-cli";
 import { registerWorkspaceMove, validateWorkspaceMove } from "./workspace-moves";
 import { relocateWorkspaceSessions } from "./runtime/workspace-relocation";
 
@@ -35,7 +36,7 @@ async function run(): Promise<void> {
 	});
 	if (values.help) {
 		process.stdout.write(
-			"z9t 0.2.0 · OMP\n编程与资料研究\n\n用法：bun run z9t [setup|doctor|diagnose|restore-config] [选项]\n  setup --defaults       保存默认模型与搜索配置，不发送请求\n  doctor                 检查配置和运行依赖，不发送请求\n  diagnose               预览脱敏诊断 JSON，不发送请求\n  diagnose --output 文件 保存诊断到新文件，不覆盖已有文件\n  --demo                 本地模拟回答，不调用真实服务\n  --preset ID            按命名清单启动独立预设\n  preset list/create/copy/show/check/bind/unbind/default  管理预设\n  preset default --clear  清除全局默认\n  /preset                终端内创建、编辑和选择资源；下次启动生效\n  --light                不加载工作流资源和工具\n  --ui ink|classic       墨线界面（默认）或经典界面\n  --print --prompt 文本  输出一次回答；副作用默认拒绝\n  --home 路径            独立配置和会话目录\n  --cwd 路径             工作目录\n  --resume 会话文件      恢复当前配置目录内的 OMP 产品会话\n  --permissions 模式     manual 手动、auto 自动、full 完整授权；仅本次启动\n\n终端主菜单 /agent；计划模式 /agent-plan。配置修改在重启后生效。\n模型凭据：OPENCODE_API_KEY；搜索凭据：TAVILY_API_KEY。\n",
+			"z9t 0.2.0 · OMP\n编程与资料研究\n\n用法：bun run z9t [setup|doctor|diagnose|restore-config|login] [选项]\n  setup --defaults       保存默认资源与搜索配置，不发送请求\n  doctor                 离线检查配置、本地凭据和运行依赖\n  diagnose               预览脱敏诊断 JSON，不发送请求\n  diagnose --output 文件 保存诊断到新文件，不覆盖已有文件\n  login [provider]       登录模型供应商，同一 --home 下的预设共享原生登录\n  --demo                 本地模拟回答，不调用真实服务\n  --preset ID            按命名清单启动独立预设\n  preset list/create/copy/show/check/bind/unbind/default  管理预设\n  preset default --clear  清除全局默认\n  /preset                终端内创建、编辑和选择资源；下次启动生效\n  --light                不加载工作流资源和工具\n  --ui ink|classic       墨线界面（默认）或经典界面\n  --print --prompt 文本  输出一次回答；副作用默认拒绝\n  --home 路径            独立配置和会话目录\n  --cwd 路径             工作目录\n  --resume 会话文件      恢复当前配置目录内的 OMP 产品会话\n  --permissions 模式     manual 手动、auto 自动、full 完整授权；仅本次启动\n\n终端主菜单 /agent；计划模式 /agent-plan。配置修改在重启后生效。\n模型默认使用 z9t login；显式模型连接按 config.json 的 apiKeyEnv 读取密钥。搜索凭据为 TAVILY_API_KEY。\n",
 		);
 		process.stdout.write(
 			"预设交接：/preset use ID [--new]；/resume 可跨预设选择历史。忙碌时拒绝，准备时 Esc 取消。\n",
@@ -98,6 +99,15 @@ async function run(): Promise<void> {
 		process.stdout.write("已恢复最近有效配置，损坏原件已保留。\n");
 		return;
 	}
+	if (positionals[0] === "login") {
+		if (positionals.length > 2) throw new Error("用法：z9t login [provider]");
+		if ((await loadConfig(home)).model) throw new Error(EXPLICIT_MODEL_LOGIN_HINT);
+		await runLoginCommand(positionals[1], {
+			localDbPath: productAuthDbPath(home),
+			authStorageOptions: { allowEnvFallback: false },
+		});
+		return;
+	}
 	if (values.preset && values.light) throw new Error("--preset 与 --light 不能同时使用");
 	const baseConfig = await loadConfig(home);
 	const selectedPreset =
@@ -110,15 +120,18 @@ async function run(): Promise<void> {
 			if (!process.stdin.isTTY) throw new Error("非交互配置请使用 setup --defaults");
 			const input = createInterface({ input: process.stdin, output: process.stdout });
 			try {
-				const answer = await input.question("保存 OpenCode Go / DeepSeek V4.1 Flash 与 Tavily 配置？[Y/n] ");
+				const answer = await input.question("保存当前配置？[Y/n] ");
 				if (answer.toLowerCase() === "n") return;
 			} finally {
 				input.close();
 			}
 		}
 		await saveConfig(home, config);
+		const modelHint = config.model
+			? `当前使用显式模型连接，需设置 ${config.model.apiKeyEnv}。`
+			: "请用与启动相同的 --home 运行 z9t login（或 bun run z9t login）。";
 		process.stdout.write(
-			`配置已保存：${path.join(home, "config.json")}\n在终端设置 OPENCODE_API_KEY 和 TAVILY_API_KEY 后启动；--demo 可离线试用。\n`,
+			`配置已保存：${path.join(home, "config.json")}\n${modelHint} 搜索凭据为 ${config.search.apiKeyEnv}。--demo 可离线试用。\n`,
 		);
 		return;
 	}
@@ -133,12 +146,18 @@ async function run(): Promise<void> {
 					arch: process.arch,
 					home,
 					cwd,
-					model: { ...config.model, credentialAvailable: !!process.env[config.model.apiKeyEnv] },
+					model: config.model
+						? {
+								...config.model,
+								source: "connections",
+								credentialAvailable: !!process.env[config.model.apiKeyEnv]?.trim(),
+							}
+						: { source: "omp-native", ...(await nativeCredentialStatus(home)) },
 					search: { provider: "tavily", credentialAvailable: !!process.env[config.search.apiKeyEnv] },
 					sandbox: await sandboxCapabilities(),
 					unsupported: {
 						enabledExtensions: config.resources.extensions.filter(extension => extension.enabled).length,
-						authFile: !!config.model.authPath,
+						authFile: !!config.model?.authPath,
 					},
 					mcp: Object.entries(config.mcpServers).map(([name, value]) => {
 						try {
@@ -154,7 +173,7 @@ async function run(): Promise<void> {
 							return { name, status: "invalid", error: error instanceof Error ? error.message : String(error) };
 						}
 					}),
-					note: "只检查配置和依赖，不代表真实服务连通或完整沙箱验收。",
+					note: "本地凭据状态仅反映本地登录库。此检查不连接供应商、凭据代理、搜索或 MCP。",
 				}),
 				null,
 				2,
@@ -168,8 +187,6 @@ async function run(): Promise<void> {
 		throw new Error("/goal 和 /btw 需要交互终端；请正常启动后输入命令。");
 	if (!values.print && !process.stdin.isTTY) throw new Error("TUI 需要真实终端；可使用 --print --prompt");
 	await fs.mkdir(home, { recursive: true, mode: 0o700 });
-	if (!values.demo && !process.env[config.model.apiKeyEnv])
-		throw new Error(`模型未配置，请在终端设置 ${config.model.apiKeyEnv}；--demo 可离线试用`);
 	const handoffToken = process.env.MY_AGENT_HANDOFF_TOKEN;
 	const preparing = process.env.MY_AGENT_HANDOFF_PREPARE === "1";
 	const startPlan = process.env.MY_AGENT_HANDOFF_PLAN === "1";

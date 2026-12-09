@@ -82,7 +82,7 @@ export async function launchPreset(
 	if (
 		options.light ||
 		options.help ||
-		["setup", "restore-config", "doctor", "diagnose"].includes(options.command ?? "")
+		["setup", "restore-config", "doctor", "diagnose", "login"].includes(options.command ?? "")
 	)
 		return;
 	if (options.resume) {

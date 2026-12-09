@@ -32,13 +32,16 @@ Windows 专用依赖精确固定为 `@anthropic-ai/sandbox-runtime@0.0.81`（别
 
 若管理员执行 `acl recover` 仍在 `.acl-init.lock` 报拒绝访问，先检查 helper 的完整性标签；仓库目录继承 Low 时，管理员身份也不能使 Low 进程写入 Medium 状态文件。本次仅修正单个 helper 为 Medium，操作及证据见上述验收记录；不应降低锁文件/状态库保护或递归重置目录 ACL。标签不由 Git 保存，重装依赖后可能需要重新检查。
 
-真实服务仍由用户在自己的终端设置环境变量：
+配置真实服务时，在自己的 PowerShell 中登录模型供应商，再检查并启动：
 
 ```powershell
-$env:OPENCODE_API_KEY = '你的密钥'
+bun run z9t login
 $env:TAVILY_API_KEY = '你的密钥'
+bun run z9t doctor
 bun run z9t --cwd E:\your-project
 ```
+
+在同一 `--home` 下，命名预设共享原生登录。只有显式模型连接才从 `apiKeyEnv` 指定的变量读取模型密钥。旧配置的用法和切换步骤见 [配置真实服务](../packages/workflow-agent/README.md#配置真实服务)。
 
 ## 命令和边界
 

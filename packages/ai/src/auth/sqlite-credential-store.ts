@@ -4,7 +4,7 @@
  * The AuthCredentialStore contract lives in ./store so local and remote stores
  * share the same interface.
  */
-import type { Database, Statement } from "bun:sqlite";
+import { Database, type Statement } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
@@ -574,6 +574,19 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#listUsageHistoryStmt = this.#db.prepare(
 			"SELECT recorded_at, provider, account_key, email, account_id, limit_id, label, window_label, used_fraction, status, resets_at FROM usage_history WHERE recorded_at >= ? AND (? IS NULL OR provider = ?) ORDER BY recorded_at ASC",
 		);
+	}
+
+	/** Probe an existing database without loading secrets, creating tables, or running migrations. */
+	static hasActiveCredentials(dbPath: string): boolean {
+		const db = new Database(dbPath, { readonly: true });
+		try {
+			const table = db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auth_credentials'");
+			return (
+				!!table.get() && !!db.query("SELECT 1 FROM auth_credentials WHERE disabled_cause IS NULL LIMIT 1").get()
+			);
+		} finally {
+			db.close();
+		}
 	}
 
 	/** Opens credential storage with bounded busy retries and one-shot corruption recovery. */

@@ -122,7 +122,7 @@ test("parallel native maintenance-style requests retain same-provider endpoint a
 		// Fresh owner with explicit endpoints: no global model discovery and no paid API calls.
 		const { state, settings, models: unusedOwner } = await owner();
 		await unusedOwner.dispose();
-		state.config.model.baseUrl = `http://127.0.0.1:${server.port}/v1`;
+		state.config.model!.baseUrl = `http://127.0.0.1:${server.port}/v1`;
 		state.config.models![0].baseUrl = `http://127.0.0.1:${other.port}/v1`;
 		const isolated = new ProductModels(state, settings);
 		const a = isolated.bind({ model: "a" });
@@ -200,7 +200,7 @@ for (const flag of [
 test("unsupported non-chat API cannot become an active root connection", async () => {
 	const { state, settings, models } = await owner();
 	try {
-		state.config.model.api = "openai-images";
+		state.config.model!.api = "openai-images";
 		expect(() => new ProductModels(state, settings)).toThrow("对话");
 	} finally {
 		await models.dispose();
@@ -225,7 +225,7 @@ test("missing custom route and unsupported effort are rejected before binding", 
 test("known-model overrides validate the final combined limits", async () => {
 	const { state, settings, models } = await owner();
 	try {
-		state.config.model = { ...defaultConfig().model, apiKeyEnv: "PRODUCT_BINDING_A", contextWindow: 1 };
+		state.config.model = { ...state.config.model!, apiKeyEnv: "PRODUCT_BINDING_A", contextWindow: 1 };
 		expect(() => new ProductModels(state, settings)).toThrow("maxTokens");
 	} finally {
 		await models.dispose();
@@ -235,9 +235,9 @@ test("known-model overrides validate the final combined limits", async () => {
 test("custom models must explicitly declare a nonempty input capability", async () => {
 	const { state, settings, models } = await owner();
 	try {
-		delete state.config.model.input;
+		delete state.config.model!.input;
 		expect(() => new ProductModels(state, settings)).toThrow("input");
-		state.config.model.input = [];
+		state.config.model!.input = [];
 		expect(() => new ProductModels(state, settings)).toThrow("input");
 	} finally {
 		await models.dispose();

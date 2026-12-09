@@ -36,7 +36,11 @@ export interface ModelConfig {
 
 export interface Config {
 	version: 1;
-	model: ModelConfig;
+	/**
+	 * Optional explicit model connection. When omitted, z9t uses OMP's native
+	 * model registry and the product credential store (`z9t login` or `/login`).
+	 */
+	model?: ModelConfig;
 	models?: ModelConfig[];
 	resources: {
 		instructions: string[];
@@ -54,10 +58,17 @@ export interface Config {
 	mcpServers: Record<string, unknown>;
 }
 
+/** Explicit API-key model connections (legacy mode); undefined when native auth is used. */
+export function explicitConnections(config: Config): ModelConfig[] | undefined {
+	return config.model ? [config.model, ...(config.models ?? [])] : undefined;
+}
+
+export const EXPLICIT_MODEL_LOGIN_HINT =
+	"当前使用 config.json 的显式模型连接。继续使用时请设置 model.apiKeyEnv 指定的变量。切换到原生登录时，请移除 config.json 的 model 和 models，再用同一 --home 运行 z9t login。使用旧预设的用户可为原生模式指定另一 --home，保留原配置和会话。";
+
 export function defaultConfig(): Config {
 	return {
 		version: 1,
-		model: { provider: "opencode-go", id: "deepseek-v4.1-flash", apiKeyEnv: "OPENCODE_API_KEY" },
 		resources: { instructions: [], skills: [], extensions: [], appendSystem: [] },
 		permissions: { readRoots: [], writeRoots: [], allowNetwork: true },
 		search: { provider: "tavily", apiKeyEnv: "TAVILY_API_KEY", maxResults: 5 },
@@ -151,11 +162,14 @@ export function validateModelConfig(input: unknown, label: string): ModelConfig 
 export function validateConfig(input: unknown): Config {
 	const raw = record(input, "配置");
 	if (raw.version !== 1) throw new Error("配置 version 必须为 1，拒绝自动进行未知迁移");
-	const models = [validateModelConfig(raw.model, "model")];
+	const models: ModelConfig[] = [];
+	if (raw.model !== undefined) models.push(validateModelConfig(raw.model, "model"));
 	if (raw.models !== undefined) {
 		if (!Array.isArray(raw.models)) throw new Error("models 必须是模型连接列表");
 		models.push(...raw.models.map((model, index) => validateModelConfig(model, `models[${index}]`)));
 	}
+	if (raw.model === undefined && models.length)
+		throw new Error("models 只能与 model 一起使用；原生登录模式不需要显式模型连接");
 	const keys = models.map(model => model.key ?? `${model.provider}/${model.id}`);
 	if (new Set(keys).size !== keys.length)
 		throw new Error("模型连接 key 重复；相同供应商/型号的不同连接须分别指定 key");

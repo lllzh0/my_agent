@@ -8,12 +8,15 @@
 
 ~~~sh
 bun run z9t:prepare
+bun run z9t:link
 bun run z9t setup --defaults
 bun run z9t doctor
 bun run z9t --gui --demo
 ~~~
 
 准备按锁文件从官方 npm registry 安装产品、GUI workspace 及工具视图生成器，忽略安装脚本，保留可选依赖并降低网络并发；随后生成工具视图、构建工作台，校验和加载对应平台原生组件。11-10 已补齐 GUI workspace 锁记录，第三方依赖版本不变；Windows 固定使用系统 tar。可选语音/向量运行时不因此自动启用或下载模型。终端界面用 `bun run z9t --demo`。
+
+`bun run z9t:link` 把 `z9t` 安装进 Bun 全局 bin（默认 `~/.bun/bin`，Windows 同时生成 `z9t.cmd`），之后可在任意目录直接运行 `z9t`；移动仓库后重跑，`--uninstall` 移除。
 
 Windows 命令隔离还需单独的系统安装，见 [Windows 使用说明](workflow-agent-windows.md)。doctor 不发模型请求；其依赖失败应先定位，不自动关闭隔离。首次源码加载在当前 Windows 测试机约 46–53 秒，不能把 30 秒测试截止直接解释为模型或 MCP 超时。
 
