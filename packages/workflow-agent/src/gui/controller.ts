@@ -46,6 +46,7 @@ export interface WorkspacePort {
 	resources(): ResourceSummary[];
 	tracesEnabled(): boolean;
 	newSession(): Promise<SessionKey>;
+	forkSession?(session: SessionKey, sourceId?: string): Promise<SessionKey>;
 	activateSession(key: SessionKey): Promise<void>;
 	organizeSession(key: SessionKey, action: SessionOrganizationAction): Promise<void>;
 	readSession(key: SessionKey, cursor?: string, match?: TranscriptMatch, sourceId?: string): Promise<TranscriptPage>;
@@ -244,6 +245,9 @@ export class GuiController {
 				return { search: await workspace.searchSessions(command.query, command.cursor, command.session) };
 			case "sessions.new":
 				return { session: await workspace.newSession() };
+			case "sessions.fork":
+				if (!workspace.forkSession) fail("unsupported", "当前运行不支持会话分支");
+				return { session: await workspace.forkSession(command.session, command.sourceId) };
 			case "sessions.activate":
 				await workspace.activateSession(command.session);
 				return undefined;

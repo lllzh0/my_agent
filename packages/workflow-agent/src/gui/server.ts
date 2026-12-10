@@ -189,9 +189,17 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 	const commandResults = new Map<string, CommandResult>();
 	const inFlightCommands = new Map<string, Promise<CommandResult>>();
 	const snapshotSockets = new Set<ServerWebSocket<SocketData>>();
+	const sendHello = (socket: ServerWebSocket<SocketData>): void => {
+		sendFrame(
+			socket,
+			JSON.stringify({ type: "hello", epoch: events.epoch, cursor: events.cursor, control: socket.data.control }),
+		);
+	};
 	const takeControl = (socket: ServerWebSocket<SocketData>): void => {
+		const previous = controller;
 		for (const other of sockets) other.data.control = other === socket;
 		controller = socket;
+		if (previous && previous !== socket) sendHello(previous);
 	};
 	const wsError = (socket: ServerWebSocket<SocketData>, code: string, message: string, commandId?: string): void => {
 		socket.send(JSON.stringify({ type: "error", code, message, commandId }));
@@ -326,14 +334,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 					socket.close(1011, "快照失败");
 					return;
 				}
-				socket.send(
-					JSON.stringify({
-						type: "hello",
-						epoch: events.epoch,
-						cursor: events.cursor,
-						control: socket.data.control,
-					}),
-				);
+				sendHello(socket);
 			},
 			message(socket, raw) {
 				void (async () => {
@@ -359,9 +360,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 					}
 					if (message.type === "takeControl") {
 						takeControl(socket);
-						socket.send(
-							JSON.stringify({ type: "hello", epoch: events.epoch, cursor: events.cursor, control: true }),
-						);
+						sendHello(socket);
 						return;
 					}
 					if (message.type === "answer") {

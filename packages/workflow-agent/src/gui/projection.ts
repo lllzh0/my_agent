@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { isTerminalTextAssistantAnswer } from "@oh-my-pi/pi-coding-agent/session/queued-messages";
 import { isUserInterruptAbort, operatorTitleText } from "@oh-my-pi/pi-coding-agent/session/messages";
 import type { SessionInfo } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import type { JobSummary, SessionSummary, TranscriptEntry } from "@z9t/workflow-ui-protocol";
@@ -64,6 +65,28 @@ function displayLine(text: string, maxChars = 160): string {
 			.find(part => part.trim())
 			?.trim() ?? "";
 	return line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line;
+}
+
+type FileChange = NonNullable<NonNullable<TranscriptEntry["tool"]>["fileChange"]>;
+
+function projectFileChange(value: unknown): FileChange | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const change = value as Partial<FileChange>;
+	if ((change.kind !== "added" && change.kind !== "modified") || typeof change.path !== "string") return undefined;
+	const path = String(redact(sanitizeText(change.path)));
+	if (!path.trim()) return undefined;
+	const relativePath = typeof change.relativePath === "string" ? change.relativePath : undefined;
+	const safeRelative =
+		relativePath && relativePath === redact(sanitizeText(relativePath)) && path === change.path
+			? relativePath
+			: undefined;
+	const diff = typeof change.diff === "string" ? clip(String(redact(sanitizeText(change.diff)))).text : undefined;
+	return {
+		kind: change.kind,
+		path,
+		...(safeRelative ? { relativePath: safeRelative } : {}),
+		...(diff ? { diff } : {}),
+	};
 }
 
 function commandFailure(log: string): string {
@@ -183,7 +206,14 @@ export function transcriptEntriesFromMessages(
 			const toolName = typeof message.toolName === "string" ? message.toolName : "tool";
 			const text = textOfContent(message.content).trim();
 			const details = message.details as
-				| { calls?: CodeCall[]; job?: Job; resolvedPath?: unknown; path?: unknown; diff?: unknown }
+				| {
+						calls?: CodeCall[];
+						job?: Job;
+						resolvedPath?: unknown;
+						path?: unknown;
+						diff?: unknown;
+						fileChange?: unknown;
+				  }
 				| undefined;
 			const calls = toolName === CODE_RUN_TOOL ? details?.calls : undefined;
 			const script =
@@ -193,6 +223,7 @@ export function transcriptEntriesFromMessages(
 			const [heading, ...output] = script ? text.split("\n") : [];
 			const write = toolName === "write" || toolName === "edit" || toolName === "write_report";
 			const path = write ? (details?.resolvedPath ?? details?.path) : undefined;
+			const fileChange = write && message.isError !== true ? projectFileChange(details?.fileChange) : undefined;
 			const diff =
 				toolName === "edit" && typeof details?.diff === "string" ? String(redact(details.diff)).trim() : "";
 			const body = script
@@ -225,6 +256,7 @@ export function transcriptEntriesFromMessages(
 						status: message.isError === true ? "failed" : "succeeded",
 						...(summary ? { summary } : {}),
 						...(typeof path === "string" ? { path: displayLine(path, 500) } : {}),
+						...(fileChange ? { fileChange } : {}),
 						...(command ? { job: command } : {}),
 					},
 					...(message.isError === true ? { error: true } : {}),
@@ -239,8 +271,12 @@ export function transcriptEntriesFromMessages(
 	if (sources) {
 		for (const entry of entries) {
 			if (entry.role !== "user" && entry.role !== "assistant") continue;
-			const source = sources.get(Number(entry.id.split(":", 1)[0]));
-			if (source !== undefined) entry.sourceId = source;
+			const index = Number(entry.id.split(":", 1)[0]);
+			const source = sources.get(index);
+			if (source === undefined) continue;
+			entry.sourceId = source;
+			const message = messages[index];
+			if (entry.role === "assistant" && message && isTerminalTextAssistantAnswer(message)) entry.forkable = true;
 		}
 	}
 	return entries;

@@ -1,3 +1,6 @@
+@import "./workspace-files.css";
+@import "./turn-changes.css";
+
 :root {
 	color-scheme: light dark;
 	--bg: #f6f6f7;
@@ -74,6 +77,60 @@ body {
 	display: flex;
 	align-items: center;
 	gap: 0.5rem;
+}
+.workspace-trigger {
+	max-width: min(15rem, 45vw);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.workspace-path-form,
+.workspace-links,
+.workspace-group-detail {
+	display: grid;
+	gap: 0.35rem;
+}
+.workspace-path-form input,
+.settings-section input {
+	background: var(--bg);
+	color: var(--text);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 0.4rem 0.55rem;
+	font: inherit;
+}
+.workspace-current {
+	overflow-wrap: anywhere;
+}
+.workspace-links {
+	list-style: none;
+	padding: 0;
+	margin: 0.4rem 0;
+}
+.workspace-links button {
+	width: 100%;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.workspace-links small {
+	display: block;
+	color: var(--muted);
+}
+.workspace-group-detail {
+	margin: 0.35rem 0 0.6rem 0.6rem;
+}
+.workspace-group-detail p {
+	margin: 0;
+}
+.settings-section {
+	border-bottom: 1px solid var(--border);
+	padding-bottom: 0.75rem;
+}
+.settings-section input[type="number"] {
+	width: 5rem;
+}
+.settings-section form + button {
+	margin-top: 0.45rem;
 }
 .tag {
 	font-size: 0.72rem;
@@ -608,6 +665,100 @@ button.primary {
 }
 .composer-field label {
 	font-weight: 600;
+}
+.composer-heading,
+.composer-model-controls,
+.composer-effort {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+}
+.composer-heading,
+.composer-model-controls {
+	flex-wrap: wrap;
+}
+.composer-model-controls {
+	min-width: 0;
+	font-size: 0.85rem;
+}
+#choose-model {
+	max-width: min(100%, 24rem);
+	padding: 0.25rem 0.55rem;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.composer-field .composer-effort {
+	font-weight: 400;
+}
+.composer-effort select {
+	font: inherit;
+}
+.model-setting-status {
+	color: var(--muted);
+}
+#model-picker {
+	width: min(35rem, calc(100vw - 1.5rem));
+	padding: 0.85rem;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--panel);
+	color: var(--text);
+}
+#model-picker::backdrop {
+	background: rgb(0 0 0 / 40%);
+}
+#model-picker header,
+#model-options li > div {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+#model-picker h2 {
+	margin: 0;
+	font-size: 1.1rem;
+}
+#model-query {
+	width: 100%;
+	margin-top: 0.65rem;
+	padding: 0.55rem 0.65rem;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	color: var(--text);
+	font: inherit;
+}
+#model-options {
+	max-height: min(48dvh, 25rem);
+	overflow: auto;
+	list-style: none;
+	margin: 0.55rem 0 0;
+	padding: 0;
+}
+#model-options li {
+	padding: 0.45rem 0.55rem;
+	border: 1px solid transparent;
+	border-radius: 8px;
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+#model-options li:hover,
+#model-options li[aria-selected="true"] {
+	border-color: var(--accent);
+	background: var(--panel-2);
+}
+#model-options small,
+#model-picker-feedback {
+	color: var(--muted);
+}
+.current-model {
+	font-size: 0.8rem;
+	color: var(--ok);
+	white-space: nowrap;
+}
+#model-picker-feedback {
+	margin: 0.45rem 0 0;
 }
 #draft {
 	flex: 1;

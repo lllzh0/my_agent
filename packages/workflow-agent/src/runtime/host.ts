@@ -15,7 +15,7 @@ import { productAgentDir, productAuthDbPath } from "../config/paths";
 import { Policy, contained, filterManagedSkillRoots, type Approver, type ApprovalMode } from "../policy/policy";
 import { createReviewer } from "../policy/reviewer";
 import { atomicJson, readJson, record } from "../storage";
-import { loadResources } from "./resources";
+import { loadResources, matchesResumeResources } from "./resources";
 import { LiveResources } from "./live-resources";
 import type { RunState } from "./state";
 import { CODE_RUN_TOOL, CodeModeControl } from "../code-mode/control";
@@ -115,7 +115,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			options.resume &&
 			(!previous ||
 				!samePreset(record(previous, "会话记录").preset, preset?.identity) ||
-				record(previous, "会话记录").signature !== resources.signature ||
+				!matchesResumeResources(record(previous, "会话记录").signature, config, light, resources) ||
 				record(previous, "会话记录").cwd !== cwd)
 		) {
 			throw new Error("恢复配置与旧会话不一致；请使用原配置或新开会话。");

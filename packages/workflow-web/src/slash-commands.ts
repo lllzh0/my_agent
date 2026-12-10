@@ -8,6 +8,7 @@ export const WORKBENCH_COMMANDS = [
 	{ name: "history", description: "查看当前会话的历史" },
 	{ name: "find", description: "查找当前会话的消息" },
 	{ name: "model", argument: "[模型或连接 key]", description: "选择模型" },
+	{ name: "effort", argument: "[档位]", description: "设置思考强度" },
 	{ name: "plan", argument: "[on|off]", description: "切换计划模式" },
 	{ name: "code-mode", argument: "[off|on|auto]", description: "设置 Code Mode" },
 	{ name: "permissions", argument: "[manual|auto|full]", description: "设置授权方式" },

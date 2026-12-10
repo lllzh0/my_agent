@@ -7,6 +7,17 @@ import type {
 	RuntimeScope,
 } from "@z9t/workflow-ui-protocol";
 import { presetId as validatePresetId } from "../presets/presets";
+import { launchPreset } from "../presets/defaults";
+import { normalizePathForComparison } from "@oh-my-pi/pi-utils";
+import {
+	browseWorkspaces,
+	recentWorkspaces,
+	rememberWorkspace,
+	workspaceDirectory,
+	workspaceSessions,
+} from "./workspaces";
+import { readWorkbenchSettings, saveWorkbenchSettings } from "./workbench-settings";
+import { listWorkspaceFiles, openWorkspaceFile, previewWorkspaceFile } from "./workspace-files";
 import type { GuiWorkerHandle } from "./server";
 import { GuiWorkerClient, type WorkerSpawnOptions } from "./worker-client";
 import type { WorkerScopeInfo } from "./worker-protocol";
@@ -111,10 +122,68 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 	}
 
 	async snapshot(): Promise<GuiSnapshot> {
-		return this.#client.snapshot();
+		const [snapshot, recent] = await Promise.all([this.#client.snapshot(), recentWorkspaces(this.#spawn.home)]);
+		return { ...snapshot, workspace: { ...snapshot.workspace, recentWorkspaces: recent } };
 	}
 
 	async execute(command: GuiCommand): Promise<CommandResult> {
+		if (
+			command.type.startsWith("workspaces.") ||
+			command.type.startsWith("settings.") ||
+			command.type.startsWith("files.")
+		) {
+			if (command.target.projectId !== this.#scope?.workspace.projectId)
+				return { commandId: command.commandId, ok: false, code: "stale_scope", message: "工作区已变化，请重试。" };
+			try {
+				const { home, cwd } = this.#spawn;
+				let data: Record<string, unknown>;
+				switch (command.type) {
+					case "workspaces.browse":
+						data = { directory: await browseWorkspaces(home, cwd, command.path) };
+						break;
+					case "workspaces.select":
+						data = { path: await this.#swapToWorkspace(command) };
+						break;
+					case "workspaces.sessions":
+						data = { sessions: await workspaceSessions(home, await workspaceDirectory(command.path)) };
+						break;
+					case "files.list":
+						data = { listing: await listWorkspaceFiles(cwd, command.path) };
+						break;
+					case "files.preview":
+						data = { preview: await previewWorkspaceFile(cwd, command.path) };
+						break;
+					case "files.open":
+						if (this.#swapInFlight) throw new Error("正在切换工作区，请稍候。");
+						await openWorkspaceFile(cwd, command.path);
+						data = {};
+						break;
+					case "settings.read":
+						data = { settings: await readWorkbenchSettings(home) };
+						break;
+					case "settings.save":
+						if (this.#swapInFlight) throw new Error("正在切换工作区，请稍候。");
+						this.#sessionOperations++;
+						try {
+							data = { settings: await saveWorkbenchSettings(home, command.revision, command.values) };
+						} finally {
+							this.#sessionOperations--;
+						}
+						break;
+					default:
+						throw new Error("不支持的工作台操作");
+				}
+				return { commandId: command.commandId, ok: true, data };
+			} catch (error) {
+				const code = (error as { code?: unknown } | null)?.code;
+				return {
+					commandId: command.commandId,
+					ok: false,
+					code: typeof code === "string" ? code : "invalid",
+					message: error instanceof Error ? error.message : String(error),
+				};
+			}
+		}
 		if (command.type === "presets.select") {
 			const scope = await this.#swapToPreset(command);
 			return { commandId: command.commandId, ok: true, data: { preset: scope.runtime.presetId } };
@@ -123,7 +192,9 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 			command.type !== "chat.submit" &&
 			command.type !== "sessions.activate" &&
 			command.type !== "sessions.new" &&
+			command.type !== "sessions.fork" &&
 			command.type !== "sessions.organize" &&
+			command.type !== "model.select" &&
 			command.type !== "sidechat.submit"
 		)
 			return this.#client.execute(command);
@@ -134,6 +205,47 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 		} finally {
 			this.#sessionOperations--;
 		}
+	}
+
+	async #swapToWorkspace(command: Extract<GuiCommand, { type: "workspaces.select" }>): Promise<string> {
+		const previous = this.#spawn;
+		const cwd = await workspaceDirectory(command.path);
+		if (normalizePathForComparison(cwd) === normalizePathForComparison(previous.cwd) && !command.session) return cwd;
+		const light = previous.light === true && (!command.session || command.session.presetId === "legacy");
+		const preset = await launchPreset(previous.home, cwd, {
+			preset: light ? undefined : command.session?.presetId,
+			light,
+		});
+		if (previous !== this.#spawn || command.target.projectId !== this.#scope?.workspace.projectId)
+			throw new Error("工作区已变化，请重试。");
+		await this.#swap(
+			{
+				...previous,
+				cwd,
+				preset,
+				resume: undefined,
+				resumeSessionId: command.session?.sessionId,
+				light,
+				permissions: previous.permissions === "full" ? undefined : previous.permissions,
+			},
+			() => this.#assertIdleForSwitch("工作区"),
+		);
+		return cwd;
+	}
+
+	async #assertIdleForSwitch(destination: string): Promise<void> {
+		if (this.#sessionOperations) throw new Error(`当前会话仍在运行，请稍后切换${destination}`);
+		const { runtime, pending } = await this.#client.snapshot();
+		if (
+			pending.length ||
+			(runtime &&
+				(runtime.status !== "idle" ||
+					runtime.chatWorkRunning ||
+					runtime.queuedMessages?.length ||
+					runtime.goal?.status === "active" ||
+					runtime.jobs.some(job => job.status === "running")))
+		)
+			throw new Error(`当前会话仍在运行或等待处理，请结束后再切换${destination}`);
 	}
 
 	async #swapToPreset(command: Extract<GuiCommand, { type: "presets.select" }>): Promise<WorkerScopeInfo> {
@@ -153,19 +265,7 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 				resume: undefined,
 				resumeSessionId: command.sessionId,
 			},
-			async () => {
-				if (this.#sessionOperations) throw new Error("当前会话仍在运行，请稍后切换预设");
-				const { runtime, pending } = await this.#client.snapshot();
-				if (
-					pending.length ||
-					(runtime &&
-						(runtime.status !== "idle" ||
-							runtime.queuedMessages?.length ||
-							runtime.goal?.status === "active" ||
-							runtime.jobs.some(job => job.status === "running")))
-				)
-					throw new Error("当前会话仍在运行或等待处理，请结束后再切换预设");
-			},
+			() => this.#assertIdleForSwitch("预设"),
 		);
 	}
 
@@ -241,9 +341,11 @@ export class GuiWorkerSupervisor implements GuiWorkerHandle {
 		let scope: WorkerScopeInfo;
 		try {
 			scope = await replacement.waitReady();
-			if (this.#stopping) throw new Error("GUI 服务正在关闭");
 			if (options.resumeSessionId && scope.runtime.sessionId !== options.resumeSessionId)
-				throw new Error("新预设未打开指定的会话，仍在原预设");
+				throw new Error("未能打开指定会话，已保留原工作区和会话。");
+			if (options.cwd !== this.#spawn.cwd && !this.#stopping)
+				await rememberWorkspace(options.home, options.cwd).catch(() => {});
+			if (this.#stopping) throw new Error("GUI 服务正在关闭");
 		} catch (error) {
 			await replacement.close().catch(() => {});
 			throw error;

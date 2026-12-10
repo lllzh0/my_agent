@@ -45,6 +45,8 @@ export function guiWorkerEnvironment(options: WorkerSpawnOptions, token: string)
 	);
 	delete passthrough.MY_AGENT_GUI_RESUME;
 	delete passthrough.MY_AGENT_GUI_RESUME_SESSION_ID;
+	delete passthrough.MY_AGENT_GUI_PERMISSIONS;
+	delete passthrough.MY_AGENT_GUI_PRESET;
 	return {
 		...passthrough,
 		...productPathEnv(options.home, options.cwd),

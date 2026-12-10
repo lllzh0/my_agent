@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { copySessionArtifacts, SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	listSessionsReadOnly,
 	readSessionInfo,
@@ -12,13 +12,20 @@ import { logger } from "@oh-my-pi/pi-utils";
 import { contained } from "../policy/policy";
 import { samePreset } from "../presets/presets";
 import { atomicJson, readJson, record } from "../storage";
-import { loadResources } from "./resources";
+import { loadResources, matchesResumeResources } from "./resources";
+import { forkToCompletedTurn } from "./session-fork";
 import type { RunState } from "./state";
 import { closeSessionRuntime, openSessionRuntime, sessionStateDirectory, type SessionRuntime } from "./session-state";
 
 export type ResumeUI = (sessionFile: string) => Promise<void>;
 export interface ResumeResult {
 	refreshFailed: boolean;
+}
+
+interface ForkRequest {
+	sourceFile: string;
+	sourceSessionId: string;
+	sourceId?: string;
 }
 
 export class ProductSessions {
@@ -84,7 +91,7 @@ export class ProductSessions {
 		if (this.busy || this.#closed) throw new Error("会话正在切换或关闭。");
 		this.#assertIdle();
 	}
-	async #manifest(info: SessionInfo): Promise<Record<string, unknown>> {
+	async #manifest(info: Pick<SessionInfo, "id" | "cwd">): Promise<Record<string, unknown>> {
 		const manifest = record(
 			await readJson(path.join(sessionStateDirectory(this.#state.home, info.id), "manifest.json")),
 			"会话记录",
@@ -123,32 +130,63 @@ export class ProductSessions {
 		return this.#pending;
 	}
 	async startNew(signal?: AbortSignal): Promise<ResumeResult> {
+		return this.#start(signal);
+	}
+	async fork(sourceFile: string, sourceSessionId: string, sourceId?: string): Promise<ResumeResult> {
+		return this.#start(undefined, { sourceFile, sourceSessionId, sourceId });
+	}
+	async #start(signal?: AbortSignal, fork?: ForkRequest): Promise<ResumeResult> {
 		this.assertSubmissionAllowed();
 		this.#assertIdle();
 		this.busy = true;
-		this.#pending = this.#startNew(signal);
+		this.#pending = this.#startSession(signal, fork);
 		return this.#pending;
 	}
-	async #startNew(signal?: AbortSignal): Promise<ResumeResult> {
+	async #startSession(signal?: AbortSignal, fork?: ForkRequest): Promise<ResumeResult> {
 		const state = this.#state;
+		const storage = new FileSessionStorage();
 		let prepared: SessionManager | undefined;
 		let target: string | undefined;
 		let directory: string | undefined;
 		let id: string | undefined;
+		let source: string | undefined;
+		let releaseForkSource: (() => void) | undefined;
 		let releaseTarget: (() => void) | undefined;
 		try {
 			signal?.throwIfAborted();
 			await this.#session.flushToDisk();
 			signal?.throwIfAborted();
 			this.#assertIdle();
-			prepared = SessionManager.create(state.cwd, state.sessionDirectory ?? path.join(state.home, "sessions"));
+			const sessionDirectory = state.sessionDirectory ?? path.join(state.home, "sessions");
+			if (fork) {
+				const sessionDir = await fs.realpath(sessionDirectory);
+				source = await fs.realpath(fork.sourceFile);
+				if (!contained(sessionDir, source) || path.extname(source) !== ".jsonl")
+					throw new Error("只能从当前产品配置目录内的会话创建分支。");
+				releaseForkSource = storage.claimSession(fork.sourceSessionId, source) ?? undefined;
+				if (!releaseForkSource) throw new Error("源会话正被占用或已发生变化，请重新打开会话列表。");
+				prepared = await SessionManager.open(source, sessionDir, storage, {
+					throwIfMissing: true,
+					suppressBreadcrumb: true,
+				});
+				if (prepared.getSessionId() !== fork.sourceSessionId)
+					throw new Error("源会话已发生变化，请重新打开会话列表。");
+				await this.#manifest({ id: fork.sourceSessionId, cwd: prepared.getRecordedCwd() ?? "" });
+				target = forkToCompletedTurn(prepared, fork.sourceId);
+			} else {
+				prepared = SessionManager.create(state.cwd, sessionDirectory, storage);
+				target = prepared.getSessionFile();
+			}
+			id = prepared.getSessionId();
+			if (!target || id === state.sessionId) throw new Error("新会话准备失败，原会话已保留。");
 			prepared.requireExclusiveWriter();
 			await prepared.ensureOnDisk();
-			id = prepared.getSessionId();
-			target = prepared.getSessionFile();
-			if (!target || id === state.sessionId) throw new Error("新会话准备失败，原会话已保留。");
-			releaseTarget = new FileSessionStorage().claimSession(id, target) ?? undefined;
+			releaseTarget = storage.claimSession(id, target) ?? undefined;
 			if (!releaseTarget) throw new Error("新会话独占写入失败。");
+			if (source) {
+				await prepared.flush();
+				await copySessionArtifacts(source, target);
+			}
 			directory = sessionStateDirectory(state.home, id);
 			await atomicJson(path.join(directory, "manifest.json"), {
 				...(state.preset ? { preset: state.preset } : {}),
@@ -161,14 +199,17 @@ export class ProductSessions {
 			return await this.#resume(target, signal, true);
 		} finally {
 			try {
-				await prepared?.close();
-				// Only the UUID minted by this operation is eligible for cleanup.
-				// A committed native target remains valid even when UI refresh failed.
-				if (id && this.#session.sessionManager.getSessionId() !== id) {
-					if (target) await fs.rm(target, { force: true });
-					if (directory) await fs.rm(directory, { force: true, recursive: true });
+				try {
+					await prepared?.close();
+				} finally {
+					// A committed native target remains valid even when UI refresh failed.
+					if (id && this.#session.sessionManager.getSessionId() !== id) {
+						if (target && (await Bun.file(target).exists())) await storage.deleteSessionWithArtifacts(target);
+						if (directory) await fs.rm(directory, { force: true, recursive: true });
+					}
 				}
 			} finally {
+				releaseForkSource?.();
 				releaseTarget?.();
 				this.busy = false;
 				this.#pending = undefined;
@@ -191,7 +232,10 @@ export class ProductSessions {
 			if (!info || info.id === state.sessionId) throw new Error("会话不存在、格式无效或已经打开。");
 			const manifest = await this.#manifest(info);
 			const resources = fresh ? state.resources : await loadResources(state.config, state.cwd, state.light);
-			if (manifest.signature !== state.resources.signature || resources.signature !== state.resources.signature)
+			if (
+				resources.signature !== state.resources.signature ||
+				!matchesResumeResources(manifest.signature, state.config, state.light, resources)
+			)
 				throw new Error("恢复配置与旧会话不一致；请使用原配置或新开会话。");
 			const storage = new FileSessionStorage();
 			// OMP's leases are refcounted within one process. Hold both identities

@@ -6,10 +6,12 @@
  * client re-maps them per preset.
  */
 import { startGuiServer, type GuiServer } from "./server";
+import * as fs from "node:fs/promises";
 import { type WorkerSpawnOptions } from "./worker-client";
 import { GuiWorkerSupervisor } from "./worker-supervisor";
 import { resolveProductCwd, resolveProductHome } from "../config/paths";
 import { DEFAULT_GUI_PORT } from "../cli-options";
+import { rememberWorkspace } from "./workspaces";
 
 function optional(value: string | undefined): string | undefined {
 	const trimmed = value?.trim();
@@ -21,7 +23,7 @@ function permissionsOf(value: string | undefined): WorkerSpawnOptions["permissio
 }
 
 const home = await resolveProductHome();
-const cwd = resolveProductCwd();
+const cwd = await fs.realpath(resolveProductCwd());
 const preset = optional(process.env.MY_AGENT_GUI_PRESET);
 const resume = optional(process.env.MY_AGENT_GUI_RESUME);
 const permissions = permissionsOf(optional(process.env.MY_AGENT_GUI_PERMISSIONS));
@@ -69,6 +71,7 @@ worker.onExit(code => {
 try {
 	await worker.waitReady();
 	server = await startGuiServer({ worker, port, title: "z9t — 本地工作台" });
+	await rememberWorkspace(home, cwd).catch(() => {});
 	process.stdout.write(`${server.url}\n`);
 } catch (error) {
 	const message =

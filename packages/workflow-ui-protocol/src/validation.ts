@@ -20,6 +20,7 @@ const MAX_ID_CHARS = 200;
 const MAX_MESSAGE_CHARS = 100_000;
 const MAX_PROMPT_CHARS = 20_000;
 const MAX_TICKET_CHARS = 512;
+const MAX_WORKSPACE_PATH_CHARS = 4096;
 
 export type GuiProtocolErrorCode =
 	| "not_object"
@@ -193,12 +194,61 @@ export function parseGuiCommand(input: unknown): GuiCommand {
 		case "resources.read":
 		case "traces.list":
 		case "project.read":
+		case "settings.read":
 		case "memory.read":
 		case "ui.read":
 		case "jobs.list":
 		case "sessions.new":
 			requireTarget(input, "workspace");
 			break;
+		case "workspaces.browse":
+		case "workspaces.select":
+		case "workspaces.sessions":
+			requireTarget(input, "workspace");
+			requireOnlyKeys(
+				input,
+				[
+					"v",
+					"type",
+					"commandId",
+					"controllerId",
+					"target",
+					"path",
+					...(type === "workspaces.select" ? ["session"] : []),
+				],
+				"",
+			);
+			if (type !== "workspaces.browse" || input.path !== undefined)
+				requireString(input, "path", "", MAX_WORKSPACE_PATH_CHARS);
+			if (type === "workspaces.select" && input.session !== undefined) requireSession(input, "");
+			break;
+		case "files.list":
+		case "files.preview":
+		case "files.open":
+			requireTarget(input, "workspace");
+			requireOnlyKeys(input, ["v", "type", "commandId", "controllerId", "target", "path"], "");
+			if (type !== "files.list" || input.path !== undefined)
+				requireString(input, "path", "", MAX_WORKSPACE_PATH_CHARS);
+			break;
+		case "sessions.fork":
+			requireTarget(input, "workspace");
+			requireOnlyKeys(input, ["v", "type", "commandId", "controllerId", "target", "session", "sourceId"], "");
+			requireSession(input, "");
+			if (input.sourceId !== undefined) requireString(input, "sourceId", "", MAX_ID_CHARS);
+			break;
+		case "settings.save": {
+			requireTarget(input, "workspace");
+			requireOnlyKeys(input, ["v", "type", "commandId", "controllerId", "target", "revision", "values"], "");
+			requireString(input, "revision", "", MAX_ID_CHARS);
+			const values = input.values;
+			if (!isObject(values)) fail("bad_field", "values", "缺少设置值");
+			requireOnlyKeys(values, ["approval", "searchLimit"], "values");
+			requireEnum(values, "approval", "values", ["manual", "auto"]);
+			const limit = values.searchLimit;
+			if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10)
+				fail("bad_field", "values.searchLimit", "搜索结果数须为 1 到 10 的整数");
+			break;
+		}
 		case "project.apply":
 			requireTarget(input, "workspace");
 			requireNonNegativeInteger(input, "expectedRevision", "");

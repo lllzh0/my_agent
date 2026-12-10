@@ -75,6 +75,28 @@ export interface PresetSummary {
 	light: boolean;
 }
 
+export interface WorkspaceFolderWire {
+	name: string;
+	path: string;
+}
+
+export interface WorkspaceBrowseWire {
+	path: string;
+	parent?: string;
+	directories: WorkspaceFolderWire[];
+	recent: WorkspaceFolderWire[];
+	truncated: boolean;
+}
+
+export interface WorkbenchSettingsValues {
+	approval: "manual" | "auto";
+	searchLimit: number;
+}
+
+export interface WorkbenchSettingsWire extends WorkbenchSettingsValues {
+	revision: string;
+}
+
 export interface ResourceSummary {
 	kind: "tool" | "skill" | "mcp";
 	key: string;
@@ -115,10 +137,12 @@ export interface TranscriptEntry {
 		status?: "running" | "succeeded" | "failed";
 		summary?: string;
 		path?: string;
+		fileChange?: { kind: "added" | "modified"; path: string; relativePath?: string; diff?: string };
 		job?: Pick<JobSummary, "id" | "command" | "status" | "exitCode">;
 	};
 	truncated?: boolean;
 	error?: boolean;
+	forkable?: true;
 }
 
 export interface TranscriptPage {
@@ -201,6 +225,7 @@ export interface WorkspaceSnapshot {
 	presets: PresetSummary[];
 	resources: ResourceSummary[];
 	tracesEnabled: boolean;
+	recentWorkspaces?: WorkspaceFolderWire[];
 	/** Configured model connections; selecting one is still a runtime command. */
 	models?: ModelSummaryWire[];
 }
@@ -425,6 +450,7 @@ export type GuiCommand = GuiCommandMeta &
 		  }
 		| { type: "sessions.search"; target: WorkspaceScope; query: string; cursor?: string; session?: SessionKey }
 		| { type: "sessions.new"; target: WorkspaceScope }
+		| { type: "sessions.fork"; target: WorkspaceScope; session: SessionKey; sourceId?: string }
 		| { type: "sessions.activate"; target: WorkspaceScope; session: SessionKey }
 		| { type: "sessions.organize"; target: WorkspaceScope; session: SessionKey; action: SessionOrganizationAction }
 		| { type: "resources.read"; target: WorkspaceScope }
@@ -442,6 +468,13 @@ export type GuiCommand = GuiCommandMeta &
 		| { type: "jobs.output"; target: WorkspaceScope; jobId: string; cursor?: number }
 		| { type: "jobs.stop"; target: WorkspaceScope; jobId: string }
 		| { type: "presets.select"; target: WorkspaceScope; presetId: string; sessionId?: string }
+		| { type: "workspaces.browse"; target: WorkspaceScope; path?: string }
+		| { type: "workspaces.select"; target: WorkspaceScope; path: string; session?: SessionKey }
+		| { type: "workspaces.sessions"; target: WorkspaceScope; path: string }
+		| { type: "settings.read"; target: WorkspaceScope }
+		| { type: "settings.save"; target: WorkspaceScope; revision: string; values: WorkbenchSettingsValues }
+		| { type: "files.list"; target: WorkspaceScope; path?: string }
+		| { type: "files.preview" | "files.open"; target: WorkspaceScope; path: string }
 		| { type: "chat.submit"; target: RuntimeScope; text: string }
 		| { type: "chat.queue.remove"; target: RuntimeScope; queueId: string }
 		| { type: "chat.stop"; target: RuntimeScope }

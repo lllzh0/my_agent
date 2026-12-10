@@ -802,6 +802,18 @@ class WorkerWorkspace implements WorkspacePort {
 		return { presetId: this.#presetId(), sessionId: this.#host.state.sessionId };
 	}
 
+	async forkSession(key: SessionKey, sourceId?: string): Promise<SessionKey> {
+		if (key.presetId !== this.#presetId()) throw new Error("请先切换到该会话的预设。");
+		const sessions = this.#host.state.sessions;
+		if (!sessions) throw new Error("当前运行没有会话控制器");
+		const source = await resolveSessionFile(this.#root(), key.sessionId);
+		await this.#sidechat().cancelActive();
+		await sessions.fork(source, key.sessionId, sourceId);
+		this.#activateGeneration();
+		this.#changed();
+		return { presetId: this.#presetId(), sessionId: this.#host.state.sessionId };
+	}
+
 	async activateSession(key: SessionKey): Promise<void> {
 		if (key.presetId !== this.#presetId()) throw new Error("会话不属于当前预设；请使用终端交接切换预设");
 		const states = this.#host.state.sessions;

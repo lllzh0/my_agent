@@ -1,4 +1,5 @@
 import { applyTextFileConvention, detectLineEnding, stripBom } from "@oh-my-pi/pi-coding-agent/edit/normalize";
+import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 import { EditTool, replaceEditSchema } from "@oh-my-pi/pi-coding-agent/edit";
@@ -16,8 +17,10 @@ import requestMcpDescription from "../prompts/tool-request-mcp.md" with { type: 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { RunState } from "./state";
-import { digest } from "../storage";
+import type { Change } from "../changes/journal";
+import { digest, redact } from "../storage";
 import { changePreview } from "../changes/preview";
+import { contained } from "../policy/paths";
 import { resourceDisabled } from "./resources";
 import { toolDescriptions } from "./tool-prompts";
 import { productUIFromExtensionContext } from "../control/interactions";
@@ -91,25 +94,54 @@ export function productTools(state: RunState, context: ToolSession, includeCodeM
 	const { policy } = state;
 
 	const pendingFiles = new Map<string, { revision: number; signal?: AbortSignal; before: string | null }>();
-	const captureFile = <T>(
+	const captureFile = async (
 		target: string,
 		signal: AbortSignal | undefined,
 		before: string | null,
-		operation: () => Promise<T>,
-	): Promise<T> => {
+		operation: () => Promise<AgentToolResult<object>>,
+	): Promise<AgentToolResult<object>> => {
 		state.team?.cases?.assertWriteAllowed(target);
 		const revision = policy.revision;
-		return state.journal.capture(state.turn, target, async () => {
-			policy.assertCurrent(revision);
-			signal?.throwIfAborted();
-			state.team?.cases?.assertWriteAllowed(target);
-			pendingFiles.set(target, { revision, signal, before });
-			try {
-				return await operation();
-			} finally {
-				pendingFiles.delete(target);
-			}
-		});
+		let observed: Change | undefined;
+		const output = await state.journal.capture(
+			state.turn,
+			target,
+			async () => {
+				policy.assertCurrent(revision);
+				signal?.throwIfAborted();
+				state.team?.cases?.assertWriteAllowed(target);
+				pendingFiles.set(target, { revision, signal, before });
+				try {
+					return await operation();
+				} finally {
+					pendingFiles.delete(target);
+				}
+			},
+			change => {
+				observed = change;
+			},
+		);
+		if (output.isError || !observed || observed.after === null) return output;
+		const relativePath = contained(state.cwd, observed.path)
+			? path.relative(state.cwd, observed.path).split(path.sep).join("/")
+			: undefined;
+		const preview =
+			observed.before === null && observed.after === ""
+				? undefined
+				: changePreview(observed.path, observed.before, observed.after);
+		const diff = preview && String(redact(preview.previewTruncated ? `${preview.diff}\n…（已截断）` : preview.diff));
+		return {
+			...output,
+			details: {
+				...output.details,
+				fileChange: {
+					kind: observed.before === null ? "added" : "modified",
+					path: observed.path,
+					relativePath,
+					...(diff ? { diff } : {}),
+				},
+			},
+		};
 	};
 	if (state.ui)
 		pi.registerTool({

@@ -499,6 +499,7 @@ test("only the control window may command and another window can take over", asy
 
 			second.socket.send(JSON.stringify({ type: "takeControl" }));
 			expect((await second.next(frame => frame.type === "hello" && frame.control === true)).control).toBe(true);
+			expect((await first.next(frame => frame.type === "hello")).control).toBe(false);
 
 			first.socket.send(JSON.stringify({ type: "command", command }));
 			expect((await first.next(frame => frame.type === "error")).code).toBe("read_only");

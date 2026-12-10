@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import type {
 	CommandResult,
 	GuiCommand,
@@ -39,6 +42,7 @@ class FakeClient {
 	waitGate?: Promise<void>;
 	reportedSnapshot = snapshot;
 	closed = false;
+	projectId = "project-1";
 
 	constructor(options: WorkerSpawnOptions) {
 		this.optionsSeen = options;
@@ -48,10 +52,10 @@ class FakeClient {
 
 	get scope(): WorkerScopeInfo {
 		return {
-			workspace: { kind: "workspace", projectId: "project-1" },
+			workspace: { kind: "workspace", projectId: this.projectId },
 			runtime: {
 				kind: "runtime",
-				projectId: "project-1",
+				projectId: this.projectId,
 				presetId: this.optionsSeen.preset ?? "legacy",
 				sessionId: `session-${this.index}`,
 				generation: this.index,
@@ -171,6 +175,48 @@ test("an unexpected worker exit is recovered by a replacement under a new scope"
 	expect(clients()[1]!.commands).toHaveLength(1);
 	expect(first.commands).toHaveLength(0);
 	await supervisor.close();
+});
+
+test("switching workspaces replaces the worker only after validating a directory and changes its command scope", async () => {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "gui-workspace-switch-"));
+	const first = path.join(root, "first");
+	const second = path.join(root, "second");
+	const home = path.join(root, "home");
+	await Promise.all([fs.mkdir(first), fs.mkdir(second), fs.mkdir(home)]);
+	const clients: FakeClient[] = [];
+	const supervisor = new GuiWorkerSupervisor({
+		spawn: { home, cwd: first, permissions: "full" },
+		create: options => {
+			const client = new FakeClient(options);
+			client.projectId = options.cwd === first ? "one" : "two";
+			client.reportedSnapshot = {
+				...snapshot,
+				workspace: { ...snapshot.workspace, cwd: options.cwd, projectId: client.projectId },
+			};
+			clients.push(client);
+			return client;
+		},
+	});
+	try {
+		await supervisor.waitReady();
+		const command = {
+			v: 1,
+			commandId: "switch",
+			controllerId: "test",
+			type: "workspaces.select",
+			target: { kind: "workspace", projectId: "one" },
+			path: second,
+		} as const;
+		expect((await supervisor.execute({ ...command, path: path.join(root, "missing") })).ok).toBe(false);
+		expect(clients).toHaveLength(1);
+		expect((await supervisor.execute(command)).ok).toBe(true);
+		expect(clients[1]?.optionsSeen.permissions).toBeUndefined();
+		expect((await supervisor.snapshot()).workspace).toMatchObject({ projectId: "two", cwd: second });
+		expect((await supervisor.execute(command)).code).toBe("stale_scope");
+	} finally {
+		await supervisor.close();
+		await fs.rm(root, { recursive: true, force: true });
+	}
 });
 
 test("recovery gives up after consecutive crashes and reports a permanent death", async () => {

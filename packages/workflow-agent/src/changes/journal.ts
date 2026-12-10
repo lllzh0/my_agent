@@ -124,7 +124,12 @@ export class ChangeJournal {
 		}
 	}
 
-	async capture<T>(turn: string, target: string, operation: () => Promise<T>): Promise<T> {
+	async capture<T>(
+		turn: string,
+		target: string,
+		operation: () => Promise<T>,
+		onChange?: (change: Change) => void,
+	): Promise<T> {
 		return this.#enqueue(async () => {
 			const store = await this.#ready();
 			const canonical = await this.#validatedPath(target);
@@ -134,8 +139,8 @@ export class ChangeJournal {
 				return await operation();
 			} finally {
 				const after = await this.#text(canonical);
-				if (before !== after)
-					store.append({
+				if (before !== after) {
+					const change: Change = {
 						id: crypto.randomUUID(),
 						turn,
 						path: canonical,
@@ -144,7 +149,10 @@ export class ChangeJournal {
 						mode,
 						at: new Date().toISOString(),
 						restored: false,
-					});
+					};
+					store.append(change);
+					onChange?.(change);
+				}
 			}
 		});
 	}

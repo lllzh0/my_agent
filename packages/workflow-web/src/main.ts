@@ -16,6 +16,8 @@ import type {
 	GuiCommand,
 	GuiInteractionAnswer,
 	JobSummary,
+	ModelSelection,
+	ModelSummaryWire,
 	PersonalMemoryKind,
 	PersonalMemoryView,
 	ProjectApplyCommandWire,
@@ -38,6 +40,9 @@ import type {
 	TraceSummaryWire,
 	TranscriptEntry,
 	TranscriptPage,
+	WorkbenchSettingsValues,
+	WorkbenchSettingsWire,
+	WorkspaceBrowseWire,
 } from "@z9t/workflow-ui-protocol";
 import {
 	activateSessionCommand,
@@ -71,10 +76,18 @@ import {
 } from "./state";
 import { sessionBadge, skillOptions, tasksForSession } from "./navigation";
 import { escapeHtml as esc, renderMarkdown } from "./markdown";
+import { ModelPicker, modelSelectionKey, shortModelName, thinkingLabel } from "./model-picker";
+import {
+	folderName,
+	renderWorkspaceGroups,
+	renderWorkspaceSwitcher,
+	type WorkspaceSessionGroup,
+} from "./workspace-switcher";
+import { renderWorkspaceFiles, type WorkspaceFilesView } from "./workspace-files";
 import { parseWorkbenchSlash, slashSuggestions, WORKBENCH_COMMANDS, type WorkbenchCommand } from "./slash-commands";
 import { renderTranscript } from "./transcript-tools";
 
-type PanelId = "project" | "memory" | "sidechat" | "trace" | "runtime" | "jobs";
+type PanelId = "project" | "memory" | "sidechat" | "trace" | "runtime" | "jobs" | "workspaces" | "files";
 
 interface TaskReadingPosition {
 	filter: string | undefined;
@@ -130,6 +143,19 @@ let slashHelpOpen = false;
 let slashHidden = false;
 let slashIndex = 0;
 let submitPending: { commandId: string; text: string; key: DraftKeyWire | undefined } | undefined;
+let modelChangePending = false;
+let workspaceDirectoryView: WorkspaceBrowseWire | undefined;
+let workspacePathInput = "";
+let workspaceLoading = false;
+let workspaceFeedback: string | undefined;
+const openWorkspaceGroups = new Set<string>();
+const workspaceSessionGroups = new Map<string, WorkspaceSessionGroup>();
+let settings: WorkbenchSettingsWire | undefined;
+let settingsDraft: WorkbenchSettingsValues | undefined;
+let settingsBusy = false;
+let settingsFeedback: { text: string; error?: boolean } | undefined;
+let filesView: WorkspaceFilesView = {};
+let fileRequest = 0;
 let unconfirmedSession: SessionKey | undefined;
 let readerCommand: string | undefined;
 let reconnectAttempts = 0;
@@ -216,6 +242,7 @@ let fragmentBusy = false;
 let fragmentFeedback: { text: string; error?: boolean } | undefined;
 const pendingResults = new Map<string, (result: CommandResult | undefined) => void>();
 const WORKBENCH_TITLE = "z9t · 本地工作台";
+const modelPicker = new ModelPicker(model => void chooseModel(model));
 
 function nextCommandId(): string {
 	return `web-${++commandSeq}`;
@@ -332,9 +359,7 @@ function receive(raw: unknown): void {
 		const next = applyEvent(state, event);
 		const changed = next !== state;
 		const becameIdle = state.runtime?.status !== "idle" && next.runtime?.status === "idle";
-		const modelChanged =
-			next.runtime?.model?.provider !== state.runtime?.model?.provider ||
-			next.runtime?.model?.id !== state.runtime?.model?.id;
+		const modelChanged = modelSelectionKey(next.runtime?.model) !== modelSelectionKey(state.runtime?.model);
 		const memoryContextChanged =
 			next.runtime?.scope.generation !== state.runtime?.scope.generation ||
 			next.projectId !== state.projectId ||
@@ -351,6 +376,25 @@ function receive(raw: unknown): void {
 			if (activePanel === "jobs") activePanel = undefined;
 		}
 		if (next.projectId !== state.projectId) {
+			if (state.projectId) {
+				closePreview();
+				closeSearch();
+				activePanel = undefined;
+				sidebarOpen = false;
+				selectedTask = undefined;
+				sessionMenu = undefined;
+				sessionForm = undefined;
+				traceList = [];
+				traceDetail = undefined;
+				traceCompareResult = undefined;
+				compareSelection = [];
+				projectReader = undefined;
+				uiReader = undefined;
+				filesView = {};
+				fileRequest++;
+				openWorkspaceGroups.clear();
+				workspaceSessionGroups.clear();
+			}
 			memory = undefined;
 			memoryPending = false;
 			memoryFeedback = undefined;
@@ -404,6 +448,7 @@ function receive(raw: unknown): void {
 			delete appRoot.dataset.readonly;
 			if (workspaceRefreshNeeded) hydrateSnapshot();
 			if (activePanel === "memory" && state.projectId) refreshMemoryPanel();
+			if (activePanel === "runtime" && !settings) void readOrSaveSettings();
 			if (draftDirty) scheduleDraftSave();
 		}
 		render();
@@ -467,6 +512,7 @@ function handleResult(result: CommandResult): void {
 	pendingResults.get(result.commandId)?.(result);
 	pendingResults.delete(result.commandId);
 	if (result.commandId.startsWith("memory-") || result.commandId.startsWith("personal-")) return;
+	if (/^(?:workspaces|settings|files|fork)-/.test(result.commandId)) return;
 	if (projectReader && result.commandId === projectReader) {
 		projectReader = undefined;
 		if (result.ok) {
@@ -741,7 +787,7 @@ function submit(): void {
 		runWorkbenchCommand(slash.name || "help", slash.args, true);
 		return;
 	}
-	if (submitPending || switchingSession || state.runtime?.chatWorkRunning || !canSend()) return;
+	if (submitPending || switchingSession || modelChangePending || state.runtime?.chatWorkRunning || !canSend()) return;
 	const command = submitCommand(state, text, context());
 	if (!command) {
 		if (!text.trim()) pushNotice("warning", "草稿为空。");
@@ -793,8 +839,13 @@ function restoreToolReadingPosition(transcript: HTMLElement, position: ToolReadi
 
 function liveTranscriptContent(): string {
 	return (
-		renderTranscript(state.transcript, renderEntry, { jobs: state.runtime?.jobs, canOpenLogs: canSend() }) ||
-		'<p class="empty">发送第一条消息开始。</p>'
+		renderTranscript(state.transcript, renderEntry, {
+			jobs: state.runtime?.jobs,
+			canOpenLogs: canSend(),
+			showTrailingChanges: !isRunning(state),
+			fileActions: canSend(),
+			workspacePath: state.cwd,
+		}) || '<p class="empty">发送第一条消息开始。</p>'
 	);
 }
 
@@ -803,7 +854,10 @@ function renderLiveEntries(updates: TranscriptEntry[]): boolean {
 	if (!transcript || renderPending) return false;
 	if (!updates.length) return true;
 	const follow = atTranscriptEnd(transcript);
-	if (updates.some(entry => entry.role === "tool")) {
+	if (
+		updates.some(entry => entry.role === "tool" || entry.role === "user") ||
+		transcript.lastElementChild?.matches(".turn-changes")
+	) {
 		const position = toolReadingPosition(transcript);
 		const top = transcript.scrollTop;
 		const active = document.activeElement;
@@ -1063,6 +1117,7 @@ function render(): void {
 	}
 	syncDrawerFocus();
 	syncSideWorkPoll();
+	if (modelPicker.visible && !canChangeModel()) modelPicker.close();
 }
 
 const narrowLayout = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 48rem)") : undefined;
@@ -1122,8 +1177,171 @@ function openWorkbenchPanel(panel: PanelId, opener?: string): void {
 	activePanel = panel;
 	if (panel === "trace" && !traceList.length) void loadTraces();
 	if (panel === "memory") refreshMemoryPanel();
+	if (panel === "runtime" && !settings) void readOrSaveSettings();
+	if (panel === "files" && !filesView.listing && !filesView.loading) void fileAction("files.list");
 	render();
 	appRoot.querySelector<HTMLElement>("#close-panel")?.focus({ preventScroll: true });
+}
+
+async function browseWorkspace(path?: string): Promise<void> {
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || workspaceLoading) return;
+	workspaceLoading = true;
+	workspaceFeedback = undefined;
+	render();
+	const result = await awaitCommand(
+		manualCommand(
+			{ type: "workspaces.browse", target: { kind: "workspace", projectId }, ...(path && { path }) },
+			"workspaces-",
+		),
+	);
+	workspaceLoading = false;
+	if (state.projectId !== projectId) return;
+	if (result?.ok) {
+		workspaceDirectoryView = result.data?.directory as WorkspaceBrowseWire | undefined;
+		if (workspaceDirectoryView) workspacePathInput = workspaceDirectoryView.path;
+	} else workspaceFeedback = result?.message ?? "未能读取该目录。";
+	render();
+}
+
+async function switchWorkspace(path: string, session?: SessionKey): Promise<void> {
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || switchingSession || workspaceLoading || composing) return;
+	if (presetSwitchBlocked()) {
+		pushNotice("warning", "会话空闲后可切换工作区。");
+		return;
+	}
+	switchingSession = true;
+	workspaceFeedback = undefined;
+	render();
+	try {
+		if (!(await flushDraft())) {
+			pushNotice("warning", "草稿尚未保存，仍在原工作区。请保存后重试。");
+			return;
+		}
+		if (state.projectId !== projectId || !canSend()) return;
+		const result = await awaitCommand(
+			manualCommand(
+				{ type: "workspaces.select", target: { kind: "workspace", projectId }, path, ...(session && { session }) },
+				"workspaces-",
+			),
+			260_000,
+		);
+		if (result?.ok) {
+			activePanel = undefined;
+			sidebarOpen = false;
+			showArchivedSessions = false;
+			workspaceDirectoryView = undefined;
+		} else if (activePanel === "workspaces")
+			workspaceFeedback = result?.message ?? "切换结果未确认，请检查当前工作区。";
+		else pushNotice("warning", result?.message ?? "切换结果未确认，请检查当前工作区。");
+	} finally {
+		switchingSession = false;
+		render();
+		if (!activePanel) document.getElementById("draft")?.focus({ preventScroll: true });
+	}
+}
+
+async function toggleWorkspaceGroup(path: string): Promise<void> {
+	if (openWorkspaceGroups.delete(path)) {
+		render();
+		return;
+	}
+	openWorkspaceGroups.add(path);
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || workspaceSessionGroups.get(path)?.loading) {
+		render();
+		return;
+	}
+	workspaceSessionGroups.set(path, { loading: true });
+	render();
+	const result = await awaitCommand(
+		manualCommand({ type: "workspaces.sessions", target: { kind: "workspace", projectId }, path }, "workspaces-"),
+	);
+	if (state.projectId !== projectId) return;
+	workspaceSessionGroups.set(
+		path,
+		result?.ok
+			? { loading: false, sessions: (result.data?.sessions ?? []) as WorkbenchState["sessions"] }
+			: { loading: false, error: result?.message ?? "未能读取会话。" },
+	);
+	render();
+}
+
+async function readOrSaveSettings(values?: WorkbenchSettingsValues): Promise<void> {
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || settingsBusy || (values && !settings)) return;
+	const target = { kind: "workspace", projectId };
+	settingsBusy = true;
+	settingsFeedback = undefined;
+	render();
+	const result = await awaitCommand(
+		manualCommand(
+			values
+				? { type: "settings.save", target, revision: settings?.revision, values }
+				: { type: "settings.read", target },
+			"settings-",
+		),
+	);
+	settingsBusy = false;
+	const next = result?.data?.settings as WorkbenchSettingsWire | undefined;
+	if (result?.ok && next) {
+		settings = next;
+		settingsDraft = { approval: next.approval, searchLimit: next.searchLimit };
+		if (values) settingsFeedback = { text: "默认值已保存。" };
+	} else settingsFeedback = { text: result?.message ?? "未收到设置结果，请重新读取。", error: true };
+	render();
+}
+
+async function fileAction(type: "files.list" | "files.preview" | "files.open", path?: string): Promise<void> {
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || switchingSession) return;
+	const request = ++fileRequest;
+	filesView = { ...filesView, loading: true, error: undefined, opened: false };
+	render();
+	const result = await awaitCommand(
+		manualCommand({ type, target: { kind: "workspace", projectId }, ...(path && { path }) }, "files-"),
+	);
+	if (request !== fileRequest || projectId !== state.projectId) return;
+	filesView = { ...filesView, loading: false };
+	if (!result?.ok) filesView.error = result?.message ?? "未收到文件操作结果。";
+	else if (type === "files.list") filesView.listing = result.data?.listing as WorkspaceFilesView["listing"];
+	else if (type === "files.preview") filesView.preview = result.data?.preview as WorkspaceFilesView["preview"];
+	else filesView.opened = true;
+	render();
+}
+
+async function forkSession(session: SessionKey, sourceId?: string): Promise<void> {
+	const projectId = state.projectId;
+	if (!projectId || !canSend() || switchingSession || presetSwitchBlocked()) return;
+	switchingSession = true;
+	render();
+	try {
+		if (!(await flushDraft())) {
+			pushNotice("warning", "草稿尚未保存，请保存后重新创建分支。");
+			return;
+		}
+		if (state.projectId !== projectId || !canSend()) return;
+		const result = await awaitCommand(
+			manualCommand(
+				{ type: "sessions.fork", target: { kind: "workspace", projectId }, session, ...(sourceId && { sourceId }) },
+				"fork-",
+			),
+			120_000,
+		);
+		if (result?.ok) {
+			closePreview();
+			closeSearch();
+			sessionMenu = undefined;
+			sessionForm = undefined;
+			showArchivedSessions = false;
+			sidebarOpen = false;
+			pushNotice("success", "已打开分支会话。");
+		} else pushNotice("warning", result?.message ?? "分支创建结果未确认，请检查会话列表。");
+	} finally {
+		switchingSession = false;
+		render();
+	}
 }
 
 function openCurrentHistory(opener: string): void {
@@ -1184,13 +1402,13 @@ function shell(): string {
 		<button type="button" id="toggle-sidebar" aria-controls="session-sidebar" aria-expanded="${sidebarOpen}">会话</button>
 		<div class="brand">z9t<span class="tag">本地工作台</span></div>
 		<div class="status status-${state.status}">${replay ? "正在恢复消息" : state.status === "open" ? "已连接" : state.status === "connecting" ? "连接中" : "已断开"}</div>
+		<button type="button" id="choose-workspace" class="workspace-trigger" aria-label="切换工作区" title="${esc(state.cwd ?? "切换工作区")}" aria-expanded="${activePanel === "workspaces"}" ${canSend() && !switchingSession ? "" : "disabled"}>${esc(state.cwd ? folderName(state.cwd) : "切换工作区")} <span aria-hidden="true">▾</span></button>
 		${state.project ? `<button id="project-capsule" class="project-capsule ${activePanel === "project" ? "active" : ""}">项目 · 已完成 ${progress.done}/${progress.total} · 关注 ${progress.focused} · 等你 ${progress.waiting}</button>` : ""}
 		<div class="panel-tabs top-tabs">${panelTabs()}</div>
 		${control === false ? `<span class="badge readonly-badge">只读</span><button id="take-control">接管控制</button>` : ""}
 		<div class="controls">
-			${runtime?.model ? `<span class="meta">${esc(runtime.model.provider)} / ${esc(runtime.model.id)}</span>` : '<span class="meta">无活动会话</span>'}
-			<label class="toggle"><input type="checkbox" id="plan-toggle" ${runtime?.plan ? "checked" : ""} ${runtime ? "" : "disabled"}/> 计划模式</label>
-			<select id="permissions" ${runtime ? "" : "disabled"}>
+			<label class="toggle"><input type="checkbox" id="plan-toggle" ${runtime?.plan ? "checked" : ""} ${runtime && canSend() && !switchingSession && runtime.goal?.status !== "active" ? "" : "disabled"}/> 计划模式</label>
+			<select id="permissions" aria-label="授权方式" ${runtime && canSend() && !running && !switchingSession ? "" : "disabled"}>
 				${(["manual", "auto", "full"] as const)
 					.map(
 						mode =>
@@ -1203,7 +1421,7 @@ function shell(): string {
 	<div class="body">
 		<aside id="session-sidebar" class="sidebar${sidebarOpen ? " sidebar-open" : ""}" aria-label="会话和后台任务">
 			<button type="button" id="close-sidebar">关闭会话栏</button>
-			<button id="new-session" class="primary" ${switchingSession || !canSend() ? "disabled" : ""}>＋ 新会话</button>
+			<button id="new-session" class="primary" ${switchingSession || modelChangePending || !canSend() ? "disabled" : ""}>＋ 新会话</button>
 			<h2>会话</h2>
 			<div class="session-filters" aria-label="会话筛选">
 				<button type="button" id="show-recent-sessions" aria-pressed="${!showArchivedSessions}">未归档</button>
@@ -1213,6 +1431,7 @@ function shell(): string {
 			<input id="session-search" type="search" maxlength="200" value="${esc(searchQuery)}" placeholder="标题或正文" ${control ? "" : "disabled"} />
 			${searchOpen && !searchSession && narrowLayout?.matches ? renderSearch() : ""}
 			<ul class="sessions">${visibleSessions.map(renderSession).join("") || `<li class="empty">${showArchivedSessions ? "还没有归档会话" : "还没有会话"}</li>`}</ul>
+			${renderWorkspaceGroups(state.recentWorkspaces, state.cwd, openWorkspaceGroups, workspaceSessionGroups, !canSend() || switchingSession || presetSwitchBlocked())}
 			<div class="jobs">${jobs}</div>
 		</aside>
 		<main class="chat" aria-label="工作区">
@@ -1243,13 +1462,13 @@ function shell(): string {
 				${renderWorkbenchCommands()}
 				${renderSkills()}
 				<div class="composer-field">
-					<label for="draft">工作区</label>
+					<div class="composer-heading"><label for="draft">工作区</label>${renderModelControls()}</div>
 					<textarea id="draft" rows="3" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
 						aria-controls="${visibleWorkbenchCommands().length ? "slash-list" : "skill-list"}"
 						placeholder="输入任务，/ 命令，$ 技能，Shift+Enter 换行"></textarea>
 				</div>
 				<div class="composer-actions">
-					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
+					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !modelChangePending && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
 					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
 					<button type="button" id="open-commands" aria-expanded="${visibleWorkbenchCommands().length > 0}" ${canSend() ? "" : "disabled"}>命令</button>
 					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
@@ -1304,6 +1523,7 @@ function renderSessionActions(item: WorkbenchState["sessions"][number], active: 
 	return `<div class="session-actions" role="group" aria-label="会话操作">
 		${active ? "" : `<button type="button" data-session-action="continue" ${disabled}>继续会话</button>`}
 		<button type="button" data-session-action="rename" ${disabled}>重命名</button>
+		${item.updatedAt ? `<button type="button" data-session-action="fork" ${disabled}>从最近回复分支</button>` : ""}
 		<button type="button" data-session-action="pin" ${disabled}>${item.pinned ? "取消置顶" : "置顶"}</button>
 		<button type="button" data-session-action="archive" ${disabled}>${item.archived ? "移出归档" : "归档"}</button>
 		<button type="button" class="danger" data-session-action="delete" ${disabled}>删除…</button>
@@ -1374,11 +1594,15 @@ function renderPreview(): string {
 	const crossPreset = resume && resume.presetId !== state.session?.presetId;
 	const displayedSources = new Set<string>();
 	const entries =
-		renderTranscript(previewPage?.entries ?? [], entry => {
-			const firstPart = entry.sourceId !== undefined && !displayedSources.has(entry.sourceId);
-			if (entry.sourceId !== undefined) displayedSources.add(entry.sourceId);
-			return renderEntry(entry, previewPage?.focus, firstPart);
-		}) || '<p class="empty">这个会话还没有可显示的记录。</p>';
+		renderTranscript(
+			previewPage?.entries ?? [],
+			entry => {
+				const firstPart = entry.sourceId !== undefined && !displayedSources.has(entry.sourceId);
+				if (entry.sourceId !== undefined) displayedSources.add(entry.sourceId);
+				return renderEntry(entry, previewPage?.focus, firstPart);
+			},
+			{ showTrailingChanges: !previewPage?.newerCursor },
+		) || '<p class="empty">这个会话还没有可显示的记录。</p>';
 	return `<section class="preview-overlay" aria-label="只读预览">
 		<header class="preview-head">
 			<strong>只读预览${title ? `：${esc(title)}` : ""}</strong>
@@ -1573,20 +1797,43 @@ function runWorkbenchCommand(name: string, args = "", consume = false): void {
 			findInSession();
 			break;
 		case "model": {
-			if (!args) {
-				finish();
-				openWorkbenchPanel("runtime", "draft");
-				appRoot.querySelector<HTMLElement>("#model-select")?.focus();
+			if (!canChangeModel()) {
+				pushNotice("warning", "会话空闲后可切换模型。");
 				break;
 			}
-			const model = state.models.find(candidate => candidate.key === args);
-			const matching = model ? [model] : state.models.filter(candidate => candidate.id === args);
+			if (!args) {
+				finish();
+				render();
+				openModelPicker("draft");
+				break;
+			}
+			const available = state.models.filter(candidate => candidate.configured);
+			const model = available.find(candidate => candidate.key === args);
+			const matching = model ? [model] : available.filter(candidate => candidate.id === args);
 			if (matching.length !== 1) {
 				pushNotice("warning", "未找到唯一模型。使用 /model 打开列表，或输入完整连接 key。");
 				break;
 			}
-			const { provider, id, key } = matching[0]!;
-			dispatch(selectModelCommand(state, { provider, id, key }, context()));
+			finish();
+			void chooseModel(matching[0]!);
+			render();
+			break;
+		}
+		case "effort": {
+			const levels = state.runtime?.thinkingLevels ?? [];
+			if (!canChangeModel() || levels.length <= 1) {
+				pushNotice("warning", levels.length <= 1 ? "当前模型没有可切换的思考档位。" : "会话空闲后可切换思考强度。");
+				break;
+			}
+			const level = args.toLowerCase();
+			if (level && !levels.includes(level)) {
+				pushNotice("warning", `用法 /effort [${levels.join("|")}]`);
+				break;
+			}
+			finish();
+			render();
+			if (level) void chooseEffort(level);
+			else document.getElementById("thinking-level")?.focus();
 			break;
 		}
 		case "plan":
@@ -1635,7 +1882,8 @@ function panelTabs(inPanel = false): string {
 		["project", "项目"],
 		["memory", "记忆"],
 		["sidechat", "聊天窗"],
-		["runtime", "运行时"],
+		["files", "文件"],
+		["runtime", "设置"],
 		["trace", "轨迹"],
 	];
 	return tabs
@@ -1663,6 +1911,17 @@ function panelContent(): string {
 			return renderSideChatPanel();
 		case "runtime":
 			return renderRuntimePanel();
+		case "workspaces":
+			return renderWorkspaceSwitcher(
+				workspacePathInput,
+				workspaceDirectoryView,
+				workspaceDirectoryView?.recent ?? state.recentWorkspaces,
+				!canSend(),
+				workspaceLoading || switchingSession,
+				workspaceFeedback,
+			);
+		case "files":
+			return renderWorkspaceFiles(filesView);
 		case "trace":
 			return renderTracePanel();
 		default:
@@ -1970,18 +2229,63 @@ function renderJobLog(): string {
 		<pre class="job-log">${esc(jobLog.text || "暂无输出")}</pre>`;
 }
 
-function renderRuntimePanel(): string {
+function canChangeModel(): boolean {
+	return Boolean(state.runtime) && canSend() && !switchingSession && !presetSwitchBlocked();
+}
+
+function openModelPicker(opener: string): void {
+	if (canChangeModel()) modelPicker.show(state.models, modelSelectionKey(state.runtime?.model), opener);
+}
+
+async function applyModelSelection(model: ModelSelection, focusId: string): Promise<void> {
+	if (!canChangeModel()) return;
+	const command = selectModelCommand(state, model, context());
+	if (!command) return;
+	modelChangePending = true;
+	render();
+	try {
+		if (!(await awaitCommand(command))) pushNotice("warning", "设置结果未确认，请检查输入框旁显示的模型和思考强度。");
+	} finally {
+		modelChangePending = false;
+		render();
+		if (document.activeElement === document.body) document.getElementById(focusId)?.focus({ preventScroll: true });
+	}
+}
+
+async function chooseModel(model: ModelSummaryWire): Promise<void> {
+	const { provider, id, key } = model;
+	if (key !== modelSelectionKey(state.runtime?.model))
+		await applyModelSelection({ provider, id, key }, "choose-model");
+}
+
+async function chooseEffort(level: string): Promise<void> {
+	const model = state.runtime?.model;
+	if (model && level !== model.thinkingLevel && state.runtime?.thinkingLevels?.includes(level))
+		await applyModelSelection({ ...model, thinkingLevel: level }, "thinking-level");
+}
+
+function renderModelControls(): string {
 	const runtime = state.runtime;
-	const modelKey = runtime?.model ? (runtime.model.key ?? `${runtime.model.provider}/${runtime.model.id}`) : "";
-	const models = state.models
-		.map(
-			model =>
-				`<option value="${esc(model.key)}" ${model.key === modelKey ? "selected" : ""}>${esc(model.label)}${model.configured ? "" : "（未配置）"}</option>`,
-		)
-		.join("");
+	const modelKey = modelSelectionKey(runtime?.model);
+	const catalog = state.models.find(model => model.key === modelKey);
+	const title = catalog ? shortModelName(catalog) : (runtime?.model?.id ?? "选择模型");
 	const levels = runtime?.thinkingLevels ?? [];
 	const currentLevel = runtime?.model?.thinkingLevel;
-	const canEditLevel = canSend() && !isRunning(state) && Boolean(runtime?.model) && levels.length > 0;
+	const editable = canChangeModel();
+	return `<div class="composer-model-controls" aria-label="模型设置">
+		<button type="button" id="choose-model" aria-haspopup="dialog" aria-controls="model-picker" aria-label="切换模型，当前 ${esc(title)}" title="${esc(catalog?.label ?? modelKey ?? title)}" ${editable ? "" : "disabled"}>${esc(title)} <span aria-hidden="true">▾</span></button>
+		<label class="composer-effort">思考强度
+			<select id="thinking-level" ${editable && levels.length > 1 ? "" : "disabled"}>
+				${!currentLevel || !levels.includes(currentLevel) ? `<option value="" selected disabled>${esc(currentLevel ? thinkingLabel(currentLevel) : levels.length ? "默认" : "不可调")}</option>` : ""}
+				${levels.map(level => `<option value="${esc(level)}" ${level === currentLevel ? "selected" : ""}>${esc(thinkingLabel(level))}</option>`).join("")}
+			</select>
+		</label>
+		${modelChangePending ? '<span role="status" class="model-setting-status">正在更新…</span>' : ""}
+	</div>`;
+}
+
+function renderRuntimePanel(): string {
+	const runtime = state.runtime;
 	const resources =
 		state.resources
 			.map(
@@ -1993,18 +2297,29 @@ function renderRuntimePanel(): string {
 					}</li>`,
 			)
 			.join("") || `<li class="empty">无临时资源</li>`;
-	return `<label class="runtime-row">模型
-			<select id="model-select" ${runtime ? "" : "disabled"}>
-				<option value="">（当前不可选）</option>
-				${models}
-			</select>
-		</label>
-			<label class="runtime-row">思考强度
-				<select id="thinking-level" ${canEditLevel ? "" : "disabled"}>
-					${!currentLevel || !levels.includes(currentLevel) ? `<option value="" selected disabled>${esc(currentLevel ?? (levels.length ? "默认" : "当前模型不可选"))}</option>` : ""}
-					${levels.map(level => `<option value="${esc(level)}" ${level === currentLevel ? "selected" : ""}>${esc(level)}</option>`).join("")}
-				</select>
-			</label>
+	return `<h2>设置</h2>
+		<section class="settings-section" aria-label="启动默认值">
+			<h3>启动默认值</h3>
+			${
+				settingsDraft
+					? `<form id="workbench-settings-form">
+				<label class="runtime-row">默认审批方式 <select id="settings-approval" ${settingsBusy || !canSend() ? "disabled" : ""}><option value="manual" ${settingsDraft.approval === "manual" ? "selected" : ""}>手动批准</option><option value="auto" ${settingsDraft.approval === "auto" ? "selected" : ""}>自动批准</option></select></label>
+				<label class="runtime-row">每次搜索的结果上限 <input id="settings-search-limit" type="number" min="1" max="10" required value="${settingsDraft.searchLimit || ""}" ${settingsBusy || !canSend() ? "disabled" : ""} /></label>
+				<p class="hint">保存到共享配置，下次启动或切换工作区时应用。预设可覆盖默认值。</p>
+				<button type="submit" class="primary" ${settingsBusy || !canSend() ? "disabled" : ""}>保存默认值</button>
+			</form>`
+					: ""
+			}
+			<button type="button" id="reload-settings" ${settingsBusy || !canSend() ? "disabled" : ""}>重新读取</button>
+			${settingsBusy ? '<p role="status">正在处理设置…</p>' : ""}
+			${settingsFeedback ? `<p role="${settingsFeedback.error ? "alert" : "status"}">${esc(settingsFeedback.text)}</p>` : ""}
+		</section>
+		<section class="settings-section" aria-label="模型">
+			<h3>模型</h3>
+			<button type="button" id="settings-model" aria-haspopup="dialog" ${canChangeModel() ? "" : "disabled"}>切换模型</button>
+			<p class="hint">切换的模型会作为当前预设下次启动时的默认模型。供应商登录使用 <code>z9t login</code>。</p>
+		</section>
+		<h3>当前运行</h3>
 		${
 			runtime?.codeMode === undefined
 				? ""
@@ -2264,6 +2579,10 @@ function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], of
 		offerFragment && control && entry.sourceId && state.project?.tasks.length
 			? `<button class="fragment-attach" data-attach-fragment="${esc(entry.sourceId)}" ${fragmentBusy ? "disabled" : ""}>添加到任务</button>`
 			: "";
+	const fork =
+		offerFragment && entry.forkable && entry.sourceId && canSend()
+			? `<button type="button" data-fork-source="${esc(entry.sourceId)}" ${switchingSession || presetSwitchBlocked() ? "disabled" : ""}>从此回复分支</button>`
+			: "";
 	const truncated = entry.truncated ? `<span class="badge">已截断</span>` : "";
 	const matched = focus && focused && focus.start < focus.end;
 	const plain = `<pre class="entry-text">${matched ? highlighted(entry.text, focus.start, focus.end) : esc(entry.text)}</pre>`;
@@ -2271,7 +2590,7 @@ function renderEntry(entry: TranscriptEntry, focus?: TranscriptPage["focus"], of
 	if (entry.role === "assistant" && !entry.streaming && !matched)
 		body = `<div class="entry-text markdown">${renderMarkdown(entry.text)}</div>`;
 	return `<article data-entry-id="${esc(entry.id)}" tabindex="-1" class="entry role-${entry.role}${entry.error ? " is-error" : ""}${fragmentFocused ? " entry-focused" : ""}">
-		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}</div>
+		<div class="entry-head"><span class="role">${roleLabel(entry.role)}</span>${truncated}<time>${new Date(entry.at || Date.now()).toLocaleTimeString()}</time>${attach}${fork}</div>
 		${body}
 	</article>`;
 }
@@ -2968,6 +3287,7 @@ function presetSwitchBlocked(): boolean {
 	const runtime = state.runtime;
 	return !!(
 		submitPending ||
+		modelChangePending ||
 		sideRequest ||
 		state.pending.length ||
 		(runtime &&
@@ -2983,7 +3303,7 @@ async function switchSession(
 	preset?: string,
 	afterSwitch?: (result: CommandResult | undefined) => Promise<void>,
 ): Promise<boolean | undefined> {
-	if (switchingSession || !canSend() || submitPending || composing) return;
+	if (switchingSession || !canSend() || submitPending || modelChangePending || composing) return;
 	const presetId = preset ?? (key && key.presetId !== state.session?.presetId ? key.presetId : undefined);
 	const blocked = () => (presetId ? presetSwitchBlocked() : isRunning(state));
 	if (blocked()) {
@@ -3160,6 +3480,9 @@ function bindSessionOrganization(): void {
 				case "rename":
 					renameSession(key);
 					break;
+				case "fork":
+					void forkSession(key);
+					break;
 				case "pin":
 					void organizeSession(key, { kind: "pin", pinned: !item?.pinned });
 					break;
@@ -3207,6 +3530,37 @@ function bindSessionOrganization(): void {
 
 function bind(): void {
 	bindSessionOrganization();
+	appRoot.querySelector("#choose-workspace")?.addEventListener("click", () => {
+		workspaceDirectoryView = undefined;
+		workspaceFeedback = undefined;
+		workspacePathInput = state.cwd ?? "";
+		openWorkbenchPanel("workspaces", "choose-workspace");
+		void browseWorkspace();
+	});
+	appRoot.querySelector<HTMLInputElement>("#workspace-path")?.addEventListener("input", event => {
+		workspacePathInput = (event.currentTarget as HTMLInputElement).value;
+	});
+	appRoot.querySelector("#workspace-form")?.addEventListener("submit", event => {
+		event.preventDefault();
+		const path = workspacePathInput.trim();
+		if (!path) return;
+		const action = (event as SubmitEvent).submitter?.getAttribute("value");
+		if (action === "browse") void browseWorkspace(path);
+		else void switchWorkspace(path);
+	});
+	appRoot.querySelector("#settings-model")?.addEventListener("click", () => openModelPicker("settings-model"));
+	appRoot.querySelector("#reload-settings")?.addEventListener("click", () => void readOrSaveSettings());
+	appRoot.querySelector("#settings-approval")?.addEventListener("change", event => {
+		if (settingsDraft)
+			settingsDraft.approval = (event.currentTarget as HTMLSelectElement).value === "auto" ? "auto" : "manual";
+	});
+	appRoot.querySelector("#settings-search-limit")?.addEventListener("input", event => {
+		if (settingsDraft) settingsDraft.searchLimit = Number((event.currentTarget as HTMLInputElement).value);
+	});
+	appRoot.querySelector("#workbench-settings-form")?.addEventListener("submit", event => {
+		event.preventDefault();
+		if (settingsDraft) void readOrSaveSettings({ ...settingsDraft });
+	});
 	appRoot.querySelector("#reply-jump")?.addEventListener("click", jumpToReplyActivity);
 	appRoot.querySelector("#running-jobs")?.addEventListener("click", () => {
 		const job = runningJobs().at(-1);
@@ -3419,23 +3773,9 @@ function bind(): void {
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-trace]")) {
 		button.addEventListener("click", () => void openTrace(button.dataset.trace ?? ""));
 	}
-	appRoot.querySelector("#model-select")?.addEventListener("change", event => {
-		const key = (event.target as HTMLSelectElement).value;
-		const model = state.models.find(candidate => candidate.key === key);
-		if (!model || !state.runtime) return;
-		const command = selectModelCommand(state, { provider: model.provider, id: model.id, key: model.key }, context());
-		if (command) send(command);
-	});
+	appRoot.querySelector("#choose-model")?.addEventListener("click", () => openModelPicker("choose-model"));
 	appRoot.querySelector("#thinking-level")?.addEventListener("change", event => {
-		const model = state.runtime?.model;
-		const level = (event.target as HTMLSelectElement).value;
-		if (!canSend() || !model || !state.runtime?.thinkingLevels?.includes(level)) return;
-		const command = selectModelCommand(
-			state,
-			{ provider: model.provider, id: model.id, key: model.key, thinkingLevel: level },
-			context(),
-		);
-		if (command) send(command);
+		void chooseEffort((event.currentTarget as HTMLSelectElement).value);
 	});
 	appRoot.querySelector("#traces-toggle")?.addEventListener("change", event => {
 		if (!state.runtime) return;
@@ -3782,6 +4122,28 @@ function bind(): void {
 	}
 }
 
+// Transcript deltas replace their own elements without rebuilding the whole shell.
+appRoot.addEventListener("click", event => {
+	const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button") : null;
+	if (!target || target.disabled) return;
+	const data = target.dataset;
+	if (data.browseWorkspace !== undefined) void browseWorkspace(data.browseWorkspace);
+	else if (data.workspaceGroup !== undefined) void toggleWorkspaceGroup(data.workspaceGroup);
+	else if (data.workspaceOpen !== undefined) {
+		const session =
+			data.workspacePreset && data.workspaceSession
+				? { presetId: data.workspacePreset, sessionId: data.workspaceSession }
+				: undefined;
+		void switchWorkspace(data.workspaceOpen, session);
+	} else if (data.forkSource && previewSession) void forkSession(previewSession, data.forkSource);
+	else if (data.filesDir !== undefined) void fileAction("files.list", data.filesDir);
+	else if (data.filesPreview !== undefined) {
+		void fileAction("files.preview", data.filesPreview);
+		if (activePanel !== "files") openWorkbenchPanel("files", target.id);
+	} else if (data.filesOpen !== undefined) void fileAction("files.open", data.filesOpen);
+	else if (target.id === "files-refresh") void fileAction("files.list", filesView.listing?.path);
+});
+
 void connect();
 narrowLayout?.addEventListener("change", render);
 
@@ -3797,7 +4159,7 @@ const shortcuts = {
 };
 
 window.addEventListener("keydown", event => {
-	if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229) return;
+	if (modelPicker.visible || event.defaultPrevented || event.isComposing || composing || event.keyCode === 229) return;
 	if (
 		shortcuts.find(event) &&
 		!event.repeat &&

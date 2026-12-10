@@ -11,6 +11,14 @@ interface JobControls {
 	canOpenLogs?: boolean;
 }
 
+interface TranscriptControls extends JobControls {
+	showTrailingChanges?: boolean;
+	fileActions?: boolean;
+	workspacePath?: string;
+}
+
+type FileChange = NonNullable<NonNullable<TranscriptEntry["tool"]>["fileChange"]>;
+
 const explorationLabels: Readonly<Record<string, string>> = {
 	read: "读取",
 	read_document: "读取",
@@ -120,13 +128,61 @@ function renderRow(items: ToolItem[], counts: Map<string, number>, controls: Job
 	</div>`;
 }
 
+function completedFileChange(entry: TranscriptEntry): FileChange | undefined {
+	if (entry.error || !entry.id.endsWith(":result") || entry.tool?.status !== "succeeded") return undefined;
+	return entry.tool.fileChange;
+}
+
+function filePreviewPath(change: FileChange, controls: TranscriptControls): string | undefined {
+	const { relativePath, path } = change;
+	const { fileActions, workspacePath } = controls;
+	if (!fileActions || !workspacePath || !relativePath || /[\p{Cc}:\\]/u.test(relativePath)) return undefined;
+	if (relativePath.split("/").some(part => !part || part === "." || part === "..")) return undefined;
+	const windows = /^[a-z]:[/\\]/i.test(workspacePath);
+	const normalize = (value: string) => (windows ? value.replaceAll("\\", "/").toLowerCase() : value);
+	const root = normalize(workspacePath).replace(/\/+$/, "");
+	return normalize(path) === `${root}/${normalize(relativePath)}` ? relativePath : undefined;
+}
+
+function renderTurnChanges(changes: Map<string, FileChange>, id: string, controls: TranscriptControls): string {
+	const items = [...changes.values()].map(change => {
+		const path = esc(change.relativePath || change.path);
+		const previewPath = filePreviewPath(change, controls);
+		const preview = previewPath
+			? `<button type="button" data-files-preview="${esc(previewPath)}" aria-label="预览 ${path}">预览</button>`
+			: "";
+		const diff = change.diff
+			? `<details class="turn-change-diff" data-tool-disclosure="change-diff:${esc(JSON.stringify([id, change.path]))}">
+				<summary>最近一次差异</summary>
+				<pre>${esc(change.diff)}</pre>
+			</details>`
+			: "";
+		return `<li><div class="turn-change-file">
+			<span class="turn-change-kind" data-kind="${change.kind === "added" ? "added" : "modified"}">${change.kind === "added" ? "新增" : "修改"}</span>
+			<code>${path}</code>
+			${preview}
+		</div>${diff}</li>`;
+	});
+	return `<details class="turn-changes" data-tool-disclosure="changes:${esc(id)}">
+		<summary>本轮文件变更 · ${changes.size} 个</summary>
+		<ul>${items.join("")}</ul>
+	</details>`;
+}
+
 export function renderTranscript(
 	entries: readonly TranscriptEntry[],
 	renderMessage: (entry: TranscriptEntry) => string,
-	controls: JobControls = {},
+	controls: TranscriptControls = {},
 ): string {
 	const rows: string[] = [];
 	let tools: TranscriptEntry[] = [];
+	const changes = new Map<string, FileChange>();
+	let firstChangeId: string | undefined;
+	function flushChanges(): void {
+		if (firstChangeId !== undefined) rows.push(renderTurnChanges(changes, firstChangeId, controls));
+		changes.clear();
+		firstChangeId = undefined;
+	}
 	function flushTools(): void {
 		let group: ToolItem[] = [];
 		let counts = new Map<string, number>();
@@ -147,12 +203,25 @@ export function renderTranscript(
 		tools = [];
 	}
 	for (const entry of entries) {
-		if (entry.role === "tool") tools.push(entry);
-		else {
+		if (entry.role === "tool") {
+			tools.push(entry);
+			const change = completedFileChange(entry);
+			if (change) {
+				firstChangeId ??= entry.id;
+				const previous = changes.get(change.path);
+				changes.set(change.path, {
+					...previous,
+					...change,
+					kind: previous?.kind === "added" ? "added" : change.kind,
+				});
+			}
+		} else {
 			if (tools.length) flushTools();
+			if (entry.role === "user") flushChanges();
 			rows.push(renderMessage(entry));
 		}
 	}
 	if (tools.length) flushTools();
+	if (controls.showTrailingChanges !== false) flushChanges();
 	return rows.join("");
 }

@@ -21,6 +21,7 @@ import type {
 	SessionSummary,
 	TranscriptEntry,
 	UiStateUpdateWire,
+	WorkspaceFolderWire,
 	WorkspaceUiStateWire,
 } from "@z9t/workflow-ui-protocol";
 import { parseWorkbenchSlash } from "./slash-commands";
@@ -41,6 +42,7 @@ export interface WorkbenchState {
 	cursor: number;
 	projectId?: string;
 	cwd?: string;
+	recentWorkspaces: WorkspaceFolderWire[];
 	sessions: SessionSummary[];
 	presets: PresetSummary[];
 	resources: ResourceSummary[];
@@ -64,6 +66,7 @@ export function initialState(): WorkbenchState {
 		status: "connecting",
 		cursor: 0,
 		sessions: [],
+		recentWorkspaces: [],
 		presets: [],
 		resources: [],
 		resourcesEnabled: false,
@@ -90,6 +93,7 @@ function fromSnapshot(previous: WorkbenchState, snapshot: GuiSnapshot): Workbenc
 		cursor: snapshot.cursor,
 		projectId: snapshot.workspace.projectId,
 		cwd: snapshot.workspace.cwd,
+		recentWorkspaces: snapshot.workspace.recentWorkspaces ?? [],
 		sessions: snapshot.workspace.sessions,
 		presets: snapshot.workspace.presets,
 		resources: snapshot.workspace.resources,

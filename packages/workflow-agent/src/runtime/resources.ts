@@ -34,6 +34,27 @@ export interface Resources {
 	signature: string;
 }
 
+function resourceSignature(config: Config, light: boolean, entries: ResourceEntry[]): string {
+	return digest(JSON.stringify({ config, light, entries }));
+}
+
+/** Startup defaults are editable while the workbench is running. Allow only
+ * those two fields to vary when checking a saved session's existing signature. */
+export function matchesResumeResources(saved: unknown, config: Config, light: boolean, resources: Resources): boolean {
+	if (saved === resources.signature) return true;
+	if (typeof saved !== "string") return false;
+	for (const approval of [undefined, "manual", "auto"] as const) {
+		const candidate = structuredClone(config);
+		if (approval === undefined) delete candidate.permissions.approval;
+		else candidate.permissions.approval = approval;
+		for (let maxResults = 1; maxResults <= 10; maxResults++) {
+			candidate.search.maxResults = maxResults;
+			if (resourceSignature(candidate, light, resources.entries) === saved) return true;
+		}
+	}
+	return false;
+}
+
 export async function loadResources(config: Config, cwd: string, light: boolean): Promise<Resources> {
 	const entries: ResourceEntry[] = [];
 	const instructions: Resources["instructions"] = [];
@@ -141,6 +162,6 @@ export async function loadResources(config: Config, cwd: string, light: boolean)
 		skills,
 		selectedContext,
 		systemPrompt,
-		signature: digest(JSON.stringify({ config, light, entries })),
+		signature: resourceSignature(config, light, entries),
 	};
 }
