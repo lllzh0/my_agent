@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { listSessionsReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-listing";
+import { isEmptySession, listSessionsReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import { loadSessionMessagesReadOnly } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { loadArchivedSessionIds, loadPinnedSessionIds } from "@oh-my-pi/pi-coding-agent/session/session-pins";
 import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
@@ -94,7 +94,7 @@ export async function listSessionFiles(
 	root: SessionRoot,
 	presetId: string,
 	activeSessionId?: string,
-): Promise<{ summary: SessionSummary; file: string }[]> {
+): Promise<{ summary: SessionSummary; file: string; empty: boolean }[]> {
 	let directory: string;
 	try {
 		directory = await fs.realpath(root.sessionDir);
@@ -121,7 +121,7 @@ export async function listSessionFiles(
 					const preset = manifest.preset === undefined ? "legacy" : record(manifest.preset, "预设").id;
 					if (manifest.sessionId !== info.id || manifest.cwd !== scope.cwd || preset !== presetId) return;
 				}
-				return { file, summary: summaries[index]! };
+				return { file, summary: summaries[index]!, empty: info.messageCount === 0 && isEmptySession(info) };
 			} catch {
 				return;
 			}
@@ -134,16 +134,23 @@ export async function listSessions(
 	root: SessionRoot,
 	presetId: string,
 	activeSessionId?: string,
+	retained?: ReadonlySet<string>,
 ): Promise<SessionSummary[]> {
-	const summaries = (await listSessionFiles(root, presetId, activeSessionId)).map(item => item.summary);
-	if (!root.scope || !summaries.length) return summaries;
-	const agentDir = workspaceSessionAgentDir(root.scope.home, presetId);
-	const [pinned, archived] = await Promise.all([loadPinnedSessionIds(agentDir), loadArchivedSessionIds(agentDir)]);
-	return summaries.map(summary => ({
-		...summary,
-		...(pinned.has(summary.key.sessionId) && { pinned: true }),
-		...(archived.has(summary.key.sessionId) && { archived: true }),
-	}));
+	const files = await listSessionFiles(root, presetId, activeSessionId);
+	const agentDir = root.scope && workspaceSessionAgentDir(root.scope.home, presetId);
+	const [pinned, archived] =
+		agentDir && files.length
+			? await Promise.all([loadPinnedSessionIds(agentDir), loadArchivedSessionIds(agentDir)])
+			: [];
+	const visible: SessionSummary[] = [];
+	for (const { summary, empty } of files) {
+		const id = summary.key.sessionId;
+		const isPinned = pinned?.has(id);
+		const isArchived = archived?.has(id);
+		if (empty && !isPinned && !isArchived && !retained?.has(id)) continue;
+		visible.push({ ...summary, ...(isPinned && { pinned: true }), ...(isArchived && { archived: true }) });
+	}
+	return visible;
 }
 
 /** Activation never trusts a browser path. */

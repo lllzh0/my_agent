@@ -6,7 +6,7 @@
 
 | 编号 | 操作 | 通过条件 | 验证入口 |
 | --- | --- | --- | --- |
-| GUI-01 | 启动工作台，用一次性票据登录；尝试重复兑换、从其他来源兑换或未认证连接 | 合法连接取得项目和会话快照，登录后地址栏移除票据，其余请求被拒绝 | 端到端（连接、浏览器）、[服务测试](../../packages/workflow-agent/test/gui-server.test.ts) |
+| GUI-01 | 启动工作台，直接访问本地端口并刷新；尝试异源建立连接或未认证连接 | 同源页面自动取得项目和会话快照，异源会话请求和未认证的 WebSocket 连接被拒绝 | 端到端（连接、浏览器）、[服务测试](../../packages/workflow-agent/test/gui-server.test.ts) |
 | GUI-02 | 新建、切换会话并发送消息；让模型先输出思考，再输出两段正文并保持连接；等正文显示后停止并刷新 | 正文元素只显示一份，停止后回到空闲并显示「回答已停止」，刷新后正文和提示仍在；过长的输出标记为已截断，旧会话消息不混入 | 端到端、[会话切换](../../packages/workflow-web/test/session-switch.test.ts)、[消息投影](../../packages/workflow-agent/test/gui-projection.test.ts)、[界面状态](../../packages/workflow-web/test/state.test.ts) |
 | GUI-03 | 输入法合成过程中按 Enter，再试 Shift+Enter 和确认后的 Enter | 前两种都不向服务发送聊天命令，确认后恰好发送一次 | 端到端（浏览器） |
 | GUI-04 | 在 A、B 会话分别填写草稿，切换并刷新；发送其中一份再刷新；另用旧游标重连 | 两份草稿各自恢复，只清空已发送的草稿；重放事件和刷新后，已发消息各只有一份 | 端到端、[草稿存储](../../packages/workflow-agent/test/gui-drafts.test.ts)、[界面状态](../../packages/workflow-web/test/state.test.ts) |

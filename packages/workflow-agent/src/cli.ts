@@ -20,7 +20,7 @@ import { diagnosticReport, nativeCredentialStatus, saveDiagnosticReport } from "
 import { classifyError, ModelRequestError } from "./diagnostics/errors";
 import type { ApprovalMode } from "./policy/policy";
 import { resolvePreset } from "./presets/presets";
-import { CLI_OPTIONS } from "./cli-options";
+import { CLI_OPTIONS, DEFAULT_GUI_PORT } from "./cli-options";
 import { HandoffConnection } from "./presets/handoff-client";
 import { postmortem } from "@oh-my-pi/pi-utils";
 import { runLoginCommand } from "@oh-my-pi/pi-coding-agent/cli/login-cli";
@@ -40,6 +40,9 @@ async function run(): Promise<void> {
 		);
 		process.stdout.write(
 			"预设交接：/preset use ID [--new]；/resume 可跨预设选择历史。忙碌时拒绝，准备时 Esc 取消。\n",
+		);
+		process.stdout.write(
+			`浏览器工作台：--gui（http://127.0.0.1:${DEFAULT_GUI_PORT}/）。使用 --gui-port 指定其他端口。\n`,
 		);
 		process.stdout.write(
 			"目录改名后迁移会话和项目身份：bun run z9t relocate-workspace --from 旧绝对路径 --cwd 新绝对路径 [--dry-run] [--keep-incompatible-history]\n",

@@ -293,16 +293,8 @@ interface BrowserEvidence {
 }
 
 /** Drives the built workbench in a throwaway headless browser profile via CDP. */
-async function browserLeg(url: string, token: string, outDir: string, workspace: string): Promise<BrowserEvidence> {
+async function browserLeg(url: string, outDir: string, workspace: string): Promise<BrowserEvidence> {
 	if (!browserPath) throw new Error("MY_AGENT_TEST_BROWSER 未设置");
-	const base = url.split("/#")[0]!;
-	const minted = await fetch(`${base}/api/ticket`, {
-		method: "POST",
-		headers: { authorization: `Bearer ${token}`, origin: base },
-	});
-	if (!minted.ok) throw new Error(`浏览器票据补发失败（${minted.status}）`);
-	const ticket = ((await minted.json()) as { ticket: string }).ticket;
-	const browserUrl = `${base}/#ticket=${ticket}`;
 	const evidence: BrowserEvidence = { steps: [], widths: {}, darkMode: false };
 	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "gui-e2e-profile-"));
 	const browser = Bun.spawn(
@@ -342,14 +334,14 @@ async function browserLeg(url: string, token: string, outDir: string, workspace:
 		cdp = await CdpSession.connect(page.webSocketDebuggerUrl);
 		await cdp.call("Page.enable");
 		await cdp.call("Runtime.enable");
-		await cdp.call("Page.navigate", { url: browserUrl });
+		await cdp.call("Page.navigate", { url });
 		await cdp.waitFor(
-			`document.querySelector(".status-open") !== null && !location.hash.includes("ticket")`,
+			`document.querySelector(".status-open") !== null && location.href === ${JSON.stringify(url)}`,
 			90_000,
-			"工作台完成认证并移除地址栏中的一次性票据",
+			"从本地端口直接打开工作台并自动连接",
 		);
-		evidence.steps.push({ name: "浏览器: 页面认证与连接", ok: true });
-		pass("浏览器: 页面认证与连接");
+		evidence.steps.push({ name: "浏览器: 直接访问本地端口", ok: true });
+		pass("浏览器: 直接访问本地端口");
 		if (sessionControlsOnly) {
 			await verifySessionCommands(cdp);
 			return evidence;
@@ -904,7 +896,7 @@ async function verifyDraftRecovery(cdp: CdpSession): Promise<void> {
 		await cdp.evaluate(`window.beforeDraftReload = true`);
 		await cdp.call("Page.reload");
 		await cdp.waitFor(
-			`!window.beforeDraftReload && document.querySelector(".status-open") && !location.hash.includes("ticket")
+			`!window.beforeDraftReload && document.querySelector(".status-open")
 			&& ${active} === ${JSON.stringify(current)} && document.querySelector("#draft")?.value === ${JSON.stringify(expectedDraft)}
 			&& Array.from(document.querySelectorAll(".entry.role-user .entry-text")).filter(entry => entry.textContent === ${JSON.stringify(currentDraft)}).length === ${submittedCount}`,
 			20_000,
@@ -1274,7 +1266,6 @@ async function verifyProjectAcceptance(cdp: CdpSession, workspace: string): Prom
 async function startInstance(modelConfig: Config): Promise<{
 	url: string;
 	base: string;
-	ticket: string;
 	home: string;
 	workspace: string;
 	log: string;
@@ -1301,7 +1292,7 @@ async function startInstance(modelConfig: Config): Promise<{
 	await saveConfig(home, config);
 	await Bun.write(log, "");
 	const bun = toPosix(process.execPath);
-	const script = `exec '${bun}' --no-env-file '${toPosix(launcher)}' --gui --home '${toPosix(home)}' --cwd '${toPosix(workspace)}' > '${toPosix(log)}' 2>&1`;
+	const script = `exec '${bun}' --no-env-file '${toPosix(launcher)}' --gui --gui-port 0 --home '${toPosix(home)}' --cwd '${toPosix(workspace)}' > '${toPosix(log)}' 2>&1`;
 	const env = { ...process.env, PRODUCT_TEST_KEY: "local-fixture-key" };
 	const child =
 		process.platform === "win32"
@@ -1331,9 +1322,9 @@ async function startInstance(modelConfig: Config): Promise<{
 			const text = await Bun.file(log)
 				.text()
 				.catch(() => "");
-			const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/#ticket=[A-Za-z0-9_-]+/);
+			const match = text.match(/^http:\/\/127\.0\.0\.1:\d+\/\r?$/m);
 			if (match) {
-				url = match[0];
+				url = match[0].trim();
 				break;
 			}
 			if (child.exitCode !== null) throw new Error(`launcher 提前退出：${text.slice(-800)}`);
@@ -1344,12 +1335,10 @@ async function startInstance(modelConfig: Config): Promise<{
 		await stop();
 		throw error;
 	}
-	const base = url.split("/#")[0]!;
-	const ticket = new URLSearchParams(url.split("#")[1]).get("ticket")!;
+	const base = new URL(url).origin;
 	return {
 		url,
 		base,
-		ticket,
 		home,
 		workspace,
 		log,
@@ -1567,7 +1556,7 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 	let client: ProtoClient | undefined;
 	try {
 		instance = await startInstance(modelConfig);
-		pass("启动 --gui 实例", instance.url.replace(/#.*$/, ""));
+		pass("启动 --gui 实例", instance.url);
 
 		const page = await (await fetch(`${instance.base}/`)).text();
 		if (page.includes("index-") && page.includes(".js")) pass("托管构建后的工作台页面");
@@ -1576,13 +1565,13 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 		const exchange = await fetch(`${instance.base}/api/session`, {
 			method: "POST",
 			headers: { "content-type": "application/json", origin: instance.base },
-			body: JSON.stringify({ ticket: instance.ticket }),
+			body: JSON.stringify({ mode: "local" }),
 		});
-		if (exchange.status !== 200) throw new Error(`票据交换失败（${exchange.status}）`);
+		if (exchange.status !== 200) throw new Error(`本地连接失败（${exchange.status}）`);
 		const { token } = (await exchange.json()) as { token: string };
-		pass("一次性票据兑换会话令牌");
+		pass("同源页面可直接建立本地会话");
 		if (sessionControlsOnly) {
-			const browser = await browserLeg(instance.url, token, os.tmpdir(), instance.workspace);
+			const browser = await browserLeg(instance.url, os.tmpdir(), instance.workspace);
 			const report = { ok: results.every(result => result.ok), results, browser };
 			console.log(JSON.stringify(report, null, 2));
 			if (reportPath) await Bun.write(reportPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -1910,7 +1899,7 @@ async function runWorkbench(modelConfig: Config): Promise<void> {
 			await Bun.sleep(300);
 			const outDir = reportPath ? path.dirname(reportPath) : os.tmpdir();
 			try {
-				browserEvidence = await browserLeg(instance.url, token, outDir, instance.workspace);
+				browserEvidence = await browserLeg(instance.url, outDir, instance.workspace);
 			} catch (error) {
 				fail("浏览器: 走查", error instanceof Error ? error.message : String(error));
 			}

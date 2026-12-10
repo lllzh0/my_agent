@@ -25,11 +25,9 @@ interface SessionRecord {
 }
 
 /**
- * Local-only authentication. The launcher prints a URL carrying a one-shot
- * ticket; the page exchanges it for an in-memory bearer token over loopback.
- * Tickets are single-use and short-lived, tokens are revocable, and every
- * state-changing request also checks the Host and Origin headers so a
- * cross-site page cannot drive the local server.
+ * Local-only authentication. The HTTP server validates the loopback origin
+ * before issuing an in-memory bearer token. Explicit tickets remain short-lived
+ * and single-use, and all tokens can be revoked.
  */
 export class GuiAuth {
 	#tickets = new Map<string, TicketRecord>();
@@ -55,6 +53,11 @@ export class GuiAuth {
 		if (!record) return undefined;
 		this.#tickets.delete(ticket);
 		if (record.expiresAt <= this.#now()) return undefined;
+		return this.issueCredential();
+	}
+
+	issueCredential(): RedeemedCredential {
+		this.prune();
 		const token = randomUrlSafe(TOKEN_BYTES);
 		const expiresAt = this.#now() + GUI_SESSION_TTL_MS;
 		this.#sessions.set(token, { expiresAt });

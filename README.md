@@ -13,7 +13,7 @@ bun run z9t:prepare
 bun run z9t --gui --demo
 ```
 
-在浏览器打开终端打印的地址。`--demo` 使用本地模拟模型。想在终端里试用，运行 `bun run z9t --demo`。原 `bun run agent` 和 `bun run agent:prepare` 仍可使用。
+工作台启动后，在浏览器打开 [http://127.0.0.1:47821/](http://127.0.0.1:47821/)，可将地址存为书签。`--demo` 使用本地模拟模型。想在终端里试用，运行 `bun run z9t --demo`。原 `bun run agent` 和 `bun run agent:prepare` 仍可使用。
 
 装成全局命令后，可以在任意目录直接用 `z9t` 启动：
 

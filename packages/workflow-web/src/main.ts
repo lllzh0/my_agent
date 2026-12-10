@@ -121,7 +121,6 @@ const appRoot: HTMLElement = root;
 
 let state: WorkbenchState = initialState();
 let socket: WebSocket | undefined;
-let token = "";
 let draft = "";
 let showArchivedSessions = false;
 let sessionMenu: SessionKey | undefined;
@@ -216,8 +215,6 @@ let fragmentSelection: { sourceId: string; taskId: string } | undefined;
 let fragmentBusy = false;
 let fragmentFeedback: { text: string; error?: boolean } | undefined;
 const pendingResults = new Map<string, (result: CommandResult | undefined) => void>();
-// Keep the pre-rename key so a tab can refresh without losing its session.
-const SESSION_TOKEN_KEY = "my-agent-gui-token";
 const WORKBENCH_TITLE = "z9t · 本地工作台";
 
 function nextCommandId(): string {
@@ -229,38 +226,7 @@ function context(): { controllerId: string; commandId: string } {
 }
 
 function fatal(message: string): void {
-	appRoot.innerHTML = `<div class="fatal"><h1>无法打开工作台</h1><p>${esc(message)}</p><p class="hint">请重新运行 <code>bun run z9t --gui</code> 并使用终端打印的地址。</p></div>`;
-}
-
-async function bootstrap(): Promise<void> {
-	// The one-shot ticket is consumed once; keep the derived session credential in
-	// sessionStorage so an F5 reload can reconnect without re-reading the URL.
-	const cached = sessionStorage.getItem(SESSION_TOKEN_KEY);
-	if (cached) {
-		token = cached;
-		connect();
-		return;
-	}
-	const ticket = new URLSearchParams(location.hash.slice(1)).get("ticket");
-	if (!ticket) {
-		fatal("缺少启动票据，浏览器也没有可复用的临时凭证。请重新运行终端里的 --gui 地址。");
-		return;
-	}
-	try {
-		const response = await fetch("/api/session", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ ticket }),
-		});
-		if (!response.ok) throw new Error(`票据交换失败（${response.status}）`);
-		const session = (await response.json()) as { token: string };
-		token = session.token;
-		sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-		history.replaceState(null, "", location.pathname);
-		connect();
-	} catch (error) {
-		fatal(error instanceof Error ? error.message : String(error));
-	}
+	appRoot.innerHTML = `<div class="fatal"><h1>无法打开工作台</h1><p>${esc(message)}</p><p class="hint">确认 <code>bun run z9t --gui</code> 正在运行，并刷新此页面。</p></div>`;
 }
 
 let replay: { through: number; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -287,9 +253,28 @@ function requestReplay(seq: number): void {
 	render();
 }
 
-function connect(): void {
+async function connect(): Promise<void> {
 	state = { ...state, status: "connecting" };
 	render();
+	let token: string;
+	try {
+		const response = await fetch("/api/session", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ mode: "local" }),
+		});
+		if (!response.ok) throw new Error(`无法建立本地连接（HTTP ${response.status}）`);
+		({ token } = (await response.json()) as { token: string });
+	} catch (error) {
+		if (!reconnectAttempts) {
+			fatal(error instanceof Error ? error.message : String(error));
+			return;
+		}
+		state = { ...state, status: "closed" };
+		render();
+		scheduleReconnect();
+		return;
+	}
 	const resume = state.epoch ? `?epoch=${encodeURIComponent(state.epoch)}&cursor=${state.cursor}` : "";
 	const current = new WebSocket(`ws://${location.host}/ws${resume}`, ["gui.v1", token]);
 	socket = current;
@@ -302,18 +287,13 @@ function connect(): void {
 	current.onerror = () => {
 		// onclose handles reconnect; an error before that has no extra state.
 	};
-	current.onclose = event => {
+	current.onclose = () => {
 		if (socket !== current) return;
 		finishReplay();
 		control = undefined;
 		delete appRoot.dataset.readonly;
 		for (const resolve of pendingResults.values()) resolve(undefined);
 		pendingResults.clear();
-		if (event.code === 4401) {
-			sessionStorage.removeItem(SESSION_TOKEN_KEY);
-			fatal("会话凭证已过期。请重新打开终端打印的 --gui 地址。");
-			return;
-		}
 		state = { ...state, status: "closed" };
 		const lostSubmitReceipt = submitPending !== undefined;
 		if (submitPending?.key) unconfirmedSession = submitPending.key;
@@ -332,9 +312,7 @@ function connect(): void {
 function scheduleReconnect(): void {
 	reconnectAttempts++;
 	const delay = Math.min(5_000, 400 * 2 ** Math.min(reconnectAttempts, 5));
-	setTimeout(() => {
-		connect();
-	}, delay);
+	setTimeout(() => void connect(), delay);
 }
 
 function receive(raw: unknown): void {
@@ -3804,7 +3782,7 @@ function bind(): void {
 	}
 }
 
-void bootstrap();
+void connect();
 narrowLayout?.addEventListener("change", render);
 
 const shortcuts = {

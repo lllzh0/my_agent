@@ -9,6 +9,7 @@ import { startGuiServer, type GuiServer } from "./server";
 import { type WorkerSpawnOptions } from "./worker-client";
 import { GuiWorkerSupervisor } from "./worker-supervisor";
 import { resolveProductCwd, resolveProductHome } from "../config/paths";
+import { DEFAULT_GUI_PORT } from "../cli-options";
 
 function optional(value: string | undefined): string | undefined {
 	const trimmed = value?.trim();
@@ -24,6 +25,7 @@ const cwd = resolveProductCwd();
 const preset = optional(process.env.MY_AGENT_GUI_PRESET);
 const resume = optional(process.env.MY_AGENT_GUI_RESUME);
 const permissions = permissionsOf(optional(process.env.MY_AGENT_GUI_PERMISSIONS));
+const port = Number(process.env.MY_AGENT_GUI_PORT ?? DEFAULT_GUI_PORT);
 
 const worker = new GuiWorkerSupervisor({
 	spawn: {
@@ -66,12 +68,17 @@ worker.onExit(code => {
 
 try {
 	await worker.waitReady();
-	server = await startGuiServer({ worker, title: "z9t — 本地工作台" });
+	server = await startGuiServer({ worker, port, title: "z9t — 本地工作台" });
 	process.stdout.write(`${server.url}\n`);
 } catch (error) {
-	process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-	await worker.close();
-	process.exitCode = 1;
+	const message =
+		(error as { code?: string } | null)?.code === "EADDRINUSE"
+			? `本地工作台端口 ${port} 已被占用。可关闭占用进程，或用 --gui-port 指定其他端口。`
+			: error instanceof Error
+				? error.message
+				: String(error);
+	process.stderr.write(`${message}\n`);
+	await shutdown(1);
 }
 
 const lifetime = Promise.withResolvers<never>();

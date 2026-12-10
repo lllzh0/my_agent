@@ -33,6 +33,8 @@ bun run z9t:prepare
 bun run z9t --gui --demo
 ~~~
 
+服务启动后打开 [http://127.0.0.1:47821/](http://127.0.0.1:47821/)。页面会自动建立同源连接。默认端口被占用时，可加 `--gui-port 47822` 并访问对应端口。
+
 准备按锁文件从官方 npm registry 安装产品、GUI workspace 及工具视图生成器，忽略安装脚本，保留可选依赖并降低网络并发；随后生成工具视图、构建工作台，校验和加载对应平台原生组件。11-10 已补齐 GUI workspace 锁记录，第三方依赖版本不变；Windows 固定使用系统 tar。可选语音/向量运行时不因此自动启用或下载模型。终端界面用 `bun run z9t --demo`。
 
 `bun run z9t:link` 把 `z9t` 安装进 Bun 全局 bin（默认 `~/.bun/bin`，Windows 同时生成 `z9t.cmd`），之后可在任意目录直接运行 `z9t`；移动仓库后重跑，`--uninstall` 移除。

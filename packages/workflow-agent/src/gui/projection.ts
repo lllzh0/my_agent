@@ -254,7 +254,10 @@ export function sessionSummaries(
 ): SessionSummary[] {
 	return infos.map(info => ({
 		key: { presetId, sessionId: info.id },
-		title: info.title?.trim() || info.firstMessage.slice(0, 120) || "未命名会话",
+		title:
+			info.title?.trim() ||
+			(info.firstMessage === "(no messages)" ? "" : info.firstMessage.slice(0, 120)) ||
+			"未命名会话",
 		updatedAt: info.modified.getTime(),
 		active: info.id === activeSessionId,
 		outcome: info.status,

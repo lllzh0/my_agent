@@ -6,7 +6,7 @@ import { readPreset } from "./presets/presets";
 import { presetCommand } from "./presets/cli";
 import { CODE_WORKER_ARG } from "./code-mode/runner";
 import { serveCodeWorker } from "./code-mode/worker";
-import { CLI_OPTIONS } from "./cli-options";
+import { CLI_OPTIONS, DEFAULT_GUI_PORT } from "./cli-options";
 import { launchPreset } from "./presets/defaults";
 import { productAgentDir, productPathEnv, resolveProductCwd, resolveProductHome } from "./config/paths";
 import { quoteCommand } from "./processes/quote";
@@ -24,8 +24,14 @@ try {
 	const { values, positionals } = parseArgs({
 		strict: false,
 		allowPositionals: true,
-		options: { ...CLI_OPTIONS, gui: { type: "boolean" }, template: { type: "string" }, clear: { type: "boolean" } },
+		options: { ...CLI_OPTIONS, template: { type: "string" }, clear: { type: "boolean" } },
 	});
+	const portOption = values["gui-port"];
+	if (portOption !== undefined) {
+		if (values.gui !== true) throw new Error("--gui-port 需与 --gui 一起使用");
+		if (typeof portOption !== "string" || !/^\d{1,5}$/.test(portOption) || Number(portOption) > 65535)
+			throw new Error("--gui-port 必须是 0 至 65535 的整数（0 表示随机可用端口）");
+	}
 	const cwd = resolveProductCwd(typeof values.cwd === "string" ? values.cwd : undefined);
 	const home = await resolveProductHome(typeof values.home === "string" ? values.home : undefined);
 	if (positionals[0] === "preset") {
@@ -49,7 +55,7 @@ try {
 	if (selectedPreset && selectedPreset !== "legacy" && ["setup", "restore-config"].includes(positionals[0]))
 		throw new Error("共享配置管理请在不带 --preset 的入口执行。");
 	if (selectedPreset && selectedPreset !== "legacy") await readPreset(home, selectedPreset);
-	if (values.gui === true) {
+	if (values.gui === true && !values.help) {
 		if (positionals.length) throw new Error("--gui 不与子命令混用");
 		// The GUI service process does not import the SDK; it spawns a preset-scoped worker itself.
 		const guiPreset =
@@ -73,6 +79,7 @@ try {
 				MY_AGENT_GUI_LIGHT: values.light === true ? "1" : "0",
 				MY_AGENT_GUI_DEMO: values.demo === true ? "1" : "0",
 				MY_AGENT_GUI_PLAN: "0",
+				MY_AGENT_GUI_PORT: String(portOption ?? DEFAULT_GUI_PORT),
 				PI_CONFIG_DIR: path.relative(os.homedir(), appRoot),
 				PI_CONFIG_FILES: "",
 				PI_CODING_AGENT_DIR: path.join(appRoot, "agent"),

@@ -653,7 +653,7 @@ class WorkerWorkspace implements WorkspacePort {
 	readonly #interactions: WorkerInteractions;
 	readonly #onActivated: () => void;
 	readonly #traceService: TraceService;
-	readonly #cancelSideChat: () => Promise<void>;
+	readonly #sidechat: () => SideChatService;
 	readonly #search = new SessionSearch();
 	#storesReady?: Promise<{ project: ProjectStore; ui: UiStateStore }>;
 	#generation = 0;
@@ -667,7 +667,7 @@ class WorkerWorkspace implements WorkspacePort {
 		interactions: WorkerInteractions,
 		onActivated: () => void,
 		traceService: TraceService,
-		cancelSideChat: () => Promise<void>,
+		sidechat: () => SideChatService,
 	) {
 		this.#host = host;
 		this.#channel = channel;
@@ -676,7 +676,7 @@ class WorkerWorkspace implements WorkspacePort {
 		this.#interactions = interactions;
 		this.#onActivated = onActivated;
 		this.#traceService = traceService;
-		this.#cancelSideChat = cancelSideChat;
+		this.#sidechat = sidechat;
 	}
 
 	get generation(): number {
@@ -716,8 +716,28 @@ class WorkerWorkspace implements WorkspacePort {
 		return this.#host.state.cwd;
 	}
 
-	sessions(): Promise<SessionSummary[]> {
-		return listSessions(this.#root(), this.#presetId(), this.#host.state.sessionId);
+	async sessions(): Promise<SessionSummary[]> {
+		const presetId = this.#presetId();
+		const root = this.#root(presetId);
+		const active = this.#host.state.sessionId;
+		const { project, ui } = await this.#stores();
+		const [projectState, uiState, sideChats] = await Promise.all([
+			project.read().catch(() => undefined),
+			ui.read().catch(() => undefined),
+			this.#sidechat().list(),
+		]);
+		const retained = new Set<string>();
+		const retain = (session: SessionKey | undefined) => {
+			if (session?.presetId === presetId) retained.add(session.sessionId);
+		};
+		for (const task of projectState?.tasks ?? []) {
+			for (const session of task.sessions) retain(session);
+			for (const fragment of task.fragments ?? []) retain(fragment.session);
+			for (const evidence of task.evidence) retain(evidence.session);
+		}
+		for (const draft of uiState?.drafts ?? []) if (draft.text.trim()) retain(draft.key);
+		for (const chat of sideChats) retain(chat.scope);
+		return listSessions(root, presetId, active, retained);
 	}
 
 	presets(): { id: string; label: string; light: boolean }[] {
@@ -775,7 +795,7 @@ class WorkerWorkspace implements WorkspacePort {
 	async newSession(): Promise<SessionKey> {
 		const sessions = this.#host.state.sessions;
 		if (!sessions) throw new Error("当前运行没有会话控制器");
-		await this.#cancelSideChat();
+		await this.#sidechat().cancelActive();
 		await sessions.startNew();
 		this.#activateGeneration();
 		this.#changed();
@@ -788,7 +808,7 @@ class WorkerWorkspace implements WorkspacePort {
 		if (!states) throw new Error("当前运行没有会话控制器");
 		const target = this.#root();
 		const file = await resolveSessionFile(target, key.sessionId);
-		await this.#cancelSideChat();
+		await this.#sidechat().cancelActive();
 		await states.resume(file);
 		this.#activateGeneration();
 		this.#changed();
@@ -993,11 +1013,15 @@ class WorkerWorkspace implements WorkspacePort {
 	}
 
 	async #projectWithSessionTitles(project: ProjectSnapshot): Promise<ProjectSnapshotWire> {
-		const presetIds = new Set(project.tasks.flatMap(task => task.sessions.map(link => link.presetId)));
+		const links = project.tasks.flatMap(task => task.sessions);
+		const presetIds = new Set(links.map(link => link.presetId));
 		const titles = await Promise.all(
 			[...presetIds].map(async id => {
+				const retained = new Set(links.filter(link => link.presetId === id).map(link => link.sessionId));
 				const sessions = await this.#readableSessionRoot(id)
-					.then(root => listSessions(root, id, id === this.#presetId() ? this.#host.state.sessionId : undefined))
+					.then(root =>
+						listSessions(root, id, id === this.#presetId() ? this.#host.state.sessionId : undefined, retained),
+					)
 					.catch(() => []);
 				return [id, new Map(sessions.map(item => [item.key.sessionId, item.title]))] as const;
 			}),
@@ -1218,7 +1242,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			void emitSessions();
 		},
 		traceService,
-		() => sidechat.cancelActive(),
+		() => sidechat,
 	);
 	watchJobs();
 	const chatModel = () => {
@@ -1445,7 +1469,8 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 					message.command.type === "sessions.new" ||
 					message.command.type === "sessions.activate" ||
 					message.command.type === "sessions.list" ||
-					message.command.type === "sessions.organize"
+					message.command.type === "sessions.organize" ||
+					(result.ok && (message.command.type === "project.apply" || message.command.type === "sidechat.submit"))
 				)
 					await emitSessions();
 				break;

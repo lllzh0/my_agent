@@ -134,6 +134,17 @@ test("unknown sessions are rejected before any read", async () => {
 	}
 });
 
+test("history search does not match the generated title of a session that was never used", async () => {
+	const seeded = await seedSession(() => []);
+	try {
+		const root = { sessionDir: seeded.sessionDir, blobRoots: [] };
+		const search = new SessionSearch();
+		expect((await search.search([{ root, presetId: "default" }], "no messages")).hits).toEqual([]);
+	} finally {
+		await cleanup(seeded);
+	}
+});
+
 test("literal body search opens the saved hit without clipping a match near the end of a long message", async () => {
 	const seeded = await seedSession(() => [
 		userMessage("标题中没有关键词", 1),

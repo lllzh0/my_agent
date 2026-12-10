@@ -227,6 +227,48 @@ test("ticket exchange requires a loopback Origin and is single-use", async () =>
 	});
 });
 
+test("a plain workbench URL can connect from its own browser origin", async () => {
+	await withServer(async server => {
+		const url = new URL(server.url);
+		expect(url.hash).toBe("");
+		const response = await fetch(new URL("/api/session", url), {
+			method: "POST",
+			headers: { origin: url.origin, "content-type": "application/json" },
+			body: JSON.stringify({ mode: "local" }),
+		});
+		expect(response.status).toBe(200);
+		const { token } = (await response.json()) as { token: string };
+		const client = await connect(`ws://${url.host}/ws`, ["gui.v1", token]);
+		try {
+			const frame = await client.next(frame => frame.type === "event");
+			expect(frame.event).toMatchObject({ type: "snapshot", payload: { workspace: { projectId: "project-1" } } });
+		} finally {
+			client.close();
+		}
+	});
+});
+
+test("direct local login refuses foreign or missing browser origins and non-JSON submissions", async () => {
+	await withServer(async server => {
+		const url = new URL("/api/session", server.url);
+		for (const [origin, status] of [
+			["https://other.example", 403],
+			[`http://localhost:${server.port}`, 403],
+			[undefined, 403],
+		] as const) {
+			const headers = new Headers({ "content-type": "application/json" });
+			if (origin) headers.set("origin", origin);
+			expect((await fetch(url, { method: "POST", headers, body: '{"mode":"local"}' })).status).toBe(status);
+		}
+		const form = await fetch(url, {
+			method: "POST",
+			headers: { origin: url.origin, "content-type": "text/plain" },
+			body: '{"mode":"local"}',
+		});
+		expect(form.status).toBe(415);
+	});
+});
+
 test("a websocket connection receives the snapshot and executes commands", async () => {
 	await withServer(async (server, worker) => {
 		const session = (await (await redeem(server, originOf(server))).json()) as { token: string };
@@ -565,13 +607,13 @@ test("the built workbench is served from the configured web root", async () => {
 	}
 });
 
-test("without a built workbench the server falls back to the bootstrap page", async () => {
+test("an unbuilt workbench gives the user the command to prepare the frontend", async () => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "gui-empty-"));
 	const worker = new FakeWorker();
 	const server = await startGuiServer({ worker, webRoot: dir });
 	try {
 		const page = await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
-		expect(page).toContain("本地 GUI 服务已启动");
+		expect(page).toContain("bun run z9t:prepare");
 	} finally {
 		await server.stop();
 		await fs.rm(dir, { recursive: true, force: true });

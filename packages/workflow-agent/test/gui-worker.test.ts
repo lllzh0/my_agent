@@ -30,6 +30,75 @@ test("a replacement worker cannot inherit the launcher session from a different 
 });
 
 test(
+	"GUI history skips unused sessions but retains drafts and task-linked sessions",
+	async () => {
+		const f = await fixture();
+		const client = GuiWorkerClient.spawn({ home: f.home, cwd: f.cwd, demo: true, readyTimeoutMs: HOST_TEST_TIMEOUT });
+		try {
+			const scope = await client.waitReady();
+			const meta = () =>
+				({
+					v: GUI_PROTOCOL_VERSION,
+					commandId: Bun.randomUUIDv7(),
+					controllerId: "workbench",
+					target: scope.workspace,
+				}) as const;
+			const open = async () => {
+				const result = await client.execute({ ...meta(), type: "sessions.new" });
+				expect(result.ok, result.message).toBe(true);
+				const session = (await client.snapshot()).runtime?.session;
+				if (!session) throw new Error("新会话缺少运行时");
+				return session;
+			};
+			const draftSession = { presetId: scope.runtime.presetId, sessionId: scope.runtime.sessionId };
+			expect((await client.snapshot()).workspace.sessions).toEqual([]);
+			const draftKey = { ...draftSession, channelId: "main" };
+			const saved = await client.execute({
+				...meta(),
+				type: "ui.save",
+				expectedRevision: 0,
+				update: { drafts: [{ key: draftKey, text: "这条草稿还没发" }] },
+			});
+			expect(saved.ok, saved.message).toBe(true);
+			const unopened = await open();
+			const linkedSession = await open();
+			const created = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 0,
+				command: { type: "create", title: "稍后继续的任务" },
+			});
+			const taskId = (created.data?.project as ProjectSnapshotWire | undefined)?.tasks[0]?.id;
+			if (!taskId) throw new Error(created.message ?? "验收任务没有返回 ID");
+			const linked = await client.execute({
+				...meta(),
+				type: "project.apply",
+				expectedRevision: 1,
+				command: { type: "linkSession", taskId, session: linkedSession },
+			});
+			expect(linked.ok, linked.message).toBe(true);
+			const current = await open();
+			const snapshot = await client.snapshot();
+			expect(snapshot.runtime?.session).toEqual(current);
+			expect(new Set(snapshot.workspace.sessions.map(row => row.key.sessionId))).toEqual(
+				new Set([draftSession.sessionId, linkedSession.sessionId]),
+			);
+			const oldStub = await client.execute({ ...meta(), type: "sessions.read", session: unopened });
+			expect(oldStub.data?.page).toMatchObject({ entries: [] });
+			const resumed = await client.execute({ ...meta(), type: "sessions.activate", session: draftSession });
+			expect(resumed.ok, resumed.message).toBe(true);
+			const restored = await client.snapshot();
+			expect(restored.runtime?.session).toEqual(draftSession);
+			expect(restored.ui?.drafts).toContainEqual(expect.objectContaining({ key: draftKey, text: "这条草稿还没发" }));
+		} finally {
+			await client.close();
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
+
+test(
 	"the GUI worker can organize an inactive session and refuses to delete a task-linked original",
 	async () => {
 		const f = await fixture();

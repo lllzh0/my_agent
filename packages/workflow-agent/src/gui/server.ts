@@ -55,7 +55,7 @@ interface SocketData {
 	resume?: { epoch: string; cursor: number };
 }
 
-function bootstrapPage(title: string): string {
+function missingBuildPage(title: string): string {
 	return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -67,33 +67,11 @@ function bootstrapPage(title: string): string {
 body { margin: 0; padding: 2rem; max-width: 46rem; }
 h1 { font-size: 1.25rem; margin: 0 0 .5rem; }
 p { color: #666; line-height: 1.5; }
-#status { margin-top: 1rem; padding: .75rem 1rem; border-radius: .5rem; background: #f3f3f3; white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <h1>${escapeHtml(title)}</h1>
-<p>本地 GUI 服务已启动。此页面是引导壳；聊天工作台在 Task 4 接入。</p>
-<div id="status">正在交换票据…</div>
-<script>
-(async () => {
-	const status = document.getElementById("status");
-	const ticket = new URLSearchParams(location.hash.slice(1)).get("ticket");
-	if (!ticket) { status.textContent = "缺少启动票据，请重新运行 --gui 并使用打印的地址。"; return; }
-	try {
-		const response = await fetch("/api/session", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ ticket }),
-		});
-		if (!response.ok) throw new Error("票据交换失败（" + response.status + "）");
-		const session = await response.json();
-		history.replaceState(null, "", location.pathname);
-		status.textContent = "已认证：服务端 epoch " + session.epoch + "，游标 " + session.cursor + "。";
-	} catch (error) {
-		status.textContent = String(error);
-	}
-})();
-</script>
+<p>工作台前端尚未构建。请在源码目录运行 <code>bun run z9t:prepare</code>，然后重启工作台。</p>
 </body>
 </html>
 `;
@@ -198,7 +176,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 	const pageResponse = (): Promise<Response> | Response =>
 		hasWeb
 			? staticFile("/")
-			: new Response(bootstrapPage(title), {
+			: new Response(missingBuildPage(title), {
 					headers: {
 						"content-type": "text/html; charset=utf-8",
 						"cache-control": "no-store",
@@ -267,7 +245,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		return sendFrame(socket, JSON.stringify({ type: "event", event: entry.event }));
 	}
 
-	const redeemSession = async (req: Request, origin: string | null): Promise<Response> => {
+	const openSession = async (req: Request, origin: string | null, host: string): Promise<Response> => {
 		if (!auth.originAllowed(origin, actualPortNow())) return new Response("forbidden", { status: 403 });
 		let body: unknown;
 		try {
@@ -276,7 +254,13 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 			return json({ error: "bad_json" }, 400);
 		}
 		const record = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-		const credential = auth.redeemTicket(record.ticket);
+		const direct = record.ticket === undefined && record.mode === "local";
+		if (direct) {
+			if (origin !== `http://${host.toLowerCase()}`) return new Response("forbidden", { status: 403 });
+			const mediaType = req.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+			if (mediaType !== "application/json") return json({ error: "unsupported_media_type" }, 415);
+		}
+		const credential = direct ? auth.issueCredential() : auth.redeemTicket(record.ticket);
 		if (!credential) return json({ error: "invalid_ticket" }, 401);
 		return json({
 			token: credential.token,
@@ -295,7 +279,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 			const url = new URL(req.url);
 			const host = req.headers.get("host");
 			const origin = req.headers.get("origin");
-			if (!auth.hostAllowed(host, actualPortNow())) return new Response("forbidden", { status: 403 });
+			if (!host || !auth.hostAllowed(host, actualPortNow())) return new Response("forbidden", { status: 403 });
 			if (url.pathname === "/ws") {
 				if (origin && !auth.originAllowed(origin, actualPortNow()))
 					return new Response("forbidden", { status: 403 });
@@ -314,7 +298,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 				return upgraded ? undefined : new Response("upgrade failed", { status: 500 });
 			}
 			if (url.pathname === "/healthz") return new Response("ok");
-			if (url.pathname === "/api/session" && req.method === "POST") return redeemSession(req, origin);
+			if (url.pathname === "/api/session" && req.method === "POST") return openSession(req, origin, host);
 			if (url.pathname === "/api/ticket" && req.method === "POST") {
 				if (!auth.authorize(bearer(req))) return json({ error: "unauthorized" }, 401);
 				if (!auth.originAllowed(origin, actualPortNow())) return new Response("forbidden", { status: 403 });
@@ -476,7 +460,7 @@ export async function startGuiServer(options: GuiServerOptions): Promise<GuiServ
 		},
 	});
 	const actualPort = actualPortNow();
-	const url = `http://127.0.0.1:${actualPort}/#ticket=${ticket}`;
+	const url = `http://127.0.0.1:${actualPort}/`;
 	return {
 		url,
 		port: actualPort,

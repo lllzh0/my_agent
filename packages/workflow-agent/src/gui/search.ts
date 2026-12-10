@@ -36,7 +36,7 @@ export class SessionSearch {
 			)
 		)
 			.flat()
-			.filter(({ summary }) => !session || summary.key.sessionId === session.sessionId)
+			.filter(({ summary, empty }) => (session ? summary.key.sessionId === session.sessionId : !empty))
 			.sort((a, b) => b.summary.updatedAt - a.summary.updatedAt || a.file.localeCompare(b.file));
 
 		const [previous, rawOffset] = cursor?.split("|") ?? [];

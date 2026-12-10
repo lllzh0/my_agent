@@ -22,7 +22,9 @@ Code Mode 在一次脚本里串联 `find`、`grep` 和 `read`。终端用 `/code
 
 ## 在当前工作区启动
 
-首次启动浏览器工作台或更新源码后，先运行 `bun run z9t:prepare`，再运行 `bun run z9t --gui`。在浏览器打开终端打印的地址，用一次性票据登录，登录后可刷新同一浏览器标签页。离线试用可加 `--demo`。服务只监听 `127.0.0.1`，检查 Host 和 Origin，浏览器不保存模型密钥。会话、任务、草稿和侧聊记录保存在 `--home` 下。在「运行时」面板切换预设，从历史继续会话时会切换到该会话所属的预设。按 Ctrl+C 停止工作台。 [运行自动化验收](../../docs/verification/local-gui-automated-checks.md) · [便携 Bun 准备步骤](../../docs/workflow-agent-delivery.md#没有安装-bun-时)
+首次使用源码时先运行 `bun run z9t:prepare`。用 `bun run z9t --gui` 启动工作台后，访问 [http://127.0.0.1:47821/](http://127.0.0.1:47821/) 即可自动连接。已有工作台运行时，可以直接打开书签、刷新或打开新标签页。端口占用时可指定 `--gui-port 47822`，测试可用 `--gui-port 0` 随机分配。离线试用可加 `--demo`。更新前端源码后运行 `bun run --cwd packages/workflow-web build` 重建页面。
+
+服务只监听 `127.0.0.1`，检查 Host 和 Origin，浏览器不保存模型密钥。会话、任务、草稿和侧聊记录保存在 `--home` 下。在「运行时」面板切换预设，从历史继续会话时会切换到该会话所属的预设。按 Ctrl+C 停止工作台。 [运行自动化验收](../../docs/verification/local-gui-automated-checks.md) · [便携 Bun 准备步骤](../../docs/workflow-agent-delivery.md#没有安装-bun-时)
 
 浏览器里直接在主输入框下任务，或者打开「聊天窗」继续独立对话。聊天中有明确的办事请求时，聊天 Agent 可以派给后台。后台运行期间可以继续聊天，同一聊天分组会显示任务状态、待批准的操作和完成后的简短回执。完整输出在工作区。终止工作用工作区的停止按钮；聊天窗的停止仅停止聊天回复。工作组的人工争议可在工作区输入 `/team list` 查看，并用 `/team read <ID>` 和 `/team resolve <ID> <A|B|alternative> <原因>` 查看和处理。轻量模式、目标执行中或完整授权档位下，聊天窗只聊天。重启后未完成的派单显示中断，不会自动重跑。
 
