@@ -208,6 +208,14 @@ describe("ProcessTerminal win32-input-mode fallback", () => {
 		expect(out).toContain("\x1b[>1u");
 	});
 
+	it("does not enable Win32 keyboard records when the probe replies during the exit drain", async () => {
+		harness = createProcessTerminalRenderHarness(100, 30, { conpty: true, nativeWindowsConsole: true });
+		const draining = harness.terminal.drainInput(100, 10);
+		await Promise.all([draining, harness.feed("\x1b[?1;2c")]);
+
+		expect(harness.writes.join("")).not.toContain("\x1b[?9001h");
+	});
+
 	it("releases a relayed lone Escape after a single wait window", async () => {
 		harness = createProcessTerminalRenderHarness(100, 30, { conpty: true, nativeWindowsConsole: true });
 		const recorder = new InputRecorder();

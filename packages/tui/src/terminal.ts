@@ -536,8 +536,8 @@ export interface Terminal {
 	stop(): void;
 
 	/**
-	 * Drain stdin before exiting to prevent Kitty key release events from
-	 * leaking to the parent shell over slow SSH connections.
+	 * Drain stdin before exiting so pending keyboard reports and key releases
+	 * do not reach the parent shell.
 	 * @param maxMs - Maximum time to drain (default: 1000ms)
 	 * @param idleMs - Exit early if no input arrives within this time (default: 50ms)
 	 */
@@ -1308,6 +1308,8 @@ export class ProcessTerminal implements Terminal {
 		const inBandResizePattern = /^\x1b\[48;(\d+)(?::[\d:]*)?;(\d+)(?::[\d:]*)?;(\d+)(?::[\d:]*)?;(\d+)(?::[\d:]*)?t$/;
 
 		this.#stdinBuffer.on("data", (sequence: string) => {
+			// Late terminal replies must not re-enable keyboard modes during the exit drain.
+			if (!this.#inputHandler) return;
 			// Fast path for plain-text bytes: every escape-probe regex below
 			// anchors on `^\x1b…`, so a byte that is not ESC can never match. A
 			// non-bracketed paste of N printable chars arrives as N per-scalar
@@ -1325,9 +1327,7 @@ export class ProcessTerminal implements Terminal {
 				this.#glyphProtocolReplyBuffer.length === 0 &&
 				this.#tspReplyBuffer.length === 0
 			) {
-				if (this.#inputHandler) {
-					this.#inputHandler(sequence);
-				}
+				this.#inputHandler(sequence);
 				return;
 			}
 
@@ -1637,29 +1637,27 @@ export class ProcessTerminal implements Terminal {
 				}, 100);
 				return;
 			}
-			if (this.#inputHandler) {
-				const decoder = this.#win32InputDecoder;
-				const win32Keys = decoder?.decode(sequence);
-				if (decoder && win32Keys !== undefined) {
-					clearTimeout(this.#win32PendingFlushTimer);
-					this.#win32PendingFlushTimer = undefined;
-					for (const key of win32Keys) this.#inputHandler(key);
-					if (decoder.hasPendingSequence) {
-						this.#win32PendingFlushTimer = setTimeout(
-							() => this.#releaseWin32PendingSequence(),
-							WIN32_RELAYED_ESCAPE_TIMEOUT_MS,
-						);
-					}
-					return;
+			const decoder = this.#win32InputDecoder;
+			const win32Keys = decoder?.decode(sequence);
+			if (decoder && win32Keys !== undefined) {
+				clearTimeout(this.#win32PendingFlushTimer);
+				this.#win32PendingFlushTimer = undefined;
+				for (const key of win32Keys) this.#inputHandler(key);
+				if (decoder.hasPendingSequence) {
+					this.#win32PendingFlushTimer = setTimeout(
+						() => this.#releaseWin32PendingSequence(),
+						WIN32_RELAYED_ESCAPE_TIMEOUT_MS,
+					);
 				}
-				// Windows console hosts drop AltGr text under kitty (AltGr+F → `CSI 102;3u`);
-				// recover it from the active layout before any keybinding sees an Alt chord.
-				const altGrText =
-					this.#kittyProtocolActive && this.#conpty && process.platform === "win32"
-						? translateWindowsAltGrSequence(sequence)
-						: undefined;
-				this.#inputHandler(altGrText ?? sequence);
+				return;
 			}
+			// Windows console hosts drop AltGr text under kitty (AltGr+F → `CSI 102;3u`);
+			// recover it from the active layout before any keybinding sees an Alt chord.
+			const altGrText =
+				this.#kittyProtocolActive && this.#conpty && process.platform === "win32"
+					? translateWindowsAltGrSequence(sequence)
+					: undefined;
+			this.#inputHandler(altGrText ?? sequence);
 		});
 
 		// Re-wrap paste content with bracketed paste markers for existing editor
@@ -2173,6 +2171,8 @@ export class ProcessTerminal implements Terminal {
 
 	async drainInput(maxMs = 1000, idleMs = 50): Promise<void> {
 		if (this.#headless) return;
+		const previousHandler = this.#inputHandler;
+		this.#inputHandler = undefined;
 		if (this.#kittyProtocolActive) {
 			// Disable Kitty keyboard protocol first so any late key releases
 			// do not generate new Kitty escape sequences.
@@ -2189,9 +2189,6 @@ export class ProcessTerminal implements Terminal {
 			this.#modifyOtherKeysActive = false;
 		}
 		this.#disableWin32InputMode();
-
-		const previousHandler = this.#inputHandler;
-		this.#inputHandler = undefined;
 
 		let lastDataTime = Date.now();
 		const onData = () => {
@@ -2211,6 +2208,7 @@ export class ProcessTerminal implements Terminal {
 			}
 		} finally {
 			process.stdin.removeListener("data", onData);
+			this.#stdinBuffer?.clear();
 			this.#inputHandler = previousHandler;
 		}
 	}
