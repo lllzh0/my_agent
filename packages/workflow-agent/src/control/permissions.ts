@@ -6,7 +6,7 @@ export interface ApprovalModeHost {
 	/** Throws when the session cannot change authorization right now. */
 	ensureIdle(): void;
 	/** Surface-specific user feedback after the switch succeeded. */
-	notify(message: string): void;
+	notify?(message: string): void;
 }
 
 export function approvalModeNotice(mode: ApprovalMode): string {
@@ -25,14 +25,16 @@ export function approvalModeNotice(mode: ApprovalMode): string {
  * without it, and switching while work is running would apply the mode to an
  * in-flight action. Both surfaces share this function so they cannot drift.
  */
-export async function applyApprovalMode(state: RunState, mode: ApprovalMode, host: ApprovalModeHost): Promise<void> {
+export async function applyApprovalMode(state: RunState, mode: ApprovalMode, host: ApprovalModeHost): Promise<boolean> {
 	host.ensureIdle();
 	if (state.jobs.hasActiveJobs) throw new Error("后台任务仍在运行或等待批准；先停止任务再切换授权方式");
 	// A server launched in full mode must not survive a return to sandboxed mode.
 	await Promise.all(state.mcp.status().map(entry => state.mcp.disconnect(entry.name)));
 	host.ensureIdle();
 	if (state.jobs.hasActiveJobs) throw new Error("后台任务正在运行，未切换授权方式");
+	const changed = state.policy.approvalMode !== mode;
 	state.policy.setApprovalMode(mode);
 	state.sandbox.fullAccess = mode === "full";
-	host.notify(approvalModeNotice(mode));
+	host.notify?.(approvalModeNotice(mode));
+	return changed;
 }

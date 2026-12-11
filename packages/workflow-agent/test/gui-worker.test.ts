@@ -30,6 +30,44 @@ test("a replacement worker cannot inherit the launcher session from a different 
 });
 
 test(
+	"permission switches acknowledge the issuing command without publishing a workbench banner",
+	async () => {
+		const f = await fixture();
+		const client = GuiWorkerClient.spawn({ home: f.home, cwd: f.cwd, demo: true, readyTimeoutMs: HOST_TEST_TIMEOUT });
+		const banners: string[] = [];
+		const off = client.onEvent(event => {
+			if (event.type === "notice" && event.payload.message.includes("自动授权已启用"))
+				banners.push(event.payload.message);
+		});
+		try {
+			const { runtime: target } = await client.waitReady();
+			const enableAuto = () =>
+				client.execute({
+					v: GUI_PROTOCOL_VERSION,
+					commandId: Bun.randomUUIDv7(),
+					controllerId: "workbench",
+					type: "permissions.set",
+					target,
+					mode: "auto",
+				});
+			const changed = await enableAuto();
+			const repeated = await enableAuto();
+			expect((await client.snapshot()).runtime?.permissions).toBe("auto");
+			expect(banners).toEqual([]);
+			expect(changed.ok, changed.message).toBe(true);
+			expect(changed.data?.approvalModeNotice).toContain("自动授权已启用");
+			expect(repeated.ok, repeated.message).toBe(true);
+			expect(repeated.data?.approvalModeNotice).toBeUndefined();
+		} finally {
+			off();
+			await client.close();
+			await f.close();
+		}
+	},
+	HOST_TEST_TIMEOUT,
+);
+
+test(
 	"GUI history skips unused sessions but retains drafts and task-linked sessions",
 	async () => {
 		const f = await fixture();

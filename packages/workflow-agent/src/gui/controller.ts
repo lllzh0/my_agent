@@ -90,7 +90,7 @@ export interface RuntimePort {
 	dropGoal(): Promise<void>;
 	setPlan(plan: boolean): void;
 	setCodeMode?(mode: CodeMode): void;
-	setPermissions(mode: ApprovalMode): Promise<void>;
+	setPermissions(mode: ApprovalMode): Promise<string | undefined>;
 	selectModel(model: ModelSelection): Promise<void>;
 	setTracesEnabled(enabled: boolean): void;
 	sidechatSubmit(channelId: string, prompt: string): Promise<SideChatReplyWire>;
@@ -330,9 +330,10 @@ export class GuiController {
 				if (!runtime.setCodeMode) fail("unsupported", "当前运行不支持 Code Mode");
 				runtime.setCodeMode(command.mode);
 				return undefined;
-			case "permissions.set":
-				await runtime.setPermissions(command.mode);
-				return undefined;
+			case "permissions.set": {
+				const approvalModeNotice = await runtime.setPermissions(command.mode);
+				return approvalModeNotice ? { approvalModeNotice } : undefined;
+			}
 			case "traces.setEnabled":
 				runtime.setTracesEnabled(command.enabled);
 				return undefined;

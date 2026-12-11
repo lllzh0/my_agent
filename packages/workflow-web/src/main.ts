@@ -131,6 +131,8 @@ const root = document.getElementById("app");
 if (!root) throw new Error("缺少 #app 容器");
 const controllerId = crypto.randomUUID();
 const appRoot: HTMLElement = root;
+const permissionNotice = document.getElementById("permission-notice")!;
+let permissionNoticeTimer: number | undefined;
 
 let state: WorkbenchState = initialState();
 let socket: WebSocket | undefined;
@@ -317,6 +319,7 @@ async function connect(): Promise<void> {
 	current.onclose = () => {
 		if (socket !== current) return;
 		finishReplay();
+		clearPermissionNotice();
 		control = undefined;
 		delete appRoot.dataset.readonly;
 		for (const resolve of pendingResults.values()) resolve(undefined);
@@ -369,6 +372,7 @@ function receive(raw: unknown): void {
 		if (recovered) finishReplay();
 		const transcriptChanged = next.transcript !== state.transcript;
 		if (next.runtime?.scope.generation !== state.runtime?.scope.generation || next.epoch !== state.epoch) {
+			clearPermissionNotice();
 			if (searchSession && !sameSession(searchSession, next.session)) closeSearch();
 			jobLog = undefined;
 			stoppingJobs.clear();
@@ -508,9 +512,21 @@ function send(command: unknown): boolean {
 	}
 }
 
+function clearPermissionNotice(): void {
+	window.clearTimeout(permissionNoticeTimer);
+	permissionNoticeTimer = undefined;
+	permissionNotice.textContent = "";
+}
+
 function handleResult(result: CommandResult): void {
 	pendingResults.get(result.commandId)?.(result);
 	pendingResults.delete(result.commandId);
+	const approvalModeNotice = result.data?.approvalModeNotice;
+	if (result.ok && typeof approvalModeNotice === "string") {
+		window.clearTimeout(permissionNoticeTimer);
+		permissionNotice.textContent = approvalModeNotice;
+		permissionNoticeTimer = window.setTimeout(clearPermissionNotice, 6_000);
+	}
 	if (result.commandId.startsWith("memory-") || result.commandId.startsWith("personal-")) return;
 	if (/^(?:workspaces|settings|files|fork)-/.test(result.commandId)) return;
 	if (projectReader && result.commandId === projectReader) {
@@ -1175,6 +1191,7 @@ function openWorkbenchPanel(panel: PanelId, opener?: string): void {
 	cancelTaskFragmentRead();
 	if (opener) panelOpener = opener;
 	activePanel = panel;
+	if (panel === "jobs") jobLog = undefined;
 	if (panel === "trace" && !traceList.length) void loadTraces();
 	if (panel === "memory") refreshMemoryPanel();
 	if (panel === "runtime" && !settings) void readOrSaveSettings();
@@ -1395,7 +1412,6 @@ function shell(): string {
 		.slice(-6)
 		.map(item => `<div class="notice notice-${item.level}">${esc(item.message)}</div>`)
 		.join("");
-	const jobs = (runtime?.jobs ?? []).map(renderJob).join("");
 	return `
 <div class="workbench">
 	<header class="topbar">
@@ -1419,7 +1435,7 @@ function shell(): string {
 		</div>
 	</header>
 	<div class="body">
-		<aside id="session-sidebar" class="sidebar${sidebarOpen ? " sidebar-open" : ""}" aria-label="会话和后台任务">
+		<aside id="session-sidebar" class="sidebar${sidebarOpen ? " sidebar-open" : ""}" aria-label="会话">
 			<button type="button" id="close-sidebar">关闭会话栏</button>
 			<button id="new-session" class="primary" ${switchingSession || modelChangePending || !canSend() ? "disabled" : ""}>＋ 新会话</button>
 			<h2>会话</h2>
@@ -1432,7 +1448,6 @@ function shell(): string {
 			${searchOpen && !searchSession && narrowLayout?.matches ? renderSearch() : ""}
 			<ul class="sessions">${visibleSessions.map(renderSession).join("") || `<li class="empty">${showArchivedSessions ? "还没有归档会话" : "还没有会话"}</li>`}</ul>
 			${renderWorkspaceGroups(state.recentWorkspaces, state.cwd, openWorkspaceGroups, workspaceSessionGroups, !canSend() || switchingSession || presetSwitchBlocked())}
-			<div class="jobs">${jobs}</div>
 		</aside>
 		<main class="chat" aria-label="工作区">
 			${previewSession ? "" : renderSessionTasks(state.session)}
@@ -1461,21 +1476,24 @@ function shell(): string {
 			<form class="composer" id="composer">
 				${renderWorkbenchCommands()}
 				${renderSkills()}
-				<div class="composer-field">
-					<div class="composer-heading"><label for="draft">工作区</label>${renderModelControls()}</div>
-					<textarea id="draft" rows="3" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
-						aria-controls="${visibleWorkbenchCommands().length ? "slash-list" : "skill-list"}"
-						placeholder="输入任务，/ 命令，$ 技能，Shift+Enter 换行"></textarea>
-				</div>
-				<div class="composer-actions">
-					<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !modelChangePending && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
-					<button type="button" id="stop" aria-keyshortcuts="Escape" ${running && canSend() ? "" : "disabled"}>停止</button>
-					<button type="button" id="open-commands" aria-expanded="${visibleWorkbenchCommands().length > 0}" ${canSend() ? "" : "disabled"}>命令</button>
-					<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
-					<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
-				${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
-				${draftStatus === "failed" && canSend() ? '<button type="button" id="retry-draft-save">重试保存</button>' : ""}
-				<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : draftStatus === "failed" ? "草稿尚未保存" : ""}</span>
+				<textarea id="draft" rows="2" aria-label="输入任务" aria-autocomplete="list" ${switchingSession ? "readonly" : ""}
+					aria-controls="${visibleWorkbenchCommands().length ? "slash-list" : "skill-list"}"
+					placeholder="输入任务，/ 命令，$ 技能，Shift+Enter 换行"></textarea>
+				<div class="composer-toolbar">
+					${renderModelControls()}
+					<div class="composer-actions">
+						<button type="button" id="open-commands" aria-expanded="${visibleWorkbenchCommands().length > 0}" ${canSend() ? "" : "disabled"}>命令</button>
+						<button type="button" id="open-history" ${state.session && control && !previewCommand ? "" : "disabled"}>历史消息</button>
+						<button type="button" id="find-in-session" aria-keyshortcuts="Control+F Meta+F" ${state.session && canSend() ? "" : "disabled"}>查找本会话</button>
+						${runtime?.jobs.length ? `<button type="button" id="open-job-logs" data-panel="jobs" aria-expanded="${activePanel === "jobs"}">命令日志</button>` : ""}
+						${unconfirmedSession ? `<button type="button" id="check-submit-history" ${canSend() ? "" : "disabled"}>查看最近消息</button>` : ""}
+						${draftStatus === "failed" && canSend() ? '<button type="button" id="retry-draft-save">重试保存</button>' : ""}
+					</div>
+					<div class="composer-send">
+						<span class="draft-status">${draftStatus === "saved" ? "草稿已保存" : draftStatus === "saving" ? "保存中…" : draftStatus === "failed" ? "草稿尚未保存" : ""}</span>
+						${running ? `<button type="button" id="stop" aria-keyshortcuts="Escape" ${canSend() ? "" : "disabled"}>停止</button>` : ""}
+						<button type="submit" class="primary" ${runtime && canSend() && !submitPending && !switchingSession && !modelChangePending && !runtime.chatWorkRunning ? "" : "disabled"}>${submitPending ? "发送中…" : runtime?.chatWorkRunning ? "正在处理聊天派单" : running ? "排队发送" : "发送"}</button>
+					</div>
 				</div>
 			</form>
 		</main>
@@ -1895,7 +1913,8 @@ function panelTabs(inPanel = false): string {
 }
 
 function renderPanel(): string {
-	return `<aside class="project-panel" aria-label="${activePanel === "sidechat" ? "聊天窗" : "工作台面板"}" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
+	const label = activePanel === "sidechat" ? "聊天窗" : activePanel === "jobs" ? "命令日志" : "工作台面板";
+	return `<aside class="project-panel" aria-label="${label}" data-panel-view="${activePanel}" data-task-filter="${esc(selectedTask ?? "")}">
 		<header><div class="panel-tabs">${panelTabs(true)}</div><button id="close-panel">关闭</button></header>
 		${panelContent()}
 	</aside>`;
@@ -1906,7 +1925,7 @@ function panelContent(): string {
 		case "memory":
 			return renderMemoryPanel();
 		case "jobs":
-			return renderJobLog();
+			return jobLog ? renderJobLog() : renderJobs();
 		case "sidechat":
 			return renderSideChatPanel();
 		case "runtime":
@@ -2205,24 +2224,38 @@ const jobStatusLabels: Record<JobSummary["status"], string> = {
 };
 
 function renderJob(job: JobSummary): string {
-	const enabled = canSend();
-	const stopping = stoppingJobs.has(job.id);
 	return `<div class="job job-${job.status}">
 		<span class="job-command" title="${esc(job.command)}">${esc(job.command)}</span>
-		<span>${stopping ? "停止中…" : jobStatusLabels[job.status]}</span>
+		<span>${stoppingJobs.has(job.id) ? "停止中…" : jobStatusLabels[job.status]}</span>
 		<div class="task-actions">
-			<button id="job-log-${esc(job.id)}" data-job-output="${esc(job.id)}" ${enabled ? "" : "disabled"}>看日志</button>
-			${job.status === "running" ? `<button data-job-stop="${esc(job.id)}" ${enabled && !stopping ? "" : "disabled"}>停止任务</button>` : ""}
+			<button id="job-log-${esc(job.id)}" data-job-output="${esc(job.id)}" ${canSend() ? "" : "disabled"}>查看日志</button>
+			${renderStopJob(job)}
 		</div>
 	</div>`;
 }
 
+function renderStopJob(job: JobSummary): string {
+	return job.status === "running"
+		? `<button data-job-stop="${esc(job.id)}" ${canSend() && !stoppingJobs.has(job.id) ? "" : "disabled"}>停止任务</button>`
+		: "";
+}
+
+function renderJobs(): string {
+	const jobs = state.runtime?.jobs ?? [];
+	return `<h2>命令日志</h2>
+		${jobs.length ? `<div class="jobs">${jobs.toReversed().map(renderJob).join("")}</div>` : '<p class="empty">暂无命令记录。</p>'}`;
+}
+
 function renderJobLog(): string {
 	const job = state.runtime?.jobs.find(item => item.id === jobLog?.id);
-	if (!jobLog || !job) return '<p class="empty">后台任务已不在当前会话。</p>';
-	return `<h2>后台任务日志</h2>
+	if (!jobLog || !job) return renderJobs();
+	return `<h2>命令日志</h2>
 		<p class="job-log-command">${esc(job.command)} · ${jobStatusLabels[job.status]}${job.exitCode === undefined ? "" : ` · 退出码 ${job.exitCode}`}</p>
-		<button id="refresh-job-log" ${jobLog.loading || !canSend() ? "disabled" : ""}>刷新日志</button>
+		<div class="task-actions">
+			<button type="button" id="back-to-job-logs">返回列表</button>
+			<button type="button" id="refresh-job-log" ${jobLog.loading || !canSend() ? "disabled" : ""}>刷新日志</button>
+			${renderStopJob(job)}
+		</div>
 		${jobLog.loading ? '<p role="status">正在读取…</p>' : ""}
 		${jobLog.error ? `<p role="alert">${esc(jobLog.error)}</p>` : ""}
 		${jobLog.truncated ? '<p class="hint">较早的日志已截断。</p>' : ""}
@@ -3583,11 +3616,20 @@ function bind(): void {
 		updateNewMessages(false);
 	});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-job-output]"))
-		button.addEventListener("click", () => void readJobLog(button.dataset.jobOutput!));
+		button.addEventListener("click", () => {
+			void readJobLog(button.dataset.jobOutput!);
+			appRoot.querySelector<HTMLElement>("#back-to-job-logs")?.focus({ preventScroll: true });
+		});
 	for (const button of appRoot.querySelectorAll<HTMLButtonElement>("[data-job-stop]"))
 		button.addEventListener("click", () => void stopJob(button.dataset.jobStop!));
 	appRoot.querySelector("#refresh-job-log")?.addEventListener("click", () => {
 		if (jobLog) void readJobLog(jobLog.id);
+	});
+	appRoot.querySelector("#back-to-job-logs")?.addEventListener("click", () => {
+		const jobId = jobLog?.id;
+		jobLog = undefined;
+		render();
+		document.getElementById(`job-log-${jobId}`)?.focus({ preventScroll: true });
 	});
 	const sideInput = appRoot.querySelector<HTMLTextAreaElement>("#side-input");
 	const sideView = sideInput ? sideChatView() : undefined;

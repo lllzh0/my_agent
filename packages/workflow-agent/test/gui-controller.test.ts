@@ -146,6 +146,7 @@ function fixture(overrides: { allows?: boolean; goal?: boolean; withRuntime?: bo
 		setPlan: plan => calls.plan.push(plan),
 		setPermissions: async mode => {
 			calls.permissions.push(mode);
+			return undefined;
 		},
 		selectModel: async () => undefined,
 		setTracesEnabled: () => undefined,

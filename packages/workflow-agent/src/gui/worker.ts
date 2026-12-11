@@ -66,7 +66,7 @@ import { listPresets } from "../presets/store";
 import { presetId as validatePresetId } from "../presets/presets";
 import { ProductActions } from "../control/actions";
 import { assertSurfaceAccepting, classifyProductInput } from "../control/input";
-import { applyApprovalMode } from "../control/permissions";
+import { applyApprovalMode, approvalModeNotice } from "../control/permissions";
 import type { Request } from "../policy/policy";
 import { openHost, type Host } from "../runtime/host";
 import type { ModelBinding } from "../models/controller";
@@ -278,21 +278,13 @@ class WorkerRuntime implements RuntimePort {
 	#skillPreparation?: AbortController;
 	#chatWorkRunning = false;
 	readonly #sidechat: SideChatService;
-	readonly #channel: WorkerChannel;
 	#changed: () => void = () => {};
 
-	constructor(
-		host: Host,
-		scope: () => RuntimeScope,
-		actions: ProductActions,
-		sidechat: SideChatService,
-		channel: WorkerChannel,
-	) {
+	constructor(host: Host, scope: () => RuntimeScope, actions: ProductActions, sidechat: SideChatService) {
 		this.#host = host;
 		this.#scope = scope;
 		this.#actions = actions;
 		this.#sidechat = sidechat;
-		this.#channel = channel;
 	}
 
 	/** Lets the worker owner refresh runtime/workspace projections after mutations. */
@@ -564,18 +556,14 @@ class WorkerRuntime implements RuntimePort {
 		this.#changed();
 	}
 
-	async setPermissions(mode: "manual" | "auto" | "full"): Promise<void> {
-		await applyApprovalMode(this.#host.state, mode, {
+	async setPermissions(mode: "manual" | "auto" | "full"): Promise<string | undefined> {
+		const changed = await applyApprovalMode(this.#host.state, mode, {
 			ensureIdle: () => {
 				if (this.status() !== "idle") throw new Error("回答仍在运行；先停止或等待完成再切换授权方式");
 			},
-			notify: message =>
-				this.#channel.event({ kind: "workspace", projectId: this.scope().projectId }, "notice", {
-					message,
-					level: "info",
-				}),
 		});
 		this.#changed();
+		return changed ? approvalModeNotice(mode) : undefined;
 	}
 
 	async selectModel(model: ModelSelection): Promise<void> {
@@ -1306,7 +1294,7 @@ export async function startGuiWorker(settings: WorkerSettings = settingsFromEnvi
 			).replyText;
 		},
 	});
-	const runtime = new WorkerRuntime(host, () => workspace.scope(), actions, sidechat, channel);
+	const runtime = new WorkerRuntime(host, () => workspace.scope(), actions, sidechat);
 	const activity = new RuntimeActivityTracker();
 	const runtimeSnapshot = (): RuntimeSnapshot => ({
 		scope: workspace.scope(),

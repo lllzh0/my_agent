@@ -41,7 +41,9 @@ const snapshot: GuiSnapshot = {
 };
 
 let script: string;
+let html: string;
 beforeAll(async () => {
+	html = await Bun.file(resolve(import.meta.dir, "../../workflow-web/index.html")).text();
 	const build = await Bun.build({
 		entrypoints: [resolve(import.meta.dir, "../../workflow-web/src/main.ts")],
 		target: "browser",
@@ -50,13 +52,14 @@ beforeAll(async () => {
 	script = await build.outputs[0]!.text();
 });
 
-function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]])) {
-	const { window, document } = parseHTML('<html><body><div id="app"></div></body></html>');
+async function workbench(storage = new Map<string, string>()) {
+	const { window, document } = parseHTML(html);
 	const commands: GuiCommand[] = [];
 	const answers: unknown[] = [];
 	const resumes: { cursor: number; epoch?: string }[] = [];
 	const timers = new Map<() => void, number>();
 	let socket: TestSocket;
+	let connected = Promise.withResolvers<void>();
 	let seq = 0;
 	class TestSocket {
 		static OPEN = 1;
@@ -66,6 +69,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 
 		constructor() {
 			socket = this;
+			connected.resolve();
 		}
 
 		send(data: string) {
@@ -88,6 +92,10 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		HTMLTextAreaElement: window.HTMLTextAreaElement,
 		WebSocket: TestSocket,
 		location: { host: "127.0.0.1" },
+		fetch: (url: string) => {
+			if (url !== "/api/session") throw new Error(`Unexpected test request: ${url}`);
+			return Promise.resolve(Response.json({ token: "fixture-token" }));
+		},
 		sessionStorage: {
 			getItem: (key: string) => storage.get(key) ?? null,
 			setItem: (key: string, value: string) => storage.set(key, value),
@@ -120,6 +128,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 		return element;
 	}
 
+	await connected.promise;
 	emit("snapshot", snapshot);
 	return {
 		commands,
@@ -142,11 +151,13 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 			socket.readyState = 3;
 			socket.onclose?.({ code: 1006 });
 		},
-		reconnect: () => {
+		reconnect: async () => {
 			const timer = [...timers].find(([, delay]) => delay === 800)?.[0];
 			if (!timer) throw new Error("找不到重连计时器");
 			timers.delete(timer);
+			connected = Promise.withResolvers<void>();
 			timer();
+			await connected.promise;
 			emit("snapshot", { ...snapshot, cursor: seq + 1 });
 		},
 		dispatch: (element: HTMLElement, event: string) =>
@@ -160,7 +171,7 @@ function workbench(storage = new Map([["my-agent-gui-token", "fixture-token"]]))
 }
 
 test("the memory panel changes the project mode and reviews pending entries by id", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("#open-panel-memory").click();
 	const load = gui.commands.findLast(command => command.type === "memory.read")!;
@@ -213,7 +224,7 @@ test("the memory panel changes the project mode and reviews pending entries by i
 });
 
 test("personal memory requires a separate confirmation for the exact displayed model service", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("#open-panel-memory").click();
 	gui.select('[data-memory-view="personal"]').click();
@@ -240,8 +251,8 @@ test("personal memory requires a separate confirmation for the exact displayed m
 	});
 });
 
-test("Escape closes overlays and leaves composition and approvals alone before stopping the active chat", () => {
-	const gui = workbench();
+test("Escape closes overlays and leaves composition and approvals alone before stopping the active chat", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	const escape = (selector: string, options: Omit<TestKey, "key"> = {}) =>
 		gui.keydown(gui.select(selector), { key: "Escape", ...options });
@@ -258,8 +269,8 @@ test("Escape closes overlays and leaves composition and approvals alone before s
 	expect(stops()).toHaveLength(1);
 });
 
-test("file approval shows readable changes, labels incomplete previews, and keeps expanded details open", () => {
-	const gui = workbench();
+test("file approval shows readable changes, labels incomplete previews, and keeps expanded details open", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("interaction", {
 		requestId: "edit-approval",
@@ -311,8 +322,8 @@ test("file approval shows readable changes, labels incomplete previews, and keep
 	expect(scrollable(".interactions").scrollTop).toBe(48);
 });
 
-test("the run status separates the model from live commands and links to the current decision", () => {
-	const gui = workbench();
+test("the run status separates the model from live commands and links to the current decision", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("snapshot", {
 		...snapshot,
@@ -346,8 +357,8 @@ test("the run status separates the model from live commands and links to the cur
 	expect(gui.select("#reply-elapsed").textContent).toContain("命令已运行");
 });
 
-test("Ctrl or Cmd+F searches only the active session and locates saved matches", () => {
-	const gui = workbench();
+test("Ctrl or Cmd+F searches only the active session and locates saved matches", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.keydown(gui.select("#draft"), { key: "f", ctrlKey: true });
 	const input = gui.select<HTMLInputElement>("#conversation-search");
@@ -376,8 +387,8 @@ test("Ctrl or Cmd+F searches only the active session and locates saved matches",
 	expect(gui.commands.some(command => command.type === "sessions.activate")).toBe(false);
 });
 
-test("a gap requests replay from the last applied event and waits for the missing frame", () => {
-	const gui = workbench();
+test("a gap requests replay from the last applied event and waits for the missing frame", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	const frame = (id: string) => ({ session, entries: [{ id, role: "assistant" as const, at: 1, text: id }] });
 	gui.emit("transcript.append", frame("six"), 3);
@@ -399,8 +410,8 @@ test("a gap requests replay from the last applied event and waits for the missin
 	expect(gui.select(".transcript .entry-text").textContent?.trim()).toBe("snapshot");
 });
 
-test("streaming updates leave input elements intact and full renders retain unsent drafts", () => {
-	const gui = workbench();
+test("streaming updates leave input elements intact and full renders retain unsent drafts", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("[data-panel=sidechat]").click();
 	const side = gui.select<HTMLTextAreaElement>("#side-input");
@@ -426,7 +437,7 @@ test("streaming updates leave input elements intact and full renders retain unse
 });
 
 test("failed draft save keeps the draft and prevents creating another session", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
 	const draft = gui.select<HTMLTextAreaElement>("#draft");
@@ -440,21 +451,21 @@ test("failed draft save keeps the draft and prevents creating another session", 
 	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("还没有保存");
 });
 
-test("refreshing before the draft reaches the server restores local text for the same session", () => {
+test("refreshing before the draft reaches the server restores local text for the same session", async () => {
 	const storage = new Map([["my-agent-gui-token", "fixture-token"]]);
-	const gui = workbench(storage);
+	const gui = await workbench(storage);
 	gui.control(true);
 	const draft = gui.select<HTMLTextAreaElement>("#draft");
 	draft.value = "尚未发到服务端";
 	gui.dispatch(draft, "input");
 	expect(gui.commands.some(command => command.type === "ui.save")).toBe(false);
-	const reloaded = workbench(storage);
+	const reloaded = await workbench(storage);
 	reloaded.control(true);
 	expect(reloaded.select<HTMLTextAreaElement>("#draft").value).toBe("尚未发到服务端");
 });
 
 test("an idle session list selection reads history before activation", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("runtime", { ...snapshot.runtime!, status: "idle" });
 	const other = { ...session, sessionId: "other" };
@@ -474,7 +485,7 @@ test("an idle session list selection reads history before activation", async () 
 });
 
 test("a failed side question can be retried and a successful reply preserves the main draft", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("[data-panel=sidechat]").click();
 	const side = gui.select<HTMLTextAreaElement>("#side-input");
@@ -500,7 +511,7 @@ test("a failed side question can be retried and a successful reply preserves the
 });
 
 test("chat window keeps accepting messages during work and reconciles one escaped result in its own channel", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("#open-panel-sidechat").click();
 	const work = { id: "work-1", channelId: "main", status: "queued", at: 1 } as const;
@@ -554,7 +565,7 @@ test("chat window keeps accepting messages during work and reconciles one escape
 });
 
 test("the Soul selector saves changes in the active group and restores each group's server value", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("#open-panel-sidechat").click();
 	const readSoul = async (channelId: string, sidechatSoul: string) => {
@@ -588,13 +599,13 @@ test("the Soul selector saves changes in the active group and restores each grou
 });
 
 test("a chat window reloads the visible channel after reconnect and can jump to work approvals", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.select("#open-panel-sidechat").click();
 	gui.runTimer(0);
 	const originalPoll = gui.commands.at(-1)!;
 	gui.disconnect();
-	gui.reconnect();
+	await gui.reconnect();
 	gui.control(true);
 	gui.runTimer(0);
 	const reconnectPoll = gui.commands.at(-1)!;
@@ -624,8 +635,8 @@ test("a chat window reloads the visible channel after reconnect and can jump to 
 	expect(gui.select<HTMLTextAreaElement>("#side-input").value).toBe("稍后继续");
 });
 
-test("related reads collapse into one line and keep expansion across live updates", () => {
-	const gui = workbench();
+test("related reads collapse into one line and keep expansion across live updates", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("interaction.settled", { requestId: "question" });
 	const tool = (id: string, name: string, callId: string, outcome?: string): TranscriptEntry => ({
@@ -661,8 +672,8 @@ test("related reads collapse into one line and keep expansion across live update
 	expect(groups().map(group => group.hasAttribute("open"))).toEqual([true, false]);
 });
 
-test("a background command shows its exit code and reason after it fails and links to its log", () => {
-	const gui = workbench();
+test("a background command shows its exit code and reason after it fails and links to its log", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("transcript.append", {
 		session,
@@ -686,8 +697,8 @@ test("a background command shows its exit code and reason after it fails and lin
 	expect(gui.commands.at(-1)).toMatchObject({ type: "jobs.output", jobId: job.id });
 });
 
-test("streamed markup stays plain until completion, then shows headings and copyable code", () => {
-	const gui = workbench();
+test("streamed markup stays plain until completion, then shows headings and copyable code", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	const entry = {
 		id: "markdown",
@@ -703,8 +714,8 @@ test("streamed markup stays plain until completion, then shows headings and copy
 	expect(gui.select(".entry-text code").textContent).toContain("const answer = 42;");
 });
 
-test("completed Markdown keeps raw markup and unsafe URLs inert", () => {
-	const gui = workbench();
+test("completed Markdown keeps raw markup and unsafe URLs inert", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("transcript.append", {
 		session,
@@ -723,8 +734,8 @@ test("completed Markdown keeps raw markup and unsafe URLs inert", () => {
 	expect(gui.select(".entry-text").textContent).toContain("<script>fixture</script>");
 });
 
-test("sending waits for control, retains an unconfirmed draft, and permits retry after rejection", () => {
-	const gui = workbench();
+test("sending waits for control, retains an unconfirmed draft, and permits retry after rejection", async () => {
+	const gui = await workbench();
 	const draft = gui.select<HTMLTextAreaElement>("#draft");
 	draft.value = "本轮草稿";
 	gui.dispatch(draft, "input");
@@ -743,7 +754,7 @@ test("sending waits for control, retains an unconfirmed draft, and permits retry
 	gui.disconnect();
 	expect(gui.select(".notices").textContent).toContain("发送结果未确认");
 	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("本轮草稿");
-	gui.reconnect();
+	await gui.reconnect();
 	gui.control(true);
 	expect(sendButton().disabled).toBe(false);
 	expect(submits()).toHaveLength(1);
@@ -757,9 +768,11 @@ test("sending waits for control, retains an unconfirmed draft, and permits retry
 	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("");
 });
 
-test("job controls load log text and reflect the stopped or completed job state", async () => {
-	const gui = workbench();
+test("the command log panel keeps job controls out of the session sidebar", async () => {
+	const gui = await workbench();
 	gui.control(true);
+	expect(gui.document.querySelector("#session-sidebar [data-job-output]")).toBeNull();
+	gui.select("#open-job-logs").click();
 	gui.select("[data-job-output]").click();
 	const output = gui.commands.at(-1)!;
 	expect(output).toMatchObject({ type: "jobs.output", jobId: job.id });
@@ -780,14 +793,18 @@ test("job controls load log text and reflect the stopped or completed job state"
 	});
 	gui.reply({ commandId: stop.commandId, ok: true });
 	await Promise.resolve();
-	expect(gui.select(".job-cancelled").textContent).toContain("已停止");
-	expect(gui.select(".job-succeeded").textContent).toContain("已完成");
+	expect(gui.select(".job-log-command").textContent).toContain("已停止");
 	expect(gui.document.querySelector("[data-job-stop]")).toBeNull();
 	expect(gui.commands.at(-1)).toMatchObject({ type: "jobs.output", jobId: job.id });
+
+	gui.select("#back-to-job-logs").click();
+	expect(gui.select(".job-cancelled").textContent).toContain("已停止");
+	expect(gui.select(".job-succeeded").textContent).toContain("已完成");
+	expect(gui.document.querySelector("#session-sidebar [data-job-output]")).toBeNull();
 });
 
-test("transcript updates during IME composition stay deferred until compositionend flushes once", () => {
-	const gui = workbench();
+test("transcript updates during IME composition stay deferred until compositionend flushes once", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	const entry = { id: "stream", role: "assistant", at: 1, text: "v1" } as const;
 	gui.emit("transcript.append", { session, entries: [entry] });
@@ -806,8 +823,8 @@ test("transcript updates during IME composition stay deferred until compositione
 	expect(gui.document.querySelectorAll(".transcript article")).toHaveLength(1);
 });
 
-test("a fresh snapshot during streaming replaces the transcript and keeps the unsent draft", () => {
-	const gui = workbench();
+test("a fresh snapshot during streaming replaces the transcript and keeps the unsent draft", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	const draft = gui.select<HTMLTextAreaElement>("#draft");
 	draft.value = "未发送的草稿";
@@ -827,8 +844,8 @@ test("a fresh snapshot during streaming replaces the transcript and keeps the un
 	expect(gui.select<HTMLTextAreaElement>("#draft").value).toBe("未发送的草稿");
 });
 
-test("a runtime generation switch during streaming drops the previous session's entries", () => {
-	const gui = workbench();
+test("a runtime generation switch during streaming drops the previous session's entries", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("transcript.append", {
 		session,
@@ -860,7 +877,7 @@ function choose(gui: ReturnType<typeof workbench>, value: string): void {
 }
 
 test("the runtime panel offers preset switching and a failed select reverts the choice", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	const alphaSession = { presetId: "alpha", sessionId: "a1" };
 	gui.emit(
@@ -951,8 +968,8 @@ const projectFixture: ProjectSnapshotWire = {
 	],
 };
 
-test("the project view groups decisions once and returns from a linked session to the same task", () => {
-	const gui = workbench();
+test("the project view groups decisions once and returns from a linked session to the same task", async () => {
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("project", projectFixture);
 	const capsule = gui.select("#project-capsule");
@@ -970,7 +987,7 @@ test("the project view groups decisions once and returns from a linked session t
 });
 
 test("continuing a linked conversation requests its exact preset and session", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("snapshot", {
 		...snapshot,
@@ -992,7 +1009,7 @@ test("continuing a linked conversation requests its exact preset and session", a
 });
 
 test("a rejected acceptance keeps the evidence and can retry after refreshing the task", async () => {
-	const gui = workbench();
+	const gui = await workbench();
 	gui.control(true);
 	gui.emit("snapshot", { ...snapshot, cursor: 2, project: projectFixture });
 	const initialRead = gui.commands.findLast(item => item.type === "project.read")!;
@@ -1018,8 +1035,8 @@ test("a rejected acceptance keeps the evidence and can retry after refreshing th
 	});
 });
 
-function openTaskBoardForTest(task: ProjectSnapshotWire["tasks"][number]) {
-	const gui = workbench();
+async function openTaskBoardForTest(task: ProjectSnapshotWire["tasks"][number]) {
+	const gui = await workbench();
 	gui.control(true);
 	const project = { ...projectFixture, tasks: [task] };
 	gui.emit("snapshot", {
@@ -1044,7 +1061,7 @@ test("starts a task from its card, links the exact new session, and never submit
 		sessions: [],
 		nextStep: "先核对 768K 原文",
 	};
-	const { gui, project } = openTaskBoardForTest(task);
+	const { gui, project } = await openTaskBoardForTest(task);
 	expect(gui.select(".task-next-step").textContent).toContain("先核对 768K 原文");
 	gui.select("[data-task-primary]").click();
 	await Bun.sleep(0);
@@ -1073,7 +1090,7 @@ test("starts a task from its card, links the exact new session, and never submit
 
 test("an association conflict retries the existing session instead of creating a duplicate", async () => {
 	const task = { ...projectTask, stage: "active" as const, waiting: undefined, sessions: [] };
-	const { gui, project } = openTaskBoardForTest(task);
+	const { gui, project } = await openTaskBoardForTest(task);
 	gui.select("[data-task-primary]").click();
 	await Bun.sleep(0);
 	const created = gui.commands.at(-1)!;
@@ -1099,7 +1116,7 @@ test("an association conflict retries the existing session instead of creating a
 test("continues a titled linked session with a valid activation command and keeps separate preview links", async () => {
 	const other = { presetId: session.presetId, sessionId: "previous" };
 	const latest = { presetId: session.presetId, sessionId: "most-recent" };
-	const { gui } = openTaskBoardForTest({
+	const { gui } = await openTaskBoardForTest({
 		...projectTask,
 		stage: "active",
 		waiting: undefined,
@@ -1116,9 +1133,9 @@ test("continues a titled linked session with a valid activation command and keep
 	);
 });
 
-test("edits and clears a task next step without replacing its description", () => {
+test("edits and clears a task next step without replacing its description", async () => {
 	const task = { ...projectTask, nextStep: "旧的下一步", description: "保留背景" };
-	const { gui } = openTaskBoardForTest(task);
+	const { gui } = await openTaskBoardForTest(task);
 	gui.select('[data-action="edit"]').click();
 	const next = gui.select<HTMLTextAreaElement>('[name="nextStep"]');
 	expect(next.value).toBe(task.nextStep);

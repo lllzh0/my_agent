@@ -314,13 +314,13 @@ button.primary {
 .jobs {
 	display: flex;
 	flex-direction: column;
-	gap: 0.25rem;
-	font-size: 0.72rem;
+	gap: 0.4rem;
+	font-size: 0.84rem;
 	color: var(--muted);
 }
 .job {
-	padding: 0.15rem 0.35rem;
-	border-radius: 5px;
+	padding: 0.4rem 0.55rem;
+	border-radius: 8px;
 	background: var(--panel-2);
 }
 .job-command {
@@ -620,6 +620,20 @@ button.primary {
 .notice-success {
 	color: var(--ok);
 }
+.permission-notice {
+	position: fixed;
+	inset: auto 1rem 5rem auto;
+	z-index: 21;
+	max-width: min(32rem, calc(100% - 2rem));
+	pointer-events: none;
+}
+.permission-notice:empty {
+	padding: 0;
+}
+.permission-notice:not(:empty) {
+	border: 1px solid var(--border);
+	box-shadow: 0 2px 12px #0002;
+}
 .message-queue {
 	flex-shrink: 0;
 	max-height: 25vh;
@@ -652,30 +666,34 @@ button.primary {
 .composer {
 	border-top: 1px solid var(--border);
 	background: var(--panel);
-	padding: 0.75rem 1.25rem;
+	padding: 0.5rem 1.25rem;
 	display: flex;
-	gap: 0.75rem;
-}
-.composer-field {
-	display: flex;
-	flex: 1;
 	flex-direction: column;
-	gap: 0.3rem;
 	min-width: 0;
+	gap: 0.4rem;
 }
-.composer-field label {
-	font-weight: 600;
-}
-.composer-heading,
+.composer-toolbar,
+.composer-actions,
+.composer-send,
 .composer-model-controls,
 .composer-effort {
 	display: flex;
 	align-items: center;
 	gap: 0.4rem;
 }
-.composer-heading,
+.composer-toolbar,
+.composer-actions,
+.composer-send,
 .composer-model-controls {
 	flex-wrap: wrap;
+}
+.composer-send {
+	margin-inline-start: auto;
+}
+.composer-actions button,
+.composer-send button {
+	padding: 0.3rem 0.55rem;
+	font-size: 0.8rem;
 }
 .composer-model-controls {
 	min-width: 0;
@@ -687,9 +705,6 @@ button.primary {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
-}
-.composer-field .composer-effort {
-	font-weight: 400;
 }
 .composer-effort select {
 	font: inherit;
@@ -761,20 +776,18 @@ button.primary {
 	margin: 0.45rem 0 0;
 }
 #draft {
-	flex: 1;
+	width: 100%;
+	field-sizing: content;
 	resize: vertical;
-	min-height: 2.6rem;
+	min-height: calc(2lh + 1rem + 2px);
+	max-height: min(12rem, 30dvh);
+	overflow-y: auto;
 	background: var(--bg);
 	color: var(--text);
 	border: 1px solid var(--border);
 	border-radius: 10px;
 	padding: 0.5rem 0.7rem;
 	font: inherit;
-}
-.composer-actions {
-	display: flex;
-	flex-direction: column;
-	gap: 0.4rem;
 }
 .project-capsule {
 	font-size: 0.8rem;
@@ -932,6 +945,9 @@ button.primary {
 .draft-status {
 	font-size: 0.72rem;
 	color: var(--muted);
+}
+.draft-status:empty {
+	display: none;
 }
 .badge.focus {
 	border-color: var(--accent);
